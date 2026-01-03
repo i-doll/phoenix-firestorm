@@ -155,6 +155,7 @@ enum ERlvBehaviour {
     RLV_BHVR_SOUNDOTHERS,           // "soundothers"
     RLV_BHVR_SOUNDSELF,             // "soundself"
     // </FS:Trish>
+    RLV_BHVR_SHOWPEOPLE,            // "showpeople"
     RLV_BHVR_SHOWHOVERTEXT,         // "showhovertext"
     RLV_BHVR_SHOWHOVERTEXTHUD,      // "showhovertexthud"
     RLV_BHVR_SHOWHOVERTEXTWORLD,    // "showhovertextworld"

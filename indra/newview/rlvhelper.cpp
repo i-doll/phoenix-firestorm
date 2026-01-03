@@ -174,6 +174,7 @@ RlvBehaviourDictionary::RlvBehaviourDictionary()
     addModifier(RLV_BHVR_SOUNDOTHERS, RLV_MODIFIER_SOUNDOTHERSDIST, new RlvBehaviourModifierHandler<RLV_MODIFIER_SOUNDOTHERSDIST>("Other Avatar Sounds Distance", 0.0f, false, new RlvBehaviourModifierCompMin));
     addEntry(new RlvBehaviourGenericProcessor<RLV_OPTION_NONE_OR_EXCEPTION>("soundself", RLV_BHVR_SOUNDSELF, RlvBehaviourInfo::BHVR_STRICT | RlvBehaviourInfo::BHVR_EXTENDED));
     // </FS:Trish>
+    addEntry(new RlvBehaviourGenericProcessor<RLV_OPTION_NONE>("showpeople", RLV_BHVR_SHOWPEOPLE));
     addEntry(new RlvBehaviourGenericToggleProcessor<RLV_BHVR_SHOWSELF, RLV_OPTION_NONE, RlvBehaviourShowSelfToggleHandler>("showself", RlvBehaviourInfo::BHVR_EXPERIMENTAL));
     addEntry(new RlvBehaviourGenericToggleProcessor<RLV_BHVR_SHOWSELFHEAD, RLV_OPTION_NONE, RlvBehaviourShowSelfToggleHandler>("showselfhead", RlvBehaviourInfo::BHVR_EXPERIMENTAL));
     addEntry(new RlvBehaviourGenericProcessor<RLV_OPTION_NONE>("showworldmap", RLV_BHVR_SHOWWORLDMAP));

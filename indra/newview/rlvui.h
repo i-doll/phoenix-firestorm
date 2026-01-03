@@ -48,6 +48,7 @@ protected:
     void onToggleShowLoc();                                             // showloc
     void onToggleShowNames();                                           // shownames
     void onToggleShowMinimap();                                         // showminimap
+    void onToggleShowPeople();                                          // showpeople
     void onToggleShowWorldMap();                                        // showworldmap
     void onToggleShowContacts();                                        // showcontacts
     void onToggleShowSearch();                                          // showsearch
