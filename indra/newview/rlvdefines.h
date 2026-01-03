@@ -208,6 +208,7 @@ enum ERlvBehaviour {
     RLV_BHVR_EDITPICKS,             // "editpicks" // [RLVa:ID]
     RLV_BHVR_EDITDISPLAYNAME,       // "editdisplayname" // [RLVa:ID]
     RLV_BHVR_EDITPFP,               // "editpfp" // [RLVa:ID]
+    RLV_BHVR_LOCKENV,               // "lockenv"
     RLV_BHVR_ALWAYSRUN,             // "alwaysrun"
     RLV_BHVR_TEMPRUN,               // "temprun"
     RLV_BHVR_DETACHME,              // "detachme"
