@@ -147,6 +147,32 @@ class WrapperTests(unittest.TestCase):
                 expected = {"SDL_VIDEO_DRIVER": "x11", "SDL_VIDEODRIVER": "x11"} if detected else {}
                 self.assert_policy(settings, expected, "1" if detected else "keep")
 
+    def test_prime_render_offload(self):
+        offload = {"__NV_PRIME_RENDER_OFFLOAD": "1", "__GLX_VENDOR_LIBRARY_NAME": "nvidia",
+                   "__VK_LAYER_NV_optimus": "NVIDIA_only"}
+        none = dict.fromkeys(offload)
+        cases = [
+            ("NVIDIA only", [NVIDIA], {}, none),
+            ("AMD only", [("0x1002", "0x030000", "amdgpu")], {}, none),
+            ("AMD and NVIDIA", [("0x1002", "0x030000", "amdgpu"), NVIDIA], {}, offload),
+            ("NVIDIA and Intel", [NVIDIA, INTEL], {}, offload),
+            ("Intel and Nouveau", [INTEL, ("0x10de", "0x030000", "nouveau")], {}, none),
+            ("unbound Intel", [("0x8086", "0x030000", None), NVIDIA], {}, none),
+            ("user opted out", [INTEL, NVIDIA], {"__NV_PRIME_RENDER_OFFLOAD": "0"},
+             dict(offload, __NV_PRIME_RENDER_OFFLOAD="0")),
+        ]
+        for name, devices, settings, expected in cases:
+            with self.subTest(hardware=name):
+                for device in self.devices.iterdir():
+                    for entry in device.iterdir():
+                        entry.unlink()
+                    device.rmdir()
+                for device in devices:
+                    self.add_device(*device)
+                actual = self.launch(settings)
+                for variable, value in expected.items():
+                    self.assertEqual(actual.get(variable), value, variable)
+
     def check_sessions_and_overrides(self, nvidia):
         self.add_device(*(NVIDIA if nvidia else INTEL))
         sessions = [

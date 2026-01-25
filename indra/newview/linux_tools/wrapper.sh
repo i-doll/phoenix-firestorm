@@ -11,15 +11,31 @@ export mesa_glthread=true
 # Cache NVIDIA display-hardware detection without requiring diagnostic tools.
 # Require the NVIDIA driver too; Nouveau uses Mesa and does not need this policy.
 has_nvidia_gpu=false
+has_other_gpu=false # <FS:Trish/> a second display GPU means a hybrid laptop
 for pci_device in /sys/bus/pci/devices/*; do
     [[ -r "$pci_device/vendor" && -r "$pci_device/class" ]] || continue
     if [[ "$(< "$pci_device/vendor")" == "0x10de" &&
           "$(< "$pci_device/class")" == 0x03* &&
           "$(readlink -- "$pci_device/driver" 2>/dev/null)" == */nvidia ]]; then
         has_nvidia_gpu=true
-        break
+        # break // <FS:Trish/> keep looking for the GPU it renders through
+    # <FS:Trish>
+    elif [[ "$(< "$pci_device/vendor")" != "0x10de" &&
+            "$(< "$pci_device/class")" == 0x03* &&
+            -e "$pci_device/driver" ]]; then
+        has_other_gpu=true
+    # </FS:Trish>
     fi
 done
+
+# <FS:Trish> On a hybrid laptop render on the NVIDIA GPU (PRIME render offload, as prime-run does),
+# unless these were already set
+if "$has_nvidia_gpu" && "$has_other_gpu"; then
+    export __NV_PRIME_RENDER_OFFLOAD="${__NV_PRIME_RENDER_OFFLOAD:-1}"
+    export __GLX_VENDOR_LIBRARY_NAME="${__GLX_VENDOR_LIBRARY_NAME:-nvidia}"
+    export __VK_LAYER_NV_optimus="${__VK_LAYER_NV_optimus:-NVIDIA_only}"
+fi
+# </FS:Trish>
 
 # Leave SDL backend selection and NVIDIA-specific variables alone on other GPUs.
 if "$has_nvidia_gpu"; then
