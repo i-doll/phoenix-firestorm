@@ -65,6 +65,11 @@ class WrapperTests(unittest.TestCase):
             "printf '%s\\0' \"$@\" > viewer-args\n"
         )
         viewer.chmod(0o755)
+        # Stand in for the system's gamemoderun so a launch never reaches the real daemon.
+        (self.root / "fakebin").mkdir()
+        gamemoderun = self.root / "fakebin" / "gamemoderun"
+        gamemoderun.write_text('#!/bin/sh\ntouch "$HOME/gamemoderun-called"\nexec "$@"\n')
+        gamemoderun.chmod(0o755)
 
     def add_device(self, vendor, device_class, driver):
         device = self.devices / str(len(list(self.devices.iterdir())))
@@ -80,7 +85,7 @@ class WrapperTests(unittest.TestCase):
     def launch(self, settings):
         # A clean environment makes the result independent of the runner's GPU,
         # desktop, shell startup files and any inherited loader/SDL overrides.
-        env = {"PATH": os.defpath, "HOME": str(self.root), "LC_ALL": "C"}
+        env = {"PATH": str(self.root / "fakebin") + os.pathsep + os.defpath, "HOME": str(self.root), "LC_ALL": "C"}
         env.update(settings)
         output = self.root / "viewer-env"
         output.unlink(missing_ok=True)
@@ -117,6 +122,14 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(entry.read_text(), "[Desktop Entry]\nExec=my-nvidia-launcher\n")
         self.assertEqual(entry.stat().st_mode & 0o777, 0o755)
         self.assertFalse((self.root / "refresh-called").exists())
+
+    def test_launch_uses_gamemoderun(self):
+        self.launch({})
+        self.assertTrue((self.root / "gamemoderun-called").exists())
+
+    def test_launch_wrapper_replaces_gamemoderun(self):
+        self.launch({"LL_WRAPPER": "env"})
+        self.assertFalse((self.root / "gamemoderun-called").exists())
 
     def test_hardware_detection(self):
         cases = [

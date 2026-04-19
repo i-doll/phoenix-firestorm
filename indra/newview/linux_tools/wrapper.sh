@@ -124,6 +124,12 @@ for ARG in "$@"; do
     fi
 done
 
+# <FS:Trish> Run under Feral GameMode when it's installed, unless another wrapper was chosen
+if [ -z "$LL_WRAPPER" ] && command -v gamemoderun >/dev/null 2>&1; then
+    LL_WRAPPER=gamemoderun
+fi
+# </FS:Trish>
+
 # Run the program.
 # Don't quote $LL_WRAPPER because, if empty, it should simply vanish from the
 # command line. But DO quote "${ARGS[@]}": preserve separate args as
