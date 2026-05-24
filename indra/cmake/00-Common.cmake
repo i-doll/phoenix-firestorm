@@ -269,7 +269,8 @@ if (LINUX OR DARWIN)
   endif()
 
   if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    add_compile_options(-Wno-stringop-truncation -Wno-stringop-overflow -Wno-parentheses -Wno-maybe-uninitialized -Wno-array-bounds -Wno-unused-local-typedefs)
+    # -Wno-error=sfinae-incomplete: GCC 15 rejects LLInitParam's Lazy<> forward references (llxuiparser.cpp).
+    add_compile_options(-Wno-stringop-truncation -Wno-stringop-overflow -Wno-parentheses -Wno-maybe-uninitialized -Wno-array-bounds -Wno-unused-local-typedefs -Wno-error=sfinae-incomplete)
   endif ()
 
   if (NOT GCC_DISABLE_FATAL_WARNINGS AND NOT CLANG_DISABLE_FATAL_WARNINGS)
