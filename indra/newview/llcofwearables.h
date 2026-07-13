@@ -98,6 +98,9 @@ public:
     void setAttachmentsTitle();
     // <FS:Trish> Outfit synchronization: refresh on COF inventory changes
     void onCOFInventoryChanged();
+// <ID:i.doll> [COF worn-state refresh performance]
+    void queueRefresh();
+// </ID:i.doll>
     // </FS:Trish>
 
 protected:
