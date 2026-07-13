@@ -3424,4 +3424,9 @@ Your current position: [AVATAR_POS]
   <string name="InventoryPositionForward">Forward to the next place in inventory (Alt+Right)</string>
   <string name="InventoryPositionForwardTo">Forward to [NAME] (Alt+Right)</string>
   <!-- </FS:Trish> -->
+  <!-- <ID:i.doll> [Temporary received inventory redirect] -->
+  <string name="InventoryReceivedItemsRedirectSuffix">(receiving items)</string>
+  <string name="InventoryReceivedItemsRedirectSet">Received items will be redirected to "[FOLDER]" until you stop redirecting or log out.</string>
+  <string name="InventoryReceivedItemsRedirectCleared">Received items will use their normal inventory destinations again.</string>
+  <!-- </ID:i.doll> -->
 </strings>

@@ -135,6 +135,12 @@ set(viewer_SOURCE_FILES
     fsgamecontrolhold.cpp
     fsinventorycustomtabs.cpp
     fsinventorypositionhistory.cpp
+    # <ID:i.doll> [Received inventory destination controls]
+    idfloaterinventorydestinationconfig.cpp
+    idfloaterinventoryfolderbrowse.cpp
+    idinventoryofferredirect.cpp
+    idpanelinventoryacceptin.cpp
+    # </ID:i.doll>
     fsfloaterassetblacklist.cpp
     fsfloateravataralign.cpp
     fsfloateravatarrendersettings.cpp
@@ -1164,6 +1170,12 @@ set(viewer_HEADER_FILES
     fsgamecontrolhold.h
     fsinventorycustomtabs.h
     fsinventorypositionhistory.h
+    # <ID:i.doll> [Received inventory destination controls]
+    idfloaterinventorydestinationconfig.h
+    idfloaterinventoryfolderbrowse.h
+    idinventoryofferredirect.h
+    idpanelinventoryacceptin.h
+    # </ID:i.doll>
     fsfloaterassetblacklist.h
     fsfloateravatarrendersettings.h
     fsfloaterbigpreview.h
