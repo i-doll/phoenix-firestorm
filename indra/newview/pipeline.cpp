@@ -1861,6 +1861,8 @@ void LLPipeline::releaseLUTBuffers()
     // </FS:Trish>
     mPbrBrdfLut.release();
 
+    releaseTonyMcMapfaceLut();
+
     mExposureMap.release();
     mLuminanceMap.release();
     mLastExposure.release();
