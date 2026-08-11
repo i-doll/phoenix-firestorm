@@ -2187,6 +2187,10 @@ bool LLAppViewer::doFrame()
                     {
                         gAgent.moveUp(-1);
                     }
+
+                    // <ID:AutoWalk> assert hands-free forward movement while auto walk is active
+                    gAgent.propagateAutoWalk();
+                    // </ID:AutoWalk>
                 }
             }
 

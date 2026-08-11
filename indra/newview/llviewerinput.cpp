@@ -934,6 +934,15 @@ bool toggle_run(const LLKeyPressState& s)
     return true;
 }
 
+// <ID:AutoWalk> toggle hands-free forward walking
+bool auto_walk(const LLKeyPressState& s)
+{
+    if (KEYSTATE_DOWN != s.mState) return true;
+    gAgent.toggleAutoWalk();
+    return true;
+}
+// </ID:AutoWalk>
+
 bool toggle_sit(const LLKeyPressState& s)
 {
     if (KEYSTATE_DOWN != s.mState) return true;
@@ -1185,6 +1194,7 @@ REGISTER_KEYBOARD_ACTION("run_left", run_left);
 REGISTER_KEYBOARD_ACTION("run_right", run_right);
 REGISTER_KEYBOARD_ACTION("toggle_run", toggle_run);
 REGISTER_KEYBOARD_ACTION("toggle_down", agent_toggle_down);
+REGISTER_KEYBOARD_ACTION("auto_walk", auto_walk); // <ID:AutoWalk>
 REGISTER_KEYBOARD_ACTION("toggle_sit", toggle_sit);
 REGISTER_KEYBOARD_ACTION("toggle_pause_media", toggle_pause_media);
 REGISTER_KEYBOARD_ACTION("toggle_enable_media", toggle_enable_media);
