@@ -80,6 +80,7 @@
 #include "llviewercontrol.h"
 #include "llviewerobject.h"
 #include "llviewertexture.h"
+#include "llviewertexturelist.h" // <ID:i.doll/> idIsOwnAttachment
 #include "llviewertextureanim.h"
 #include "llvoavatarself.h"
 #include "llvovolume.h"
@@ -540,6 +541,7 @@ struct FSParallelTexture::Params
     F32 mScaleMax;          // TextureScaleMaxAreaFactor
     F32 mCameraBoost;       // TextureCameraBoost
     FSTextureFaceBias mFaceBias;
+    bool mSelfFullRes;      // IDSelfAvatarFullResTextures <ID:i.doll/>
 };
 
 // Step 4: the face loop of LLViewerTextureList::updateImageDecodePriority without the
@@ -611,6 +613,12 @@ void FSParallelTexture::reduceFaces(LLViewerFetchedTexture* imagep, const Params
                 {
                     vsize *= FSTextureFaceBias::OCCLUDED_VSIZE_SCALE;
                 }
+                // <ID:i.doll> [Full-res own avatar textures]: as in updateImageDecodePriority
+                if (p.mSelfFullRes && idIsOwnAttachment(objp))
+                {
+                    vsize = (F32)MAX_IMAGE_AREA;
+                }
+                // </ID:i.doll>
 
                 max_vsize = llmax(max_vsize, vsize);
 
@@ -821,6 +829,8 @@ bool FSParallelTexture::prepare(const entries_t& entries, const skip_set_t& skip
         params.mScaleMax = texture_scale_max();
         params.mCameraBoost = texture_camera_boost();
         params.mFaceBias = FSTextureFaceBias::current();
+        static LLCachedControl<bool> self_full_res(gSavedSettings, "IDSelfAvatarFullResTextures", false); // <ID:i.doll/>
+        params.mSelfFullRes = self_full_res(); // <ID:i.doll/>
 
         std::function<void(U32)> job = [&params](U32 chunk)
         {

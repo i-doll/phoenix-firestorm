@@ -90,6 +90,9 @@ struct LLTextureKey
     }
 };
 
+class LLViewerObject;
+bool idIsOwnAttachment(LLViewerObject* objp); // <ID:i.doll/> [Full-res own avatar textures]
+
 class LLViewerTextureList
 {
     friend class LLTextureView;

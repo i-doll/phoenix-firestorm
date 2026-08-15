@@ -56,6 +56,7 @@
 #include "llviewernetwork.h"
 #include "llviewerregion.h"
 #include "llviewerstats.h"
+#include "llvoavatarself.h" // <ID:i.doll> [Full-res own avatar textures]
 #include "pipeline.h"
 #include "lldrawable.h" // <FS:Trish/> FSTextureNewlyVisibleFirst
 #include "llface.h" // <FS:Trish/> FSTextureNewlyVisibleFirst
@@ -1067,6 +1068,31 @@ void LLViewerTextureList::clearFetchingRequests()
 
 extern bool gCubeSnapshot;
 
+// <ID:i.doll> [Full-res own avatar textures]
+// True if this object is, or hangs off, something worn by our own avatar. Attachment
+// roots carry an attachment state, but linked child prims do not, so walk the parent
+// chain rather than trusting isAttachment() alone. Note that LLViewerObject::getAvatar()
+// is no good here: for animesh it answers with the control avatar, not the wearer.
+bool idIsOwnAttachment(LLViewerObject* objp)
+{
+    if (!isAgentAvatarValid())
+    {
+        return false;
+    }
+
+    while (objp)
+    {
+        if (LLVOAvatar* avatarp = objp->asAvatar())
+        {
+            return avatarp->isSelf();
+        }
+        objp = (LLViewerObject*)objp->getParent();
+    }
+
+    return false;
+}
+// </ID:i.doll>
+
 // <FS:Trish> FSPerfParallelTexturePriority
 //void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imagep, bool flush_images)
 void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imagep, bool flush_images,
@@ -1082,6 +1108,9 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
     {
         static LLCachedControl<F32> texture_scale_min(gSavedSettings, "TextureScaleMinAreaFactor", 0.0095f);
         static LLCachedControl<F32> texture_scale_max(gSavedSettings, "TextureScaleMaxAreaFactor", 25.f);
+        // <ID:i.doll> [Full-res own avatar textures]
+        static LLCachedControl<bool> self_full_res(gSavedSettings, "IDSelfAvatarFullResTextures", false);
+        // </ID:i.doll>
 
         F32 max_vsize = 0.f;
         bool on_screen = false;
@@ -1226,6 +1255,16 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
                         vsize *= FSTextureFaceBias::OCCLUDED_VSIZE_SCALE;
                     }
                     // </FS:Trish>
+
+                    // <ID:i.doll> [Full-res own avatar textures]
+                    // Anything we are wearing is pinned at its native resolution, whatever the
+                    // camera is doing. Distance, frustum and memory bias are all bypassed here;
+                    // the RenderMaxTextureResolution clamp in processTextureStats still applies.
+                    if (self_full_res && idIsOwnAttachment(objp))
+                    {
+                        vsize = (F32)MAX_IMAGE_AREA;
+                    }
+                    // </ID:i.doll>
 
                     max_vsize = llmax(max_vsize, vsize);
 
