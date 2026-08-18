@@ -35,6 +35,9 @@
 #include "llviewercontrol.h"
 #include "llviewerparcelmgr.h"
 #include "llvoavatarself.h"
+// <ID> RLVa sound restriction taper
+#include "rlvactions.h"
+// </ID>
 
 // <FS:Trish> FSPerfAudioThrottleChecks: mute list changes force an immediate re-check
 namespace
@@ -57,7 +60,11 @@ LLAudioSourceVO::LLAudioSourceVO(const LLUUID &sound_id, const LLUUID& owner_id,
 //  :   LLAudioSource(sound_id, owner_id, gain, LLAudioEngine::AUDIO_TYPE_SFX),
     :   LLAudioSource(sound_id, owner_id, gain, LLAudioEngine::AUDIO_TYPE_SFX, objectp->getID(), false),
 // </FS:CR>
-    mObjectp(objectp)
+    mObjectp(objectp),
+    // <ID> RLVa distance taper
+    mObjectGain(llclamp(gain, 0.f, 1.f)),
+    mRlvGain(1.f)
+    // </ID>
 {
     update();
 }
@@ -73,7 +80,10 @@ LLAudioSourceVO::~LLAudioSourceVO()
 
 void LLAudioSourceVO::setGain(const F32 gain)
 {
-    mGain = llclamp(gain, 0.f, 1.f);
+    // <ID> Remember what the object asked for; update() folds in the RLVa distance taper
+    mObjectGain = llclamp(gain, 0.f, 1.f);
+    mGain = mObjectGain * mRlvGain;
+    // </ID>
 }
 
 void LLAudioSourceVO::checkCutOffRadius()
@@ -188,6 +198,13 @@ void LLAudioSourceVO::updateMute()
             mute = true;
         }
     }
+    // <ID> Out of range of an RLVa sound restriction: mute rather than stop, so the sound
+    //      comes back if the restriction (or the distance) relaxes again
+    else if (mRlvGain <= 0.f)
+    {
+        mute = true;
+    }
+    // </ID>
 
     if (!mute)
     {
@@ -243,6 +260,11 @@ void LLAudioSourceVO::update()
     // when the mute list, the agent's parcel or region changed, or the source is new.
     // Position, velocity and gain below still update every frame.
     //updateMute();
+    // <ID> Recompute the RLVa distance taper before muting decisions - it moves with the
+    //      listener, not just when the restriction changes
+    mRlvGain = (mObjectp && !mObjectp->isDead()) ? RlvActions::getSoundGain(mObjectp, mOwnerID) : 0.f;
+    const bool rlv_blocked = mRlvGain <= 0.f;
+    // </ID>
     static LLCachedControl<bool> throttle_checks(gSavedSettings, "FSPerfAudioThrottleChecks", false);
     if (!throttle_checks)
     {
@@ -263,13 +285,15 @@ void LLAudioSourceVO::update()
             || now >= mNextMuteCheck
             || mMuteCheckGeneration != sMuteListGeneration
             || mMuteCheckParcelId != parcel_id
-            || mMuteCheckRegion != region)
+            || mMuteCheckRegion != region
+            || mMuteCheckRlvBlocked != rlv_blocked) // <ID/> RLVa taper reached or left zero
         {
             // A new source starts at a random phase so sources do not all check on one frame
             mNextMuteCheck = now + (mNextMuteCheck == 0.0 ? ll_frand(0.25f) : 0.25);
             mMuteCheckGeneration = sMuteListGeneration;
             mMuteCheckParcelId = parcel_id;
             mMuteCheckRegion = region;
+            mMuteCheckRlvBlocked = rlv_blocked; // <ID/>
             updateMute();
         }
     }
@@ -290,6 +314,10 @@ void LLAudioSourceVO::update()
     {
         return;
     }
+
+    // <ID> Taper the sound off toward the edge of the allowed radius instead of cutting it
+    mGain = mObjectGain * mRlvGain;
+    // </ID>
 
     if (mObjectp->isHUDAttachment())
     {

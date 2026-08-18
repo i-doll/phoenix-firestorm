@@ -57,6 +57,12 @@ private:
     S32                         mMuteCheckParcelId = -1;
     LLViewerRegion*             mMuteCheckRegion = nullptr;
     // </FS:Trish>
+    bool                        mMuteCheckRlvBlocked = false; // <ID/> RLVa taper at zero when the check last ran
+    // <ID> The gain the object asked for, kept separate so the RLVa distance taper can be
+    //      re-applied every frame without losing it
+    F32                         mObjectGain;
+    F32                         mRlvGain;
+    // </ID>
 };
 
 #endif // LL_LLAUDIOSOURCEVO_H
