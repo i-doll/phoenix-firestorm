@@ -1239,7 +1239,7 @@ void RlvHandler::onLoginComplete()
 
 void RlvHandler::startStartupPrivacy()
 {
-    if (!gSavedSettings.getBOOL("RLVaExperimentalLoginPrivacy"))
+    if (!m_idStartupPrivacy.isNull() || !gSavedSettings.getBOOL("RLVaExperimentalLoginPrivacy"))
         return;
 
     // Hold privacy restrictions under a synthetic source while login attachments
@@ -1262,9 +1262,9 @@ void RlvHandler::startStartupPrivacy()
         "tplure=n",
         "showcontacts=n",
         "showsearch=n",
-        "areasearch=n",
+        "showareasearch=n",
         "showinv=n",
-        "lookat=n"
+        "showlookat=n"
     };
 
     m_idStartupPrivacy.generate();
