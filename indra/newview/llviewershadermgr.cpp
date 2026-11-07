@@ -272,6 +272,8 @@ LLGLSLShader            gIDCloudsCompositeProgram;
 LLGLSLShader            gIDCloudShadowProgram;
 LLGLSLShader            gIDCloudsReprojectProgram;
 LLGLSLShader            gIDCloudsUpsampleProgram;
+LLGLSLShader            gIDCloudsFroxelProgram;
+LLGLSLShader            gIDCloudsFroxelAccumProgram;
 // </ID:VolumetricClouds>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -944,6 +946,7 @@ void LLViewerShaderMgr::finalizeShaderList()
     {
         mShaderList.push_back(&gIDCloudsProgram);
         mShaderList.push_back(&gIDCloudsCompositeProgram);
+        mShaderList.push_back(&gIDCloudsFroxelProgram);
     }
     // </ID:VolumetricClouds>
 
@@ -2347,6 +2350,8 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDCloudShadowProgram.unload();
         gIDCloudsReprojectProgram.unload();
         gIDCloudsUpsampleProgram.unload();
+        gIDCloudsFroxelProgram.unload();
+        gIDCloudsFroxelAccumProgram.unload();
         // </ID:VolumetricClouds>
 
         for (auto i = 0; i < 4; ++i)
@@ -4594,6 +4599,8 @@ bool LLViewerShaderMgr::loadShadersDeferred()
             { &gIDCloudShadowProgram,     "deferred/idCloudShadowF.glsl" },
             { &gIDCloudsReprojectProgram, "deferred/idCloudsReprojectF.glsl" },
             { &gIDCloudsUpsampleProgram,  "deferred/idCloudsUpsampleF.glsl" },
+            { &gIDCloudsFroxelProgram,      "deferred/idCloudsFroxelF.glsl" },
+            { &gIDCloudsFroxelAccumProgram, "deferred/idCloudsFroxelF.glsl" },
         };
         for (const auto& [shader, file] : cloud_shaders)
         {
@@ -4604,9 +4611,25 @@ bool LLViewerShaderMgr::loadShadersDeferred()
             shader->mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
             shader->mShaderFiles.push_back(make_pair(file, GL_FRAGMENT_SHADER));
             shader->mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+            if (shader == &gIDCloudsFroxelAccumProgram)
+            {
+                shader->mName = "deferred/idCloudsFroxelF.glsl (accumulate)";
+                shader->addPermutation("ID_FROXEL_ACCUM", "1");
+            }
+            if (shader == &gIDCloudsProgram || shader == &gIDCloudsFroxelProgram)
+            {
+                shader->mShaderFiles.push_back(make_pair("deferred/idCloudMarchUtil.glsl", GL_FRAGMENT_SHADER));
+                shader->mFeatures.hasShadows = use_sun_shadow;
+                if (use_sun_shadow)
+                {
+                    shader->addPermutation("HAS_SUN_SHADOW", "1");
+                }
+            }
             if (!shader->createShader())
             {
-                LL_WARNS("ShaderLoading") << file << " failed to build, volumetric clouds stay off" << LL_ENDL;
+                const bool froxel = shader == &gIDCloudsFroxelProgram || shader == &gIDCloudsFroxelAccumProgram;
+                LL_WARNS("ShaderLoading") << shader->mName << " failed to build, "
+                                          << (froxel ? "the fog fade on see-through surfaces stays off" : "volumetric clouds stay off") << LL_ENDL;
                 shader->unload();
             }
         }
