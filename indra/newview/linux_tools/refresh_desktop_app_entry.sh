@@ -12,7 +12,7 @@ function install_desktop_entry()
     local installation_prefix="$1"
     local desktop_entries_dir="$2"
     # <FS:Beq> [FIRE-37144] --yes accepts the default of keeping an existing entry.
-    local filename=firestorm-viewer.desktop
+    local filename=idyll-viewer.desktop
     local destination="$desktop_entries_dir/$filename"
     local existing=false
     if [[ -L "$destination" || -f "$destination" ]]; then
@@ -29,9 +29,9 @@ function install_desktop_entry()
     # Keep ordinary paths byte-compatible with launchers from previous releases.
     # For special characters, Path sets the working directory. An absolute Exec
     # runs the executable wrapper there without interpreting the path as arguments.
-    local exec_path="$installation_prefix/firestorm"
+    local exec_path="$installation_prefix/idyll"
     if [[ "$exec_path" == *[!a-zA-Z0-9/._-]* ]]; then
-        exec_path="/usr/bin/env ./firestorm"
+        exec_path="/usr/bin/env ./idyll"
     fi
     # Original template fields, now passed as printf arguments below.
     # Path=${installation_prefix}\n\
@@ -39,8 +39,7 @@ function install_desktop_entry()
     # Icon=${installation_prefix}/firestorm_icon.png\n\
     local desktop_entry="\
 [Desktop Entry]\n\
-Name=Firestorm Viewer\n\
-GenericName=Firestorm Viewer\n\
+Name=Idyll\n\
 Comment=Client for accessing 3D virtual worlds\n\
 Path=%s\n\
 Exec=%s\n\
@@ -60,7 +59,7 @@ X-Desktop-File-Install-Version=3.0"
     # desktop-file-install --dir="${desktop_entries_dir}" ${WORK_DIR}/firestorm-viewer.desktop
     # rm -r $WORK_DIR
     mkdir -p -- "$desktop_entries_dir"
-    work_dir=$(mktemp -d -- "$desktop_entries_dir/.firestorm-XXXXXXXX")
+    work_dir=$(mktemp -d -- "$desktop_entries_dir/.idyll-XXXXXXXX")
     trap 'rm -rf -- "$work_dir"' EXIT
 
     # Path and Icon are Desktop Entry strings. Keep escapes in these fields
@@ -78,7 +77,7 @@ X-Desktop-File-Install-Version=3.0"
             return 0
         fi
         local answer
-        printf 'Replace existing Firestorm menu entry %s? [y/N] ' "$destination"
+        printf 'Replace existing Idyll menu entry %s? [y/N] ' "$destination"
         if ! read -r answer || [[ "$answer" != [yY] && "$answer" != [yY][eE][sS] ]]; then
             echo "Keeping existing menu entry $destination"
             return 0

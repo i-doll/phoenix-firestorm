@@ -51,7 +51,7 @@ class WrapperTests(unittest.TestCase):
         # and the real launch path; never read the test machine's PCI devices.
         pci_glob = "/sys/bus/pci/devices/*"
         self.assertEqual(source.count(pci_glob), 1, "Update the sysfs fixture boundary")
-        self.launcher = self.root / "firestorm"
+        self.launcher = self.root / "idyll"
         self.launcher.write_text(source.replace(pci_glob, shlex.quote(str(self.devices)) + "/*"))
         (self.root / "etc").mkdir()
         for name in ("register_secondlifeprotocol.sh", "refresh_desktop_app_entry.sh"):
@@ -59,7 +59,7 @@ class WrapperTests(unittest.TestCase):
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
         (self.root / "bin").mkdir()
-        viewer = self.root / "bin" / "do-not-directly-run-firestorm-bin"
+        viewer = self.root / "bin" / "do-not-directly-run-idyll-bin"
         viewer.write_text(
             "#!/bin/sh\nenv -0 > viewer-env\n"
             "printf '%s\\0' \"$@\" > viewer-args\n"
@@ -112,7 +112,7 @@ class WrapperTests(unittest.TestCase):
     def test_launch_preserves_desktop_menu(self):
         refresh = self.root / "etc" / "refresh_desktop_app_entry.sh"
         refresh.write_text('#!/bin/sh\ntouch "$HOME/refresh-called"\n')
-        entry = self.root / ".local/share/applications/firestorm-viewer.desktop"
+        entry = self.root / ".local/share/applications/idyll-viewer.desktop"
         self.launch({})
         self.assertFalse(entry.exists())
         entry.parent.mkdir(parents=True, exist_ok=True)

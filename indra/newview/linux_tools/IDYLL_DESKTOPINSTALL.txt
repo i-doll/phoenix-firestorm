@@ -1,0 +1,9 @@
+install.sh creates an applications-menu entry for Idyll. If you run
+Idyll directly from the unpacked viewer, you can create the entry with
+
+./etc/refresh_desktop_app_entry.sh
+
+If the existing entry differs, press Enter to keep it or answer y to replace
+it. Replacing a regular file preserves its read, write and execute permissions.
+An install with --yes keeps the existing entry. Starting Idyll leaves your
+menu entry alone.

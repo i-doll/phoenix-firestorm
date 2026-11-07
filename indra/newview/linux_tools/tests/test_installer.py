@@ -52,13 +52,13 @@ class InstallerTests(unittest.TestCase):
         (self.package / "etc").mkdir(parents=True)
         self.installer = shutil.copy2(TOOLS / "install.sh", self.package)
         shutil.copy2(TOOLS / "refresh_desktop_app_entry.sh", self.package / "etc")
-        viewer = self.package / "firestorm"
+        viewer = self.package / "idyll"
         viewer.write_text("#!/bin/sh\necho test-viewer-started\n")
         viewer.chmod(0o755)
 
         self.prefix = self.home / "Firestorm Viewer"
         self.data = self.home / "desktop data"
-        self.entry = self.data / "applications/firestorm-viewer.desktop"
+        self.entry = self.data / "applications/idyll-viewer.desktop"
         self.env = dict(PATH=os.defpath, HOME=str(self.home), XDG_DATA_HOME=str(self.data), LC_ALL="C")
 
     def run_command(self, args, answers=""):
@@ -90,7 +90,7 @@ class InstallerTests(unittest.TestCase):
         result = self.run_command(["gio", "launch", str(self.entry)])
         self.check_success(result)
         self.assertIn("test-viewer-started", result.stdout)
-        (self.prefix / "firestorm").chmod(0o644)
+        (self.prefix / "idyll").chmod(0o644)
         result = self.run_command(["gio", "launch", str(self.entry)])
         self.assertNotIn("test-viewer-started", result.stdout)
 
@@ -111,11 +111,11 @@ class InstallerTests(unittest.TestCase):
                 self.entry.chmod(0o755)
                 result = self.install(*args, answers=answers)
                 self.check_success(result)
-                self.assertTrue((self.prefix / "firestorm").is_file())
+                self.assertTrue((self.prefix / "idyll").is_file())
                 self.assertEqual("[y/N]" in result.stdout, prompt)
                 self.assertEqual(self.entry.stat().st_mode & 0o777, 0o755)
                 if replace:
-                    self.assertIn(str(self.prefix / "firestorm"), self.entry.read_text())
+                    self.assertIn(str(self.prefix / "idyll"), self.entry.read_text())
                 else:
                     self.assertEqual(self.entry.read_text(), custom)
 
@@ -128,7 +128,7 @@ class InstallerTests(unittest.TestCase):
         self.env["PATH"] = str(tools) + os.pathsep + os.defpath
         result = self.install("--yes")
         self.assertNotEqual(result.returncode, 0)
-        self.assertTrue((self.prefix / "firestorm").is_file())
+        self.assertTrue((self.prefix / "idyll").is_file())
         self.assertFalse(self.entry.exists())
         self.assertIn("desktop menu registration failed", result.stderr)
 
@@ -147,7 +147,7 @@ class InstallerTests(unittest.TestCase):
         tool = commands / "desktop-file-install"
         tool.write_text(
             '#!/bin/sh\n'
-            'echo "Exec=my-launcher" > "$XDG_DATA_HOME/applications/firestorm-viewer.desktop"\n'
+            'echo "Exec=my-launcher" > "$XDG_DATA_HOME/applications/idyll-viewer.desktop"\n'
             'PATH="$SYSTEM_PATH" exec desktop-file-install "$@"\n'
         )
         tool.chmod(0o755)
@@ -159,7 +159,7 @@ class InstallerTests(unittest.TestCase):
     def test_default_data_directory(self):
         del self.env["XDG_DATA_HOME"]
         self.check_success(self.install("--yes"))
-        self.assertTrue((self.home / ".local/share/applications/firestorm-viewer.desktop").is_file())
+        self.assertTrue((self.home / ".local/share/applications/idyll-viewer.desktop").is_file())
 
 
 if __name__ == "__main__":
