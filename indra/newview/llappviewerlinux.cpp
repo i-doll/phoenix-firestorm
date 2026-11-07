@@ -383,31 +383,6 @@ bool LLAppViewerLinux::init()
 {
     bool success = LLAppViewer::init();
 
-#if LL_SEND_CRASH_REPORTS
-    S32 nCrashSubmitBehavior = gCrashSettings.getS32("CrashSubmitBehavior");
-
-    // For the first version we just consider always send and create a nice dialog for CRASH_BEHAVIOR_ASK later.
-    if (success && nCrashSubmitBehavior != CRASH_BEHAVIOR_NEVER_SEND )
-    {
-        if( nCrashSubmitBehavior == CRASH_BEHAVIOR_ASK )
-            gCrashBehavior = "ask";
-        else
-            gCrashBehavior = "send";
-        setupBreakpad();
-        // <FS:Beq> Capture defaults now and reopen an unsent report in the
-        // standalone reporter when a previous dialog/upload could not finish.
-        bugsplatAddStaticAttributes(getViewerInfo());
-        LLProcess::Params retry;
-        retry.executable = gCrashLogger;
-        retry.args.add("--pending");
-        retry.args.add(gDirUtilp->getExpandedFilename(LL_PATH_LOGS, ""));
-        retry.autokill = false;
-        retry.attached = false;
-        LLProcess::create(retry);
-        // </FS:Beq>
-    }
-#endif
-
     return success;
 }
 
