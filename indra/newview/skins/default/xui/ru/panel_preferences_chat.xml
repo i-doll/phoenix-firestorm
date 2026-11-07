@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <panel label="Чат/ЛС" name="chat">
-	<tab_container label="Настройки TrishStorm" name="tabs">
+	<tab_container label="Настройки Idyll" name="tabs">
 		<panel label="Визуальные" name="ChatVisuals">
 			<text name="console_font_size">
 				Размер шрифта консоли:

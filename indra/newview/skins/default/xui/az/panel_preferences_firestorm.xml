@@ -12,7 +12,7 @@
 <string name="EmbeddedItemNotLoggedIn">
 	Daxil ol
 </string>
-<tab_container label="TrishStorm seçimləri" name="tabs">
+<tab_container label="Idyll seçimləri" name="tabs">
     <panel label="Əsas" name="tab-extras">
         <check_box name="checkMiscRLVa" label="Skriptlər ilə nəzarət (RLVa)" />
         <text name="textMiscRLVaRestart">

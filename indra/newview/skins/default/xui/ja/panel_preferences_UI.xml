@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <panel label="ＵＩ初期設定" name="Display panel">
-	<tab_container label="TrishStorm初期設定" name="tabs">
+	<tab_container label="Idyll初期設定" name="tabs">
 		<!-- 3D World -->
 		<panel label="３Ｄワールド" name="UI Prefs Panel">
 			<text name="HoverTipText">

@@ -12,7 +12,7 @@
     <string name="EmbeddedItemNotLoggedIn">
         Non presente
     </string>
-    <tab_container label="TrishStorm" name="tabs">
+    <tab_container label="Idyll" name="tabs">
         <panel label="Extra" name="tab-extras">
             <check_box name="checkMiscRLVa" label="Abilita Remote Scripted Viewer Controls (RLVa)" />
             <text name="textMiscRLVaRestart">
@@ -106,7 +106,7 @@
             <button name="delete_beam" label="Elimina" tool_tip="Elimina questa forma di RI" />
             <button name="custom_beam_btn" label="Crea nuova" tool_tip="Crea una nuova forma per il raggio indicatore" />
             <button name="refresh_beams" label="Aggiorna lista" tool_tip="Aggiorna la lista delle forme salvate" width="85"/>
-            <slider name="FSBeamShapeScale" label="Scala:" tool_tip="Cambia la grandezza dell&apos;indicatore a forma di fenice di Firestorm" />
+            <slider name="FSBeamShapeScale" label="Scala:" tool_tip="Cambia la grandezza dell&apos;indicatore a forma di fenice di Idyll" />
             <text name="BridgeProtocols">
                 Integrazione protocolli esterni in LSL-Client Bridge:
             </text>

@@ -12,7 +12,7 @@
 <string name="EmbeddedItemNotLoggedIn">
 	Войти
 </string>
-<tab_container label="Настройки TrishStorm" name="tabs">
+<tab_container label="Настройки Idyll" name="tabs">
     <panel label="Основное" name="tab-extras">
         <check_box name="checkMiscRLVa" label="Контроль скриптами (RLVa)" />
         <text name="textMiscRLVaRestart">

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <panel label="Czat/IM" name="chat">
-	<tab_container label="Ustawienia TrishStorma" name="tabs">
+	<tab_container label="Ustawienia Idylla" name="tabs">
 		<panel label="Wizualne" name="ChatVisuals">
 			<text name="console_font_size">
 				Czcionka konsoli ekranu:

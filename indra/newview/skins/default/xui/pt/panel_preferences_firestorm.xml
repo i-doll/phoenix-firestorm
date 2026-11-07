@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes" ?>
-<panel label="TrishStorm" name="firestorm">
+<panel label="Idyll" name="firestorm">
 
 <panel.string name="BeamsOffLabel">
 	=== DESLIGADO ===
@@ -14,7 +14,7 @@
 		Não conectado
 	</string>
 
-<tab_container label="Preferências TrishStorm" name="tabs">
+<tab_container label="Preferências Idyll" name="tabs">
 
 	<!--Extras-->
 	<panel label="Extras" name="tab-extras" >

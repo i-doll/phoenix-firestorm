@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes" ?>
 <panel label="UI-Pref" name="Display panel">
-	<tab_container label="Prefs TrishStorm" name="tabs">
+	<tab_container label="Prefs Idyll" name="tabs">
 		<panel label="3D mundo" name="UI Prefs Panel">
 			<text name="HoverTipText">
 				Bulas:

@@ -11,7 +11,7 @@
  name="chat">
 
 <tab_container
- label="TrishStorm Prefs"
+ label="Idyll Prefs"
  layout="topleft"
  follows="all"
  top="5"

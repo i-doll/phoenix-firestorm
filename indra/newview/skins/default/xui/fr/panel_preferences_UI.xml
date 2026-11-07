@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <panel label="UI-Pref" name="Display panel">
-	<tab_container label="Préférences de TrishStorm" name="tabs">
+	<tab_container label="Préférences de Idyll" name="tabs">
 		<panel label="Monde 3D" name="UI Prefs Panel">
 			<text name="HoverTipText">Astuces :</text>
 			<check_box label="Afficher les infobulles" name="ShowHoverTips" tool_tip="Activer cette option pour afficher une infobulle informative lorsque votre souris passe au-dessus des avatars et des objets"/>

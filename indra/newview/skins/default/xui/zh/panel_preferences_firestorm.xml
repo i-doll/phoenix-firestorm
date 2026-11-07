@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
-<panel label="TrishStorm" name="firestorm">
+<panel label="Idyll" name="firestorm">
 	<panel.string name="BeamsOffLabel">=== 關閉 ===</panel.string>
 	<string name="EmbeddedItemNotSet">未設定</string>
 	<string name="EmbeddedItemNotAvailable">不可用</string>
 	<string name="EmbeddedItemNotLoggedIn">未登入</string>
-	<tab_container label="TrishStorm Preferences" name="tabs">
+	<tab_container label="Idyll Preferences" name="tabs">
 		<panel label="更多" name="tab-extras">
 			<check_box name="checkMiscRLVa" label="允許遠端指令碼檢視器控制項 (RLVa)" />
 			<text name="textMiscRLVaRestart">(需要重新啟動)</text>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes" ?>
-<panel label="TrishStorm" name="firestorm">
-	<tab_container label="Prefs TrishStorm" name="tabs">
+<panel label="Idyll" name="firestorm">
+	<tab_container label="Prefs Idyll" name="tabs">
 		<panel label="Extras" name="tab-extras">
 			<check_box name="checkMiscRLVa" label="Permitir control remoto del visor mediante scripts (RLVa)" width="330"/>
 			<text name="textMiscRLVaRestart">

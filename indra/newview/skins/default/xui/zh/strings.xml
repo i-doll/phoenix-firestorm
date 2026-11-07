@@ -8,10 +8,10 @@
 		[當前伺服器]
 	</string>
 	<string name="APP_NAME">
-		TrishStorm
+		Idyll
 	</string>
 	<string name="CAPITALIZED_APP_NAME">
-		TRISHSTORM
+		IDYLL
 	</string>
 	<string name="SECOND_LIFE_GRID">
 		第二人生
@@ -27,7 +27,7 @@
 		V[VERSION]
 	</string>
 	<string name="APP_NAME_ABBR">
-		TS
+		Idyll
 	</string>
 	<string name="StartupLoading">
 		[APP_NAME]載入中...

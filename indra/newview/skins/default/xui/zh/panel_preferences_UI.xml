@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <panel label="使用者界面偏好設定" name="Display panel">
-	<tab_container label="TrishStorm偏好設定" name="tabs">
+	<tab_container label="Idyll偏好設定" name="tabs">
 		<panel label="3D世界" name="UI Prefs Panel">
 			<text name="HoverTipText">
 				懸停提示：

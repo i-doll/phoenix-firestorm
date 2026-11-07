@@ -12,7 +12,7 @@
 <string name="EmbeddedItemNotLoggedIn">
     Zaloguj się
 </string>
-<tab_container label="Ust. TrishStorma" name="tabs">
+<tab_container label="Ust. Idylla" name="tabs">
     <panel label="Dodatki" name="tab-extras">
         <check_box name="checkMiscRLVa" label="Sterowanie [APP_NAME]em przez skrypty (RLVa)" />
         <text name="textMiscRLVaRestart">

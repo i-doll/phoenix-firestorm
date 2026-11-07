@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes" ?>
 <panel label="İnterfeys seçimləri" name="Display panel">
-<tab_container label="TrishStorm seçimləri" name="tabs">
+<tab_container label="Idyll seçimləri" name="tabs">
     <panel label="3D dünya" name="UI Prefs Panel">
         <text name="HoverTipText" width="150">
             Açılan ipuclar:

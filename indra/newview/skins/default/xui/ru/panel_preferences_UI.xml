@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes" ?>
 <panel label="Настройки интерфейса" name="Display panel">
-<tab_container label="Настройки TrishStorm" name="tabs">
+<tab_container label="Настройки Idyll" name="tabs">
     <panel label="3D мир" name="UI Prefs Panel">
         <text name="HoverTipText" width="150">
             Всплывающие подсказки:
