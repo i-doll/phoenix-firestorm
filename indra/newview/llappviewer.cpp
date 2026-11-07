@@ -3320,9 +3320,9 @@ void errorCallback(LLError::ELevel level, const std::string &error_string)
 
         if (error_display_string.find("MissingString(") != std::string::npos)
         {
-            // <FS:Trish> Name the viewer as TrishStorm
+            // <FS:Trish> Name the viewer as TrishStorm (<ID/> Idyll)
             //error_display_string = "We are sorry, but Firestorm has crashed and needs to be closed. If you see this issue happening repeatedly, please contact our support team and submit the following message:\n\n[ERROR_DETAILS]";
-            error_display_string = "We are sorry, but TrishStorm has crashed and needs to be closed. If you see this issue happening repeatedly, please contact our support team and submit the following message:\n\n[ERROR_DETAILS]";
+            error_display_string = "We are sorry, but Idyll has crashed and needs to be closed. If you see this issue happening repeatedly, please contact our support team and submit the following message:\n\n[ERROR_DETAILS]";
             // </FS:Trish>
             LLStringUtil::format(error_display_string, map);
         }

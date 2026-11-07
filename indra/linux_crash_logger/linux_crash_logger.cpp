@@ -87,7 +87,7 @@ int review(FSCrashReport::Report& report)
     constexpr SDL_MessageBoxButtonData back[] = {
         {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, LATER, "Back"}
     };
-    std::string prompt = "Firestorm closed unexpectedly. Send a crash report to Firestorm via BugSplat?\n\n"
+    std::string prompt = "Idyll closed unexpectedly. Send a crash report to Firestorm via BugSplat?\n\n"
                          "The report includes a crash dump and diagnostic information.\n"
                          "Your crash-reporting preferences control inclusion of your name and settings.\n"
                          "Choose Report details to see the files before sending.";
