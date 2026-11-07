@@ -119,6 +119,12 @@ float fsSoftParticleFade(vec3 pos); // fsSoftParticlesF.glsl
 vec4 fsSoftParticleApply(vec4 color, float fade);
 #endif
 // </FS:Trish>
+// <ID:VolumetricClouds>
+#if defined(ID_VOLUMETRIC_CLOUDS) && defined(IS_ALPHA) && !defined(IS_HUD)
+vec3 idApplyClouds(vec3 color, vec3 pos_eye, vec3 haze_add, float haze_atten);
+vec3 atmosFragLightingLinear(vec3 light, vec3 additive, vec3 atten);
+#endif
+// </ID:VolumetricClouds>
 
 void main()
 {
@@ -201,6 +207,11 @@ void main()
 
 #endif
 
+    // <ID:VolumetricClouds>
+#if defined(ID_VOLUMETRIC_CLOUDS) && defined(IS_ALPHA) && !defined(IS_HUD)
+    color.rgb = idApplyClouds(color.rgb, pos, atmosFragLightingLinear(vec3(0.0), additive, atten), atten.r);
+#endif
+    // </ID:VolumetricClouds>
     // <FS:Trish> NaN to 0 and infinity to the half float maximum (max() alone lets a NaN through on AMD),
     // and a NaN alpha counts as clear: neither reaches the sorted blend or the WBOIT sums. Inline, as not
     // every fullbright program links deferredUtil.glsl's fsScrubNaN.

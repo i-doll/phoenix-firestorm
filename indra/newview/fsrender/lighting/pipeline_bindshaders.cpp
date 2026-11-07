@@ -32,6 +32,7 @@
 #include "fsrender/gbuffer/fsmotionvectors.h"
 #include "fstaajitter.h"
 #include "fsrender/core/fsframedata.h"
+#include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 
 // ---- pipeline.cpp lines 12916-14117 (from LLPipeline::bindBrdfLut) ----
 
@@ -73,6 +74,10 @@ void LLPipeline::bindShadowMaps(LLGLSLShader& shader)
     }
 
     bindColoredShadowMaps(shader); // <FS:Trish/> coloured shadows, only programs that sample them
+
+    // <ID:VolumetricClouds> Here so the fast bind path rebinds it too
+    IDVolumetricClouds::instance().bindForSampling(shader);
+    // </ID:VolumetricClouds>
 }
 
 // <Vulkanstorm> PCSS: bind (or release) shadowDepth0/1/4/5, the same depth maps as shadowMap0/1/4/5

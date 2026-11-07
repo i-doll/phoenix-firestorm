@@ -129,6 +129,13 @@ vec3 fsScrubNaN(vec3 c); // <FS:Trish/> deferredUtil.glsl
 
 void mirrorClip(vec3 pos);
 
+// <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+vec3 idApplyClouds(vec3 color, vec3 pos_eye, vec3 haze_add, float haze_atten);
+vec3 atmosFragLightingLinear(vec3 light, vec3 additive, vec3 atten);
+#endif
+// </ID:VolumetricClouds>
+
 void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout vec3 legacyenv,
         vec2 tc, vec3 pos, vec3 norm, float glossiness, float envIntensity, bool transparent, vec3 amblit_linear);
 
@@ -443,6 +450,11 @@ void main()
 #endif
 
     color.rgb *= final_scale;
+    // <ID:VolumetricClouds>
+#if defined(ID_VOLUMETRIC_CLOUDS) && !defined(FOR_IMPOSTOR) && !defined(IS_HUD)
+    color.rgb = idApplyClouds(color.rgb, pos.xyz, atmosFragLightingLinear(vec3(0.0), additive, atten), atten.r);
+#endif
+    // </ID:VolumetricClouds>
     // <FS:Trish> max() lets a NaN through on AMD (and keeps an infinity), and under WBOIT one such
     // fragment poisons the pixel's sums. Every finite value is kept as it was.
     //frag_color = max(color, vec4(0));

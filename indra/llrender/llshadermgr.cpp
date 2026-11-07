@@ -242,6 +242,17 @@ bool LLShaderMgr::attachShaderFeatures(LLGLSLShader * shader)
         }
     }
 
+    // <ID:VolumetricClouds> shadowUtil.glsl and the deferred passes sample the cloud shadow; forward
+    // shaders with reflection probes (alpha, materials, water) composite against the clouds even without shadows
+    if (features->hasShadows || features->isDeferred || features->hasReflectionProbes)
+    {
+        if (!shader->attachFragmentObject("deferred/idCloudUtil.glsl"))
+        {
+            return false;
+        }
+    }
+    // </ID:VolumetricClouds>
+
     if (features->hasShadows)
     {
         // <FS:Trish> Vulkanstorm aeb989bc58: a program with the PCSS_SHADOW permutation takes the PCSS build of
@@ -691,7 +702,7 @@ GLuint LLShaderMgr::loadShaderFile(const std::string& filename, S32 & shader_lev
     // objects. Supply the test defines to both without changing the scope of
     // the other global defines used to load basic shader dependencies.
     // <FS:Trish> FSRenderReverseZ: the depth convention reaches every object too (fsreversez.h)
-    for (const char* name : { "RIGGED_LOCAL_ORIGIN", "RIGGED_DIRECT_NORMALS", "RIGGED_PRECISE_MATH", "SKIN_PRECISE", "REVERSE_Z" })
+    for (const char* name : { "RIGGED_LOCAL_ORIGIN", "RIGGED_DIRECT_NORMALS", "RIGGED_PRECISE_MATH", "SKIN_PRECISE", "REVERSE_Z", "ID_VOLUMETRIC_CLOUDS" }) // <ID:VolumetricClouds/>
     // </FS:Trish>
     {
         auto global = LLGLSLShader::sGlobalDefines.find(name);
@@ -2174,6 +2185,17 @@ void LLShaderMgr::initAttribsAndUniforms()
     mReservedUniforms.push_back("fs_hero_planar"); // <FS:Trish/> planar mirror view
 
     mReservedUniforms.push_back("tonyMcMapfaceLut");
+
+    // <ID:VolumetricClouds>
+    mReservedUniforms.push_back("idCloudNoiseBase");
+    mReservedUniforms.push_back("idCloudNoiseDetail");
+    mReservedUniforms.push_back("idCloudWeather");
+    mReservedUniforms.push_back("idCloudShadow");
+    mReservedUniforms.push_back("idCloudScene");
+    mReservedUniforms.push_back("idCloudDepth");
+    mReservedUniforms.push_back("idCloudHistory");
+    mReservedUniforms.push_back("idCloudHistoryDepth");
+    // </ID:VolumetricClouds>
 
     llassert(mReservedUniforms.size() == END_RESERVED_UNIFORMS);
 

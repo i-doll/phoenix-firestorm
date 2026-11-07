@@ -30,6 +30,7 @@
 #include "fsrender/core/pipeline_internal.h"
 #include "fsrender/lighting/fslightcaustics.h" // <FS:Trish/> FSRenderLightCaustics
 #include "fsrender/gbuffer/fsvrs.h" // <FS:Trish/> FSRenderVRSLighting
+#include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 
 // ---- pipeline.cpp lines 14118-15201 (from LLPipeline::renderDeferredLighting) ----
 // </FS:Trish>
@@ -87,6 +88,9 @@ void LLPipeline::renderDeferredLighting()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
     LL_PROFILE_GPU_ZONE("renderDeferredLighting");
+
+    IDVolumetricClouds::instance().update(); // <ID:VolumetricClouds/>
+
     if (!sCull)
     {
         return;
@@ -171,6 +175,14 @@ void LLPipeline::renderDeferredLighting()
     }
 
     fs_render_skin_sss(screen_target, fs_tiles_classified); // <FS:Trish/>
+
+    // <ID:VolumetricClouds>
+    if (IDVolumetricClouds::instance().isActive())
+    {
+        LL_PROFILE_GPU_ZONE("volumetric clouds");
+        IDVolumetricClouds::instance().render(screen_target, &mRT->deferredScreen);
+    }
+    // </ID:VolumetricClouds>
 
     // <FS:Trish> FSNameTagIgnoreAlpha: the depth snapshot is taken in renderGeomPostDeferred now, after the
     // fullbright pools (fs_take_tag_depth)

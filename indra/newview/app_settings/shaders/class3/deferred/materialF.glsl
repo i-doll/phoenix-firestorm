@@ -223,6 +223,12 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
         vec2 tc, vec3 pos, vec3 norm, float glossiness, float envIntensity, bool transparent, vec3 amblit_linear);
 void applyGlossEnv(inout vec3 color, vec3 glossenv, vec4 spec, vec3 pos, vec3 norm);
 void applyLegacyEnv(inout vec3 color, vec3 legacyenv, vec4 spec, vec3 pos, vec3 norm, float envIntensity);
+// <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+vec3 idApplyClouds(vec3 color, vec3 pos_eye, vec3 haze_add, float haze_atten);
+vec3 atmosFragLightingLinear(vec3 light, vec3 additive, vec3 atten);
+#endif
+// </ID:VolumetricClouds>
 
 uniform samplerCube environmentMap;
 
@@ -751,6 +757,11 @@ void main()
     //frag_color = max(vec4(color * final_scale, al), vec4(0));
     frag_color = max(vec4(fsScrubNaN(color * final_scale), al), vec4(0));
     // </FS:Trish>
+    // <ID:VolumetricClouds>
+#if defined(ID_VOLUMETRIC_CLOUDS)
+    frag_color.rgb = idApplyClouds(frag_color.rgb, pos.xyz, atmosFragLightingLinear(vec3(0.0), additive, atten), atten.r);
+#endif
+    // </ID:VolumetricClouds>
 #ifdef FS_WBOIT
     fs_wboit_weight = vec4(0.0);
     fs_glass_out = vec4(0.0); // <FS:Trish/> FSRenderAlphaGlassScattering

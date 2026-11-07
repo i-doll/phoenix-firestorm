@@ -68,6 +68,11 @@ uniform int fs_shadow_no_fade;
 // depth units (shadow_bias) as before, which is a few centimetres in cascade 0 but metres in the far
 // cascades, whose depth range is hundreds of metres: shadows came off distant posts and trunks.
 uniform vec4 fs_shadow_bias_metres;
+// <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+float idSampleCloudShadow(vec3 pos_eye);
+#endif
+// </ID:VolumetricClouds>
 
 // The constant bias of a sun cascade lookup in shadow depth units, added to the reference depth.
 // metres: the cascade's fs_shadow_bias_metres; old_offset: the bias as before (shadow_bias * 2), used
@@ -891,10 +896,22 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
     }
     else
     {
+        // <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+        return idSampleCloudShadow(pos); // lit beyond the far split...
+#else
         return 1.0f; // lit beyond the far split...
+#endif
+        // </ID:VolumetricClouds>
     }
     //shadow = min(dp_directional_light,shadow);
+    // <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+    return shadow * idSampleCloudShadow(pos);
+#else
     return shadow;
+#endif
+    // </ID:VolumetricClouds>
 #else
     return 1.0;
 #endif

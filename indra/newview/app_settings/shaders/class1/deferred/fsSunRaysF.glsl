@@ -37,6 +37,11 @@ const float SKY_DIST = 65000.0;
 float getDepth(vec2 pos_screen);
 bool isFarDepth(float d);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+// <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+float idSampleCloudShadow(vec3 pos_eye);
+#endif
+// </ID:VolumetricClouds>
 
 // The march samples view_dir * t, so a cascade's shadow map position is linear in t: its matrix
 // times the ray's direction is taken once per pixel (main), and each step adds the matrix's
@@ -143,7 +148,13 @@ void main()
         // Light scattered at distance t reaches the camera dimmed by the air in between
         optical_depth += sigma * (t - prev_t);
         prev_t = t;
+        // <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+        scattered += sunVisibility(t, -(view_dir.z * t)) * idSampleCloudShadow(view_dir * t) * sigma * exp(-optical_depth) * dt;
+#else
         scattered += sunVisibility(t, -(view_dir.z * t)) * sigma * exp(-optical_depth) * dt;
+#endif
+        // </ID:VolumetricClouds>
     }
 
     vec3 light_dir = (sun_up_factor == 1) ? sun_dir : moon_dir;

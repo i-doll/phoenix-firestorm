@@ -228,6 +228,12 @@ vec3 clampHDRRange(vec3 color);
 vec3 fsScrubNaN(vec3 c); // <FS:Trish/> deferredUtil.glsl
 float horizonOcclusion(vec3 r, vec3 geometricNormal);
 float fsHorizonOcclusion(vec3 r, vec3 n_m, vec3 n_v, float perceptual_roughness); // <FS:Trish/> FSRenderHorizonCone (deferredUtil.glsl)
+// <ID:VolumetricClouds>
+#ifdef ID_VOLUMETRIC_CLOUDS
+vec3 idApplyClouds(vec3 color, vec3 pos_eye, vec3 haze_add, float haze_atten);
+vec3 atmosFragLightingLinear(vec3 light, vec3 additive, vec3 atten);
+#endif
+// </ID:VolumetricClouds>
 
 vec3 pbrBaseLight(vec3 diffuseColor,
                   vec3 specularColor,
@@ -595,6 +601,11 @@ void main()
     //frag_color = max(vec4(clampHDRRange(color.rgb * final_scale), a), vec4(0));
     frag_color = max(vec4(clampHDRRange(fsScrubNaN(color.rgb * final_scale)), isnan(a) ? 0.0 : a), vec4(0));
     // </FS:Trish>
+    // <ID:VolumetricClouds>
+#if defined(ID_VOLUMETRIC_CLOUDS)
+    frag_color.rgb = idApplyClouds(frag_color.rgb, pos.xyz, atmosFragLightingLinear(vec3(0.0), additive, atten), atten.r);
+#endif
+    // </ID:VolumetricClouds>
 #endif // FOR_IMPOSTOR
 #ifdef FS_WBOIT
     fs_wboit_weight = vec4(0.0);

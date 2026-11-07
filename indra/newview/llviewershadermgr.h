@@ -308,6 +308,14 @@ extern LLGLSLShader         gHiZReduceProgram;
 // </FS:Trish>
 extern LLGLSLShader         gFSIndirectHalfProgram; // <FS:Trish/> FSRenderBentNormals, FSRenderSSGI
 extern LLGLSLShader         gFSIndirectTemporalProgram; // <FS:Trish/>
+
+// <ID:VolumetricClouds>
+extern LLGLSLShader         gIDCloudsProgram;
+extern LLGLSLShader         gIDCloudsCompositeProgram;
+extern LLGLSLShader         gIDCloudShadowProgram;
+extern LLGLSLShader         gIDCloudsReprojectProgram;
+extern LLGLSLShader         gIDCloudsUpsampleProgram;
+// </ID:VolumetricClouds>
 extern LLGLSLShader         gExposureProgram;
 extern LLGLSLShader         gExposureProgramNoFade;
 extern LLGLSLShader         gLuminanceProgram;

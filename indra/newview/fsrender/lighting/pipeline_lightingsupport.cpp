@@ -32,6 +32,7 @@
 #include "fsrender/post/fsfsr.h"
 #include "fstaajitter.h"
 #include "fsrender/gbuffer/fsvrs.h" // <FS:Trish/> FSRenderVRSLighting
+#include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 
 // ---- pipeline.cpp lines 15202-15897 (from LLPipeline::doAtmospherics) ----
 
@@ -105,6 +106,8 @@ void LLPipeline::doAtmospherics()
         // </FS:Trish>
 
         unbindDeferredShader(haze_shader);
+
+        IDVolumetricClouds::instance().onHazeApplied(); // <ID:VolumetricClouds/>
 
         gGL.setSceneBlendType(LLRender::BT_ALPHA);
     }
@@ -484,6 +487,12 @@ void LLPipeline::unbindDeferredShader(LLGLSLShader &shader)
     }
 
     unbindReflectionProbes(shader);
+
+    // <ID:VolumetricClouds>
+    shader.disableTexture(LLShaderMgr::ID_CLOUD_SHADOW);
+    shader.disableTexture(LLShaderMgr::ID_CLOUD_SCENE);
+    shader.disableTexture(LLShaderMgr::ID_CLOUD_DEPTH);
+    // </ID:VolumetricClouds>
 
     gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
     gGL.getTexUnit(0)->activate();

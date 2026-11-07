@@ -66,6 +66,7 @@
 #include "fsrender/transparency/fslowresparticles.h" // <FS:Trish/> FSRenderLowResParticles
 #include "fsreversez.h" // <FS:Trish/> FSRenderAlphaCorePrepass: its depth offset
 #include <optional> // <FS:Trish/>
+#include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 
 bool LLDrawPoolAlpha::sShowDebugAlpha = false;
 bool LLDrawPoolAlpha::sShowDebugAlphaRigged = false;
@@ -1735,6 +1736,9 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged, EWBOIT
         {   // as the stock rebind after the glow pass: its textures are still on their units
             fs_glow_return = nullptr;
             shader.bind();
+            // <ID:VolumetricClouds> the emissive draws may have reused the cloud texture units
+            IDVolumetricClouds::instance().bindForSampling(shader);
+            // </ID:VolumetricClouds>
             return;
         }
         fs_glow_return = nullptr;

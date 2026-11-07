@@ -160,6 +160,7 @@
 #include "fsrender/core/pipeline_internal.h"
 // </FS:Trish>
 #include "fsrender/core/fsrenderlifecycle.h" // <FS:Trish/> render-architecture
+#include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 
 
 bool gShiftFrame = false;
@@ -1848,6 +1849,13 @@ void LLPipeline::releaseGLBuffers()
 
     gBumpImageList.destroyGL();
     LLVOAvatar::resetImpostors();
+
+    // <ID:VolumetricClouds>
+    if (IDVolumetricClouds::instanceExists())
+    {
+        IDVolumetricClouds::instance().release();
+    }
+    // </ID:VolumetricClouds>
 }
 
 void LLPipeline::releaseLUTBuffers()
