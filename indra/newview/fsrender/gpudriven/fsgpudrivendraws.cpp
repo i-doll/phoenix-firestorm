@@ -950,7 +950,7 @@ U32 fsGDDDrawShadowSinglePass(std::vector<LLPipeline::FSShadowSPEntry>& list, co
         sWords.clear();
         for (const LLPipeline::FSShadowSPEntry& entry : list)
         {
-            sWords.push_back((uintptr_t)entry.mParams);
+            sWords.push_back((uintptr_t)entry.mParams.get());
             sWords.push_back((uintptr_t)entry.mMask);
         }
         reused = use_kept(KEY_SINGLE_PASS, sWords.data(), sWords.size(), hash);
@@ -1010,11 +1010,15 @@ U32 fsGDDDrawShadowSinglePass(std::vector<LLPipeline::FSShadowSPEntry>& list, co
         }
     }
 
-    list.clear();
+    // take the leftovers' references before the list lets go of its own
+    static std::vector<LLPipeline::FSShadowSPEntry> rest;
+    rest.clear();
     for (const Item& item : left)
     {
-        list.push_back({ item.mParams, item.mMask });
+        rest.push_back({ item.mParams, item.mParams->mVertexBuffer, item.mMask });
     }
+    list.swap(rest);
+    rest.clear();
     gGL.loadMatrix(gGLModelView);
     gGLLastMatrix = NULL;
     count_stats(total, calls, (U32)list.size());

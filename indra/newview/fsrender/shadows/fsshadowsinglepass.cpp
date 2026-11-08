@@ -306,6 +306,10 @@ void LLPipeline::fsReleaseShadowSinglePass()
     mFSShadowSPRecorded = 0;
     mFSShadowSPColored = 0;
     mFSShadowSPLastCull = nullptr;
+    for (auto& held : mFSShadowSPColoredCasters)
+    {
+        held.clear();
+    }
 }
 
 namespace
@@ -350,7 +354,7 @@ namespace
     void record_entry(std::vector<LLPipeline::FSShadowSPEntry>& list, LLDrawInfo* params, U32 bit)
     {
         if (params->mFSShadowSPStamp == sFSShadowSPStamp && params->mFSShadowSPList == &list &&
-            params->mFSShadowSPIndex < list.size() && list[params->mFSShadowSPIndex].mParams == params)
+            params->mFSShadowSPIndex < list.size() && list[params->mFSShadowSPIndex].mParams.get() == params)
         {
             list[params->mFSShadowSPIndex].mMask |= bit;
             return;
@@ -358,7 +362,7 @@ namespace
         params->mFSShadowSPStamp = sFSShadowSPStamp;
         params->mFSShadowSPList = &list;
         params->mFSShadowSPIndex = (U32)list.size();
-        list.push_back({ params, bit });
+        list.push_back({ params, params->mVertexBuffer, bit });
     }
 }
 
@@ -383,6 +387,10 @@ void LLPipeline::fsShadowSinglePassBegin()
         {
             list.clear();
         }
+    }
+    for (auto& held : mFSShadowSPColoredCasters)
+    {
+        held.clear();
     }
 
     if (gCubeSnapshot)
@@ -570,6 +578,16 @@ bool LLPipeline::fsShadowSinglePassDeferColored()
         return false;
     }
     mFSShadowSPColored |= 1u << mFSShadowSPCascade;
+    std::vector<FSShadowSPEntry>& held = mFSShadowSPColoredCasters[mFSShadowSPCascade];
+    held.clear();
+    for (LLCullResult::drawinfo_iterator i = beginRenderMap(LLRenderPass::PASS_ALPHA), end = endRenderMap(LLRenderPass::PASS_ALPHA); i != end; ++i)
+    {
+        LLDrawInfo* params = *i;
+        if (params && params->mCount && params->mVertexBuffer.notNull())
+        {
+            held.push_back({ params, params->mVertexBuffer, 0 });
+        }
+    }
     return true;
 }
 
@@ -622,6 +640,15 @@ void LLPipeline::fsShadowSinglePassFinish()
                 grass_batches += kind == FS_SHADOW_SP_GRASS ? cascade_batches : 0;
                 gltf_mask_batches += kind == FS_SHADOW_SP_GLTF_MASK ? cascade_batches : 0;
             }
+            if (list.empty())
+            {
+                continue;
+            }
+            // a later cascade's cull can rebuild or free a recorded batch's group: drop what changed since
+            list.erase(std::remove_if(list.begin(), list.end(), [](const FSShadowSPEntry& e)
+            {
+                return !e.mParams->mCount || e.mParams->mVertexBuffer.get() != e.mBuffer.get();
+            }), list.end());
             if (list.empty())
             {
                 continue;
@@ -832,7 +859,7 @@ void LLPipeline::fsShadowSinglePassFinish()
                         size_t next = i + 1;
                         for (; next < count; ++next)
                         {
-                            const LLDrawInfo* other = list[next].mParams;
+                            const LLDrawInfo* other = list[next].mParams.get();
                             if (list[next].mMask != mask || other->mModelMatrix != params.mModelMatrix || other->mVertexBuffer.get() != buffer)
                             {
                                 break;
@@ -939,11 +966,19 @@ void LLPipeline::fsShadowSinglePassFinish()
             gGL.matrixMode(LLRender::MM_MODELVIEW);
             gGL.loadMatrix(glm::value_ptr(mFSShadowSPView[c]));
             gGLLastMatrix = NULL;
-            grabReferences(*mFSShadowSPCull[c]);
-            const S32 saved_cascade = mColoredShadowCascade;
-            mColoredShadowCascade = (S32)c;
-            renderColoredShadowCasters();
-            mColoredShadowCascade = saved_cascade;
+            // a later cascade's cull can rebuild or free the casters this cascade's render map listed
+            std::vector<LLDrawInfo*> casters;
+            for (const FSShadowSPEntry& e : mFSShadowSPColoredCasters[c])
+            {
+                if (e.mParams->mCount && e.mParams->mVertexBuffer.get() == e.mBuffer.get())
+                {
+                    casters.push_back(e.mParams.get());
+                }
+            }
+            if (c < FS_COLORED_SHADOW_CASCADES && !casters.empty() && drawColoredShadowCasters(mColoredShadowTarget[c], casters.data(), casters.data() + casters.size()))
+            {
+                mColoredShadowFrame[c] = LLFrameTimer::getFrameCount();
+            }
             gGL.setColorMask(false, false);
         }
         shadow.flush();
@@ -974,6 +1009,10 @@ void LLPipeline::fsShadowSinglePassFinish()
     mFSShadowSPRecorded = 0;
     mFSShadowSPColored = 0;
     mFSShadowSPLastCull = nullptr;
+    for (auto& held : mFSShadowSPColoredCasters)
+    {
+        held.clear();
+    }
 
     if (batch_stats)
     {   // recorded counts each cascade a batch went to, as the per cascade passes would draw it

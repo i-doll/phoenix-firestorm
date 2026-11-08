@@ -585,7 +585,7 @@ void fsGDDShadowAlphaCollectSP(U32 kind, std::vector<LLPipeline::FSShadowSPEntry
         // as prefetchAhead, through the entries
         if (i + 16 < count && list[i + 16].mParams)
         {
-            _mm_prefetch((const char*)list[i + 16].mParams, _MM_HINT_T0);
+            _mm_prefetch((const char*)list[i + 16].mParams.get(), _MM_HINT_T0);
         }
         if (i + 8 < count && list[i + 8].mParams)
         {
