@@ -39,8 +39,8 @@
 		<usetemplate yestext="ＯＫ" name="okbutton"/>
 	</notification>
 	<notification name="BadInstallation">
-		[APP_NAME]のアップデート時にエラーが発生しました。[https://www.firestormviewer.org/downloads 最新バージョンのビューアをダウンロード]してください。
-		<usetemplate yestext="ＯＫ" name="okbutton"/>
+		[APP_NAME]のアップデート時にエラーが発生しました。[APP_NAME]を再インストールしてください。
+		<usetemplate name="okbutton" yestext="ＯＫ"/>
 	</notification>
 	<notification name="FoundLegacyNsisInstallation">
 		[APP_NAME]は、古いバージョン[VERSION]のインストールを見つけました。古いバージョンをアンインストールするには、[https://community.secondlife.com/knowledgebase/english/how-to-uninstall-and-reinstall-second-life-r524 このマニュアル]を参照してください。
@@ -5404,8 +5404,7 @@ http://opensimulator.org/wiki/inventory を使用して問題を修正できま�
 [EWHAT]
 	</notification>
 	<notification name="NoHavok">
-		[FEATURE] などの一部の機能は、このバージョンの[APP_NAME]には含まれていません。[FEATURE]を使用する場合は、Havokサポートを含むバージョンの[APP_NAME]をダウンロードしてください：
-[DOWNLOAD_URL]
+		[FEATURE] などの一部の機能は、このバージョンの[APP_NAME]には含まれていません。
 		<form name="form">
 			<ignore text="Havokが動作しない" name="ignore"/>
 		</form>
