@@ -55,6 +55,15 @@ public:
         SCALE_OUTER
     };
 
+    // <ID:MaterialTheme>
+    enum ETintRole
+    {
+        TINT_ROLE_NONE,
+        TINT_ROLE_GLYPH,
+        TINT_ROLE_ART
+    };
+    // </ID:MaterialTheme>
+
     typedef boost::signals2::signal<void (void)> image_loaded_signal_t;
 
     LLUIImage(const std::string& name, LLPointer<LLTexture> image);
@@ -80,6 +89,11 @@ public:
         // This happens when image becomes loaded
         invalidateDisplayLists();
     }
+
+    // <ID:MaterialTheme>
+    LL_FORCE_INLINE void setTintRole(ETintRole role) { mTintRole = role; }
+    LL_FORCE_INLINE ETintRole getTintRole() const { return mTintRole; }
+    // </ID:MaterialTheme>
 
     LL_FORCE_INLINE LLPointer<LLTexture> getImage() { return mImage; }
     LL_FORCE_INLINE const LLPointer<LLTexture>& getImage() const { return mImage; }
@@ -234,6 +248,7 @@ protected:
     static std::vector<LLPointer<LLUIImage> > sImageList;
     static size_t sCleanupIndex;  // Round-robin cleanup position
     static bool sEnableDisplayListsCollection;
+    ETintRole               mTintRole = TINT_ROLE_NONE; // <ID:MaterialTheme/>
 };
 
 #include "lluiimage.inl"

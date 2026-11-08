@@ -210,6 +210,7 @@ public:
                                 pin_pressed_image,          // <FS:Zi> Add pin geometry to floater
                                 unpin_pressed_image,        // <FS:Zi> Add pin geometry to floater
                                 help_pressed_image;
+        Optional<LLUIColor>     title_button_image_color; // <ID:MaterialTheme/>
 
         Optional<CommitCallbackParam> open_callback,
                                       pin_callback,     // <FS:Zi> Add pin geometry to floater
