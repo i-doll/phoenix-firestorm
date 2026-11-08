@@ -211,6 +211,10 @@ public:
                                 unpin_pressed_image,        // <FS:Zi> Add pin geometry to floater
                                 help_pressed_image;
         Optional<LLUIColor>     title_button_image_color; // <ID:MaterialTheme/>
+        // <ID:MaterialTheme>
+        Optional<S32>           header_hpad,
+                                header_buttons_hpad;
+        // </ID:MaterialTheme>
 
         Optional<CommitCallbackParam> open_callback,
                                       pin_callback,     // <FS:Zi> Add pin geometry to floater
@@ -554,6 +558,7 @@ private:
     S32             mMinHeight;
     S32             mHeaderHeight;      // height in pixels of header for title, drag bar
     S32             mLegacyHeaderHeight;// HACK see initFloaterXML()
+    S32             mHeaderButtonsHPad = LLPANEL_BORDER_WIDTH; // <ID:MaterialTheme/>
 
     bool            mMinimized;
     bool            mPinned;            // <FS:Zi> Add pin geometry to floater
