@@ -1,5 +1,5 @@
-// Anamorphic streaks: a horizontal blur of the bloom's bright pass, run three times with a
-// growing step (1, 5 and 25 texels) so a bright point becomes a long, thin, tapering line, as
+// Anamorphic streaks: a horizontal blur of the bloom's bright pass, run four times with a
+// growing step (1, 3, 9 and 27 texels) so a bright point becomes a long, thin, tapering line, as
 // the flare of an anamorphic cinema lens. The last run (step 0) adds the result, tinted, into
 // the summed bloom, which the tonemap pass then adds to the scene.
 
@@ -28,12 +28,14 @@ void main()
 
     vec2 step_tc = vec2(streak_step * src_texel.x, 0.0);
 
-    // Nine taps, falling off exponentially from the centre; normalised, so each run only spreads
+    // Nine taps whose weight falls off with distance in texels, not in taps: with a per-tap
+    // falloff the wide runs weigh their outer taps almost as much as the centre, which leaves
+    // the streak in flat steps that end abruptly. Normalised, so each run only spreads.
     vec3 c = vec3(0.0);
     float total = 0.0;
     for (int k = -4; k <= 4; ++k)
     {
-        float w = exp(-0.45 * abs(float(k)));
+        float w = pow(0.97, streak_step * abs(float(k)));
         c += texture(diffuseRect, tc + step_tc * float(k)).rgb * w;
         total += w;
     }

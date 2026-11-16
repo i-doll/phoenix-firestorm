@@ -1346,11 +1346,11 @@ void LLPipeline::renderBloom()
             gFSBloomStreakProgram.bind();
             gFSBloomStreakProgram.uniform2f(s_src_texel, 1.f / (F32)src.getWidth(), 1.f / (F32)src.getHeight());
             gFSBloomStreakProgram.uniform3f(s_streak_gain, 1.f, 1.f, 1.f);
-            // Steps of 1, 5 and 25 texels: about 125 texels each way, a quarter of the screen width
-            LLRenderTarget* pass_src[3] = { &src, &mBloomStreak[0], &mBloomStreak[1] };
-            LLRenderTarget* pass_dst[3] = { &mBloomStreak[0], &mBloomStreak[1], &mBloomStreak[0] };
-            const F32 pass_step[3] = { 1.f, 5.f, 25.f };
-            for (U32 i = 0; i < 3; ++i)
+            // Steps of 1, 3, 9 and 27 texels: tapers out over about 120 texels each way, a quarter of the screen width
+            LLRenderTarget* pass_src[4] = { &src, &mBloomStreak[0], &mBloomStreak[1], &mBloomStreak[0] };
+            LLRenderTarget* pass_dst[4] = { &mBloomStreak[0], &mBloomStreak[1], &mBloomStreak[0], &mBloomStreak[1] };
+            const F32 pass_step[4] = { 1.f, 3.f, 9.f, 27.f };
+            for (U32 i = 0; i < 4; ++i)
             {
                 pass_dst[i]->bindTarget();
                 gFSBloomStreakProgram.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, pass_src[i], false, LLTexUnit::TFO_BILINEAR);
@@ -1416,8 +1416,8 @@ void LLPipeline::renderBloom()
         {
             gFSBloomStreakProgram.bind();
             mBloomLevels[0].bindTarget();
-            gFSBloomStreakProgram.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, &mBloomStreak[0], false, LLTexUnit::TFO_BILINEAR);
-            gFSBloomStreakProgram.uniform2f(s_src_texel, 1.f / (F32)mBloomStreak[0].getWidth(), 1.f / (F32)mBloomStreak[0].getHeight());
+            gFSBloomStreakProgram.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, &mBloomStreak[1], false, LLTexUnit::TFO_BILINEAR);
+            gFSBloomStreakProgram.uniform2f(s_src_texel, 1.f / (F32)mBloomStreak[1].getWidth(), 1.f / (F32)mBloomStreak[1].getHeight());
             gFSBloomStreakProgram.uniform1f(s_streak_step, 0.f);
             const F32 gain = streak_strength * 6.f * (F32)count;
             gFSBloomStreakProgram.uniform3f(s_streak_gain, 0.55f * gain, 0.75f * gain, 1.2f * gain);
