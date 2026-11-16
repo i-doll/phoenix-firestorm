@@ -90,6 +90,10 @@ public:
     static void clearPassword() { sPassword.clear(); }
 
     void gridListChanged(bool success);
+
+    // <ID:LocalSplash>
+    static void pushSplashFeed(const std::string& key, const std::string& json);
+    // </ID:LocalSplash>
 private:
     void addFavoritesToStartLocation();
     void addUsersToCombo(bool show_server);
@@ -144,6 +148,11 @@ private:
     static std::string  sPendingNewGridURI;
 
     bool            mInitialized;
+
+    // <ID:LocalSplash>
+    bool            mLocalSplash;
+    bool            mLocalSplashReady;
+    // </ID:LocalSplash>
 };
 
 #endif //FS_PANELLOGIN_H

@@ -81,6 +81,14 @@
 
 #include "llsdserialize.h"
 
+// <ID:LocalSplash>
+#include "idmaterialpalette.h"
+#include "llcorehttputil.h"
+#include "llcoros.h"
+#include "llpluginclassmedia.h"
+#include "llsdjson.h"
+// </ID:LocalSplash>
+
 const S32 MAX_PASSWORD_SL = 16;
 const S32 MAX_PASSWORD_OPENSIM = 255;
 
@@ -89,6 +97,118 @@ bool FSPanelLogin::sCapslockDidNotification = false;
 bool FSPanelLogin::sCredentialSet = false;
 std::string FSPanelLogin::sPassword = "";
 std::string FSPanelLogin::sPendingNewGridURI{};
+
+// <ID:LocalSplash>
+// On Second Life grids the login page is a local file (skins/default/html/common/idyll_splash).
+// A page loaded from disk cannot read the SL splash API (no CORS), so the viewer fetches
+// the feeds and hands them to the page through execute_javascript.
+namespace
+{
+    const std::string ID_SPLASH_API = "https://viewer-splash.secondlife.com/api/v1";
+    const std::pair<const char*, const char*> ID_SPLASH_FEEDS[] = {
+        { "status",  "/grid-status/" },
+        { "busiest", "/destinations/busiest/?maturity=gm&limit=25&min_pop=20&max_pop=1000" },
+        { "new",     "/destinations/?category=new&maturity=gma&limit=25" },
+        { "editor",  "/destinations/?category=editor&maturity=gma&limit=25" },
+        { "events",  "/events/?maturity=gm&limit=48" },
+        { "blog",    "/blog/?limit=10" },
+    };
+    constexpr F64 ID_SPLASH_REFRESH_SECONDS = 600.0;
+
+    std::map<std::string, std::string> sSplashFeeds;
+    F64 sSplashFetchedAt = 0.0;
+    S32 sSplashPending = 0;
+
+    std::string local_splash_path()
+    {
+        // html/common has no localisation, so the skinned-file search (which walks language folders) never finds it.
+        const std::string path = gDirUtilp->add(gDirUtilp->getDefaultSkinDir(), "html", "common", "idyll_splash", "index.html");
+        return gDirUtilp->fileExists(path) ? path : std::string();
+    }
+
+    std::string file_url(std::string path)
+    {
+        LLStringUtil::replaceChar(path, '\\', '/');
+        if (path.empty() || path[0] != '/')
+        {
+            path.insert(0, "/");
+        }
+        static const std::string allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/:";
+        return "file://" + LLURI::escape(path, allowed);
+    }
+
+    std::string splash_theme()
+    {
+        const LLColor3 accent = gSavedSettings.getColor3("IDMaterialAccent");
+        auto channel = [](F32 v) { return (uint8_t)llclamp(ll_round(v * 255.f), 0, 255); };
+        const idmaterial::Rgb seed{ channel(accent.mV[VRED]), channel(accent.mV[VGREEN]), channel(accent.mV[VBLUE]) };
+        std::string out;
+        for (const idmaterial::Rgb& c : idmaterial::scheme(seed, gSavedSettings.getBOOL("IDMaterialDarkMode")))
+        {
+            if (!out.empty())
+            {
+                out += ",";
+            }
+            out += llformat("%02x%02x%02x", c.r, c.g, c.b);
+        }
+        return out;
+    }
+
+    void fetch_splash_feed_coro(std::string key, std::string url)
+    {
+        LLCoreHttpUtil::HttpCoroutineAdapter::ptr_t adapter(
+            new LLCoreHttpUtil::HttpCoroutineAdapter("IDSplashFeed", LLCore::HttpRequest::DEFAULT_POLICY_ID));
+        LLCore::HttpRequest::ptr_t request(new LLCore::HttpRequest);
+
+        LLSD result = adapter->getJsonAndSuspend(request, url);
+        const LLSD http_results = result[LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS];
+        const LLCore::HttpStatus status = LLCoreHttpUtil::HttpCoroutineAdapter::getStatusFromLLSD(http_results);
+        --sSplashPending;
+
+        if (!status || !result.isMap())
+        {
+            LL_WARNS("AppInit") << "Splash feed " << key << " failed: " << status.toString() << LL_ENDL;
+            return;
+        }
+        result.erase(LLCoreHttpUtil::HttpCoroutineAdapter::HTTP_RESULTS);
+        // Re-serialising the parsed value guarantees the page only ever receives a JSON literal.
+        const std::string json = boost::json::serialize(LlsdToJson(result));
+        sSplashFeeds[key] = json;
+        FSPanelLogin::pushSplashFeed(key, json);
+    }
+
+    void fetch_splash_feeds()
+    {
+        const F64 now = LLTimer::getTotalSeconds();
+        if (sSplashPending > 0 || (sSplashFetchedAt > 0.0 && now - sSplashFetchedAt < ID_SPLASH_REFRESH_SECONDS))
+        {
+            return;
+        }
+        sSplashFetchedAt = now;
+        for (const auto& [key, path] : ID_SPLASH_FEEDS)
+        {
+            ++sSplashPending;
+            LLCoros::instance().launch("IDSplashFeed",
+                [key = std::string(key), url = ID_SPLASH_API + path]() { fetch_splash_feed_coro(key, url); });
+        }
+    }
+}
+
+// static
+void FSPanelLogin::pushSplashFeed(const std::string& key, const std::string& json)
+{
+    if (!sInstance || !sInstance->mLocalSplashReady)
+    {
+        return;
+    }
+    LLMediaCtrl* web_browser = sInstance->findChild<LLMediaCtrl>("login_html");
+    LLPluginClassMedia* plugin = web_browser ? web_browser->getMediaPlugin() : nullptr;
+    if (plugin)
+    {
+        plugin->executeJavaScript("window.idyllSplash && window.idyllSplash.receive(\"" + key + "\", " + json + ");");
+    }
+}
+// </ID:LocalSplash>
 
 // Helper for converting a user name into the canonical "Firstname Lastname" form.
 // For new accounts without a last name "Resident" is added as a last name.
@@ -189,6 +309,8 @@ FSPanelLogin::FSPanelLogin(const LLRect &rect,
     mLocationLength(0),
     mShowFavorites(false),
     mInitialized(false),
+    mLocalSplash(false),
+    mLocalSplashReady(false),
     mGridListChangedCallbackConnection()
 {
     setBackgroundVisible(false);
@@ -313,6 +435,7 @@ FSPanelLogin::FSPanelLogin(const LLRect &rect,
     LLTextBox* forgot_password_text = getChild<LLTextBox>("forgot_password_text");
     forgot_password_text->setClickedCallback(onClickForgotPassword, NULL);
 
+    getChild<LLMediaCtrl>("login_html")->addObserver(this); // <ID:LocalSplash>
     loadLoginPage();
 
     LLComboBox* username_combo(getChild<LLComboBox>("username_combo"));
@@ -980,6 +1103,31 @@ void FSPanelLogin::loadLoginPage()
 		params[m.second] = gSavedSettings.getBOOL(m.first) ? "1" : "0";
 	}
 
+    // <ID:LocalSplash>
+    sInstance->mLocalSplash = false;
+    if (force_login_url.empty() && gSavedSettings.getString("LoginPage").empty() && LLGridManager::getInstance()->isInSecondLife())
+    {
+        const std::string local_page = local_splash_path();
+        if (!local_page.empty())
+        {
+            params["theme"] = splash_theme();
+            params["dark"] = gSavedSettings.getBOOL("IDMaterialDarkMode") ? "1" : "0";
+            const std::string local_url = file_url(local_page) + LLURI::mapToQueryString(params);
+
+            sInstance->mLocalSplash = true;
+            LLMediaCtrl* web_browser = sInstance->getChild<LLMediaCtrl>("login_html");
+            if (web_browser->getCurrentNavUrl() != local_url)
+            {
+                LL_DEBUGS("AppInit") << "loading:    " << local_url << LL_ENDL;
+                web_browser->navigateTo(local_url, HTTP_CONTENT_TEXT_HTML);
+            }
+            fetch_splash_feeds();
+            return;
+        }
+        LL_WARNS("AppInit") << "Local splash page missing, falling back to " << login_page.asString() << LL_ENDL;
+    }
+    // </ID:LocalSplash>
+
     // Make an LLURI with this augmented info
     std::string url = login_page.scheme().empty()? login_page.authority() : login_page.scheme() + "://" + login_page.authority();
     LLURI login_uri(LLURI::buildHTTP(url,
@@ -994,8 +1142,25 @@ void FSPanelLogin::loadLoginPage()
     }
 }
 
-void FSPanelLogin::handleMediaEvent(LLPluginClassMedia* /*self*/, EMediaEvent event)
+void FSPanelLogin::handleMediaEvent(LLPluginClassMedia* self, EMediaEvent event)
 {
+    // <ID:LocalSplash>
+    if (event == MEDIA_EVENT_NAVIGATE_BEGIN)
+    {
+        mLocalSplashReady = false;
+    }
+    else if (event == MEDIA_EVENT_NAVIGATE_COMPLETE)
+    {
+        mLocalSplashReady = mLocalSplash && self && LLStringUtil::startsWith(self->getLocation(), "file:");
+        if (mLocalSplashReady)
+        {
+            for (const auto& [key, json] : sSplashFeeds)
+            {
+                pushSplashFeed(key, json);
+            }
+        }
+    }
+    // </ID:LocalSplash>
 }
 
 //---------------------------------------------------------------------------
