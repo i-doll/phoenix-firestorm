@@ -27,6 +27,7 @@
 #include "rlvhandler.h"     // gRlvHandler, RLV_BHVR_SENDCHAT
 #include "llsd.h"
 #include "lluuid.h"
+#include "lllslconstants.h"   // TEXTBOX_MAGIC_TOKEN
 
 #include <string>
 #include <vector>
@@ -105,11 +106,36 @@ namespace
             for (S32 i = 0; i < count; ++i)
             {
                 LLSD el = form->getElement(i);
-                if (el["type"].asString() == "button" && el["name"].isDefined())
+                if (el["type"].asString() == "button" && el["name"].isDefined() &&
+                    el["name"].asString() != TEXTBOX_MAGIC_TOKEN)
                     buttons.push_back(j_str(el["name"].asString()));
             }
         }
         return buttons;
+    }
+
+    bool has_textbox(const LLNotificationPtr& n)
+    {
+        LLNotificationFormPtr form = n->getForm();
+        if (!form) return false;
+        for (S32 i = 0, c = form->getNumElements(); i < c; ++i)
+        {
+            if (form->getElement(i)["name"].asString() == TEXTBOX_MAGIC_TOKEN)
+                return true;
+        }
+        return false;
+    }
+
+    // llTextBox replies travel as a 254-byte button label; cut on a UTF-8 boundary.
+    bool clamp_textbox_reply(std::string& text)
+    {
+        const size_t max_bytes = 254;
+        if (text.size() <= max_bytes) return false;
+        size_t cut = max_bytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+            --cut;
+        text.resize(cut);
+        return true;
     }
 }
 
@@ -126,7 +152,7 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
             "teleport offers, friendship requests, group invites, and llDialog "
             "blue-menus from scripted objects (e.g. after object.touch). Each: "
             "{id, name, type (offer_inventory|offer_teleport|offer_friendship|"
-            "invite_group|script_dialog|other), message, buttons:[names], payload}. "
+            "invite_group|script_dialog|script_textbox|other), message, buttons:[names], payload}. "
             "Answer one with notifications.respond. No arguments.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{},"additionalProperties":false})");
@@ -142,7 +168,8 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
                     boost::json::object o;
                     o["id"]      = n->getID().asString();
                     o["name"]    = n->getName();
-                    o["type"]    = friendly_type(n->getName());
+                    o["type"]    = has_textbox(n) ? std::string("script_textbox")
+                                                  : friendly_type(n->getName());
                     o["message"] = n->getMessage();
                     o["buttons"] = form_buttons(n);
                     o["payload"] = llsd_to_json(n->getPayload());
@@ -165,17 +192,19 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
             "{\"id\"} (from notifications.list) and {\"button\"} (a button NAME "
             "from that notification's buttons, e.g. \"Keep\"/\"Discard\" for an "
             "item offer, \"Accept\"/\"Decline\" for offers, or a blue-menu label). "
+            "For a script text box (type script_textbox) pass {\"text\"} instead of a "
+            "button; text over 254 bytes is cut and the result has truncated:true. "
             "Returns {responded, button}. For script dialogs, RLV @sendchat / "
             "@sendchannel on the dialog's channel are enforced.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"id":{"type":"string"},"button":{"type":"string"}},"required":["id","button"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"id":{"type":"string"},"button":{"type":"string"},"text":{"type":"string"}},"required":["id"],"additionalProperties":false})");
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
             const std::string idstr = arg_str(args, "id");
             const std::string button = arg_str(args, "button");
-            if (idstr.empty() || button.empty())
+            if (idstr.empty())
             {
-                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "id and button are required");
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "id is required");
                 return;
             }
             LLNotificationPtr n = LLNotifications::instance().find(LLUUID(idstr));
@@ -185,10 +214,22 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
                 return;
             }
 
+            const bool textbox = has_textbox(n);
+            if (!textbox && button.empty())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "button is required");
+                return;
+            }
+            if (!textbox && args.contains("text"))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "that notification has no text box");
+                return;
+            }
+
             // Validate the button is a real form element.
             LLNotificationFormPtr form = n->getForm();
-            bool found = false;
-            if (form)
+            bool found = textbox;
+            if (form && !textbox)
             {
                 for (S32 i = 0, c = form->getNumElements(); i < c && !found; ++i)
                 {
@@ -227,12 +268,22 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
             }
 
             LLSD response = n->getResponseTemplate();
-            response[button] = true;
+            boost::json::object o;
+            if (textbox)
+            {
+                std::string text = arg_str(args, "text");
+                if (clamp_textbox_reply(text))
+                    o["truncated"] = true;
+                response[TEXTBOX_MAGIC_TOKEN] = text.empty() ? LLSD(true) : LLSD(text);
+            }
+            else
+            {
+                response[button] = true;
+                o["button"]    = button;
+            }
             n->respond(response);
 
-            boost::json::object o;
             o["responded"] = true;
-            o["button"]    = button;
             idmcp_tool_ok(call, o);
         };
         reg.add(std::move(t));

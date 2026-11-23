@@ -23,6 +23,10 @@
 #include "llcallingcard.h"      // LLAvatarTracker (friends list)
 #include "lluserrelations.h"    // LLRelationship (online + granted rights)
 #include "llagent.h"
+#include "llavataractions.h"  // isFriend
+#include "llinventorymodel.h"  // gInventory
+#include "llrecentpeople.h"
+#include "llviewermessage.h"   // send_improved_im
 #include "rlvactions.h"
 
 #include "llcoros.h"
@@ -908,6 +912,69 @@ void idmcp_register_profile_tools(IDMCPToolRegistry& reg)
             result["count"]   = (int)arr.size();
             result["friends"] = std::move(arr);
             idmcp_tool_ok(call, result);
+        };
+        reg.add(std::move(t));
+    }
+
+    // people.offerFriendship -------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "people.offerFriendship";
+        t.description =
+            "Send a friendship offer to an avatar. {\"avatar_id\"} and optional "
+            "{\"message\"} (default \"Would you be my friend?\"). Returns {sent:true}. "
+            "Refused for yourself and for people already on your friends list.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"avatar_id":{"type":"string"},"message":{"type":"string"}},"required":["avatar_id"],"additionalProperties":false})");
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        {
+            const std::string spec = arg_str(args, "avatar_id");
+            if (!looks_like_uuid(spec))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "avatar_id must be a UUID");
+                return;
+            }
+            const LLUUID id(spec);
+            if (id.isNull() || id == gAgent.getID())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "cannot offer friendship to yourself");
+                return;
+            }
+            if (LLAvatarActions::isFriend(id))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "already a friend");
+                return;
+            }
+            if (IDMCPRlvGate::isEnabled() && !RlvActions::canShowName(RlvActions::SNC_DEFAULT, id))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, "blocked by RLV @shownames");
+                return;
+            }
+
+            std::string message = arg_str(args, "message");
+            if (message.empty())
+            {
+                message = "Would you be my friend?";
+            }
+
+            std::string name;
+            LLAvatarName av;
+            if (LLAvatarNameCache::get(id, &av))
+            {
+                name = av.getCompleteName();
+            }
+            else
+            {
+                LLAvatarNameCache::getInstance()->fetch(id);
+            }
+
+            send_improved_im(id, name, message, IM_ONLINE, IM_FRIENDSHIP_OFFERED,
+                             gInventory.findCategoryUUIDForType(LLFolderType::FT_CALLINGCARD));
+            LLRecentPeople::instance().add(id);
+
+            boost::json::object o;
+            o["sent"] = true;
+            idmcp_tool_ok(call, o);
         };
         reg.add(std::move(t));
     }
