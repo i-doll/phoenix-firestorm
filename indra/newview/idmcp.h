@@ -56,7 +56,7 @@ namespace idmcp
 
     // Nearby chat hook (chat.history), called from process_chat_from_simulator with
     // the final line (RLV filters applied) and the speaking object's owner.
-    void onNearbyChat(const LLChat& chat, const LLUUID& owner_id);
+    void onNearbyChat(const LLChat& chat, const LLUUID& owner_id, const std::string& text);
 
     // Close all agent chat-bridge listens (called from IDMCPServer::stop so a
     // scarce bridge listen slot is never leaked past the server's lifetime).
