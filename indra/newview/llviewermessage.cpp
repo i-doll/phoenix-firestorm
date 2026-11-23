@@ -3559,6 +3559,8 @@ void process_chat_from_simulator(LLMessageSystem *msg, void **user_data)
         }
         // </FS:PP>
 
+        idmcp::onNearbyChat(chat, owner_id); // <ID> record for MCP chat.history (untranslated text; covers the translate path too)
+
         LLTranslate::instance().logCharsSeen(mesg.size());
         // <FS:PP> gSavedSettings to LLCachedControl
         // if (gSavedSettings.getBOOL("TranslateChat") && chat.mSourceType != CHAT_SOURCE_SYSTEM)

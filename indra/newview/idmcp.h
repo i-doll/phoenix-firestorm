@@ -16,6 +16,7 @@
 
 #include <string>
 
+class LLChat;
 class LLMessageSystem;
 class LLUUID;
 
@@ -52,6 +53,10 @@ namespace idmcp
     // requested listen. (channel is S32/int.)
     void onBridgeChat(int channel, const LLUUID& from, const std::string& name, const std::string& text);
     void onBridgeChatStatus(bool opened, int channel, const std::string& error);
+
+    // Nearby chat hook (chat.history), called from process_chat_from_simulator with
+    // the final line (RLV filters applied) and the speaking object's owner.
+    void onNearbyChat(const LLChat& chat, const LLUUID& owner_id);
 
     // Close all agent chat-bridge listens (called from IDMCPServer::stop so a
     // scarce bridge listen slot is never leaked past the server's lifetime).

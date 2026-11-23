@@ -42,6 +42,7 @@
 #include "llchat.h"             // EChatType (as_avatar path)
 
 #include <algorithm>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -114,6 +115,25 @@ namespace
         bool         done = false;
     };
     std::vector<std::shared_ptr<Wait>> g_waits;
+
+    // ---- nearby chat history ----------------------------------------------
+
+    static const size_t ID_HISTORY_MAX     = 500;
+    static const S32    ID_HISTORY_DEFAULT = 100;
+
+    struct IdChatLine
+    {
+        U64         seq = 0;
+        F64         time = 0;
+        std::string type;
+        std::string source_name;
+        LLUUID      source_id;
+        LLUUID      owner_id;
+        std::string channel_hint;
+        std::string text;
+    };
+    std::deque<IdChatLine> g_history;
+    U64                    g_history_seq = 0;
 
     bool                g_tick_on = false;
     LLTempBoundListener g_tick;
@@ -289,6 +309,41 @@ void idmcp::onBridgeChat(int channel, const LLUUID& from, const std::string& nam
             finish_replies(w);
         }
     }
+}
+
+void idmcp::onNearbyChat(const LLChat& chat, const LLUUID& owner_id)
+{
+    IdChatLine l;
+    l.seq         = ++g_history_seq;
+    l.time        = LLTimer::getTotalSeconds();
+    l.source_name = chat.mFromName;
+    l.source_id   = chat.mFromID;
+    l.owner_id    = owner_id;
+    l.text        = chat.mText;
+
+    if (chat.mSourceType == CHAT_SOURCE_SYSTEM)
+    {
+        l.type = "system";
+    }
+    else
+    {
+        switch (chat.mChatType)
+        {
+            case CHAT_TYPE_OWNER:     l.type = "owner";         l.channel_hint = "owner";  break;
+            case CHAT_TYPE_DEBUG_MSG: l.type = "debug";         l.channel_hint = "debug";  break;
+            case CHAT_TYPE_DIRECT:    l.type = "region_say_to"; l.channel_hint = "direct"; break;
+            case CHAT_TYPE_SHOUT:     l.type = "shout";         l.channel_hint = "0";      break;
+            case CHAT_TYPE_WHISPER:   l.type = "whisper";       l.channel_hint = "0";      break;
+            case CHAT_TYPE_REGION:    l.type = "region";        l.channel_hint = "region"; break;
+            default:                  l.type = "say";           l.channel_hint = "0";      break;
+        }
+    }
+
+    if (g_history.size() >= ID_HISTORY_MAX)
+    {
+        g_history.pop_front();
+    }
+    g_history.push_back(std::move(l));
 }
 
 void idmcp::onBridgeChatStatus(bool opened, int channel, const std::string& error)
@@ -545,6 +600,77 @@ void idmcp_register_chat_tools(IDMCPToolRegistry& reg)
             }
             boost::json::object o;
             o["stopped"] = true;
+            idmcp_tool_ok(call, o);
+        };
+        reg.add(std::move(t));
+    }
+
+    // chat.history -----------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "chat.history";
+        t.description =
+            "Read recent nearby chat: what avatars and objects said, owner-say lines, "
+            "script errors and system messages. Optional {\"since_seq\"} (return only "
+            "lines after it), {\"limit\"} (default 100, max 500) and {\"types\"} "
+            "(any of say, whisper, shout, owner, debug, region_say_to, region, system). "
+            "Returns {lines:[{seq, time, type, source_name, source_id, owner_id, "
+            "channel_hint, text}], last_seq}; pass last_seq as since_seq next time. "
+            "Reading does not clear it.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"since_seq":{"type":"integer"},"limit":{"type":"integer"},"types":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})");
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        {
+            U64 since = 0;
+            auto sit = args.find("since_seq");
+            if (sit != args.end() && sit->value().is_int64() && sit->value().as_int64() > 0)
+            {
+                since = (U64)sit->value().as_int64();
+            }
+            S32 limit = arg_int(args, "limit", ID_HISTORY_DEFAULT);
+            if (limit < 1) limit = 1;
+            if (limit > (S32)ID_HISTORY_MAX) limit = (S32)ID_HISTORY_MAX;
+
+            std::vector<std::string> types;
+            auto tit = args.find("types");
+            if (tit != args.end() && tit->value().is_array())
+            {
+                for (const auto& v : tit->value().as_array())
+                {
+                    if (v.is_string()) types.push_back(std::string(v.as_string().c_str()));
+                }
+            }
+
+            std::vector<const IdChatLine*> hits;
+            for (const auto& l : g_history)
+            {
+                if (l.seq <= since) continue;
+                if (!types.empty() && std::find(types.begin(), types.end(), l.type) == types.end()) continue;
+                hits.push_back(&l);
+            }
+            if (hits.size() > (size_t)limit)
+            {
+                hits.erase(hits.begin(), hits.end() - limit);   // keep the newest
+            }
+
+            boost::json::array lines;
+            for (const IdChatLine* l : hits)
+            {
+                boost::json::object e;
+                e["seq"]          = l->seq;
+                e["time"]         = l->time;
+                e["type"]         = l->type;
+                e["source_name"]  = l->source_name;
+                e["source_id"]    = l->source_id.asString();
+                e["owner_id"]     = l->owner_id.asString();
+                e["channel_hint"] = l->channel_hint;
+                e["text"]         = l->text;
+                lines.push_back(std::move(e));
+            }
+
+            boost::json::object o;
+            o["lines"]    = std::move(lines);
+            o["last_seq"] = g_history_seq;
             idmcp_tool_ok(call, o);
         };
         reg.add(std::move(t));
