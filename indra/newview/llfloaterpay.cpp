@@ -101,13 +101,13 @@ public:
     static bool payConfirmationCallback(const LLSD& notification,
                                         const LLSD& response,
                                         give_money_ptr info);
+    static void processPayPriceReply(LLMessageSystem* msg); // <ID> called from the PayPriceReply handler in llstartup.cpp
 
 private:
     static void onCancel(void* data);
     static void onKeystroke(LLLineEditor* editor, void* data);
     static void onGive(give_money_ptr info);
     void give(S32 amount);
-    static void processPayPriceReply(LLMessageSystem* msg, void **userdata);
     void finishPayUI(const LLUUID& target_id, bool is_group);
 
 protected:
@@ -125,10 +125,13 @@ protected:
 
     // <FS:Ansariel> FIRE-16812: Remember last amount paid
     static S32 sLastAmount;
+
+    static LLFloaterPay* sPriceWaiter; // <ID> the floater waiting for a PayPriceReply
 };
 
 // <FS:Ansariel> FIRE-16812: Remember last amount paid
 S32 LLFloaterPay::sLastAmount = 0;
+LLFloaterPay* LLFloaterPay::sPriceWaiter = nullptr; // <ID>
 const S32 FASTPAY_BUTTON_WIDTH = 80;
 // <FS:Ansariel> FIRE-16092: Make payment confirmation customizable
 //const S32 PAY_AMOUNT_NOTIFICATION = 200;
@@ -156,7 +159,13 @@ LLFloaterPay::~LLFloaterPay()
     // Name callbacks will be automatically disconnected since LLFloater is trackable
 
     // In case this floater is currently waiting for a reply.
-    gMessageSystem->setHandlerFuncFast(_PREHASH_PayPriceReply, 0, 0);
+    // <ID> one permanent PayPriceReply handler; this floater registers as its waiter
+    //gMessageSystem->setHandlerFuncFast(_PREHASH_PayPriceReply, 0, 0);
+    if (sPriceWaiter == this)
+    {
+        sPriceWaiter = nullptr;
+    }
+    // </ID>
 }
 
 bool LLFloaterPay::postBuild()
@@ -242,9 +251,13 @@ void LLFloaterPay::onClose(bool app_quitting)
 }
 
 // static
-void LLFloaterPay::processPayPriceReply(LLMessageSystem* msg, void **userdata)
+// <ID> one permanent PayPriceReply handler; this floater registers as its waiter
+//void LLFloaterPay::processPayPriceReply(LLMessageSystem* msg, void **userdata)
+void LLFloaterPay::processPayPriceReply(LLMessageSystem* msg)
 {
-    LLFloaterPay* self = (LLFloaterPay*)userdata;
+    //LLFloaterPay* self = (LLFloaterPay*)userdata;
+    LLFloaterPay* self = sPriceWaiter;
+    // </ID>
     if (self)
     {
         S32 price;
@@ -370,7 +383,10 @@ void LLFloaterPay::processPayPriceReply(LLMessageSystem* msg, void **userdata)
 
         self->reshape( self->getRect().getWidth() + padding_required, self->getRect().getHeight(), false );
     }
-    msg->setHandlerFunc("PayPriceReply",NULL,NULL);
+    // <ID>
+    //msg->setHandlerFunc("PayPriceReply",NULL,NULL);
+    sPriceWaiter = nullptr;
+    // </ID>
 }
 
 // static
@@ -405,7 +421,10 @@ void LLFloaterPay::payViaObject(money_callback callback, LLSafeHandle<LLObjectSe
     msg->nextBlockFast(_PREHASH_ObjectData);
     msg->addUUIDFast(_PREHASH_ObjectID, object->getID());
     msg->sendReliable(target_region);
-    msg->setHandlerFuncFast(_PREHASH_PayPriceReply, processPayPriceReply,(void **)floater);
+    // <ID>
+    //msg->setHandlerFuncFast(_PREHASH_PayPriceReply, processPayPriceReply,(void **)floater);
+    sPriceWaiter = floater;
+    // </ID>
 
     LLUUID owner_id;
     bool is_group = false;
@@ -677,3 +696,10 @@ void LLFloaterPayUtil::payDirectly(money_callback callback,
 {
     LLFloaterPay::payDirectly(callback, target_id, is_group);
 }
+
+// <ID>
+void LLFloaterPayUtil::processPayPriceReply(LLMessageSystem* msg)
+{
+    LLFloaterPay::processPayPriceReply(msg);
+}
+// </ID>

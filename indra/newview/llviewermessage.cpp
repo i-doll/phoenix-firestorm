@@ -5118,6 +5118,26 @@ static bool is_sound_blacklisted(const LLUUID& sound_id, const LLUUID& object_id
 
 void process_sound_trigger(LLMessageSystem *msg, void **)
 {
+    // <ID> sound recorder for MCP sounds.recent, ahead of the audio, mute and maturity filters
+    {
+        LLUUID id_sound, id_owner, id_object;
+        U64 id_handle = 0;
+        LLVector3 id_pos;
+        F32 id_gain = 0.f;
+        msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_SoundID, id_sound);
+        msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_OwnerID, id_owner);
+        msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_ObjectID, id_object);
+        msg->getU64Fast(_PREHASH_SoundData, _PREHASH_Handle, id_handle);
+        msg->getVector3Fast(_PREHASH_SoundData, _PREHASH_Position, id_pos);
+        msg->getF32Fast(_PREHASH_SoundData, _PREHASH_Gain, id_gain);
+        LLVector3d id_global = from_region_handle(id_handle);
+        id_global.mdV[VX] += id_pos.mV[VX];
+        id_global.mdV[VY] += id_pos.mV[VY];
+        id_global.mdV[VZ] += id_pos.mV[VZ];
+        idmcp::onSoundTrigger(id_sound, id_owner, id_object, id_global, id_gain);
+    }
+    // </ID>
+
     if (!gAudiop)
     {
         LL_WARNS("AudioEngine") << "LLAudioEngine instance doesn't exist!" << LL_ENDL;
@@ -5331,6 +5351,16 @@ void process_attached_sound(LLMessageSystem *msg, void **user_data)
     msg->getUUIDFast(_PREHASH_DataBlock, _PREHASH_ObjectID, object_id);
     msg->getUUIDFast(_PREHASH_DataBlock, _PREHASH_OwnerID, owner_id);
 
+    // <ID> sound recorder for MCP sounds.recent, ahead of the blacklist and antispam filters
+    {
+        F32 id_gain = 0.f;
+        U8 id_flags = 0;
+        msg->getF32Fast(_PREHASH_DataBlock, _PREHASH_Gain, id_gain);
+        msg->getU8Fast(_PREHASH_DataBlock, _PREHASH_Flags, id_flags);
+        idmcp::onObjectSound(object_id, sound_id, owner_id, id_gain, -1.f, id_flags, "message");
+    }
+    // </ID>
+
     // <FS:ND> Protect against corrupted sounds
     if (gAudiop && gAudiop->isCorruptSound(sound_id))
         return;
@@ -5383,6 +5413,14 @@ void process_attached_sound_gain_change(LLMessageSystem *mesgsys, void **user_da
     LLViewerObject *objectp = NULL;
 
     mesgsys->getUUIDFast(_PREHASH_DataBlock, _PREHASH_ObjectID, object_guid);
+
+    // <ID> sound recorder for MCP sounds.recent
+    {
+        F32 id_gain = 0.f;
+        mesgsys->getF32Fast(_PREHASH_DataBlock, _PREHASH_Gain, id_gain);
+        idmcp::onObjectSound(object_guid, LLUUID::null, LLUUID::null, id_gain, -1.f, 0, "gain");
+    }
+    // </ID>
 
     if (!((objectp = gObjectList.findObject(object_guid))))
     {

@@ -13,6 +13,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "idmcptools_object.h"
+#include "idmcp.h"                  // hook declarations defined here
 #include "idmcptools.h"
 #include "idmcpserver.h"
 #include "idmcprlvgate.h"
@@ -23,6 +24,7 @@
 #include "llworld.h"                // region min/max prim scale
 #include "llevents.h"               // LLEventPumps, LLTempBoundListener
 #include "llinventorymodel.h"       // gInventory
+#include "lllslconstants.h"         // PAY_PRICE_HIDE, PAY_PRICE_DEFAULT, MAX_PAY_BUTTONS
 #include "llsaleinfo.h"
 #include "llselectmgr.h"            // UPD_* constants only; no selection calls
 #include "lltextureentry.h"
@@ -31,16 +33,21 @@
 #include "llviewerjointattachment.h"
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"     // gObjectList
+#include "llviewerpartsource.h"     // LLViewerPartSourceScript
 #include "llviewerregion.h"
+#include "llviewertextureanim.h"
+#include "llvovolume.h"
 #include "llvoavatar.h"
 #include "llvoavatarself.h"         // gAgentAvatarp, isAgentAvatarValid
 #include "message.h"
 #include "rlvactions.h"
 #include "rlvdefines.h"
+#include "v3dmath.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <deque>
 
 namespace
 {
@@ -56,6 +63,59 @@ namespace
     std::map<LLUUID, S32>   g_raw_selected;   // our ObjectSelects per object, not yet deselected
 
     constexpr size_t MAX_IDS_PER_PACKET = 254;   // MAX_OBJECTS_PER_PACKET, llselectmgr.cpp:125
+
+    // ---- sound recorder ----------------------------------------------------------
+
+    struct ObjectSound
+    {
+        LLUUID sound_id;
+        LLUUID owner_id;
+        F32    gain   = 0.f;
+        F32    radius = 0.f;
+        U8     flags  = 0;   // raw LL_SOUND_FLAG_* byte as the region sent it
+    };
+
+    struct SoundEvent
+    {
+        U64         seq  = 0;
+        F64         time = 0.0;
+        const char* kind = "";   // attached, gain, trigger or stop
+        LLUUID      object_id;
+        LLUUID      sound_id;
+        LLUUID      owner_id;
+        F32         gain    = 0.f;
+        F32         radius  = 0.f;
+        U8          flags   = 0;
+        bool        has_pos = false;
+        LLVector3d  pos;
+    };
+
+    constexpr size_t SOUND_RING_MAX  = 500;
+    constexpr size_t SOUND_MAP_PRUNE = 2000;
+
+    std::map<LLUUID, ObjectSound> g_sounds;         // latest attached sound per object
+    std::deque<SoundEvent>        g_sound_events;
+    U64                           g_sound_seq = 0;
+
+    void record_sound(SoundEvent e)
+    {
+        e.seq  = ++g_sound_seq;
+        e.time = LLTimer::getTotalSeconds();
+        g_sound_events.push_back(e);
+        while (g_sound_events.size() > SOUND_RING_MAX) g_sound_events.pop_front();
+    }
+
+    // ---- pay prices ----------------------------------------------------------------
+
+    struct PayPrices
+    {
+        U64              seq           = 0;
+        S32              default_price = 0;
+        std::vector<S32> buttons;
+    };
+
+    std::map<LLUUID, PayPrices> g_pay_prices;   // latest PayPriceReply per object
+    U64                         g_pay_seq = 0;
 
     void tick_jobs()
     {
@@ -874,11 +934,189 @@ namespace
         return out;
     }
 
+    boost::json::array rgb_json(const LLColor4& c)
+    {
+        boost::json::array a;
+        a.push_back(round5(c.mV[VRED]));
+        a.push_back(round5(c.mV[VGREEN]));
+        a.push_back(round5(c.mV[VBLUE]));
+        return a;
+    }
+
+    boost::json::array vec2_json(const LLVector2& v)
+    {
+        boost::json::array a;
+        a.push_back(round5(v.mV[VX]));
+        a.push_back(round5(v.mV[VY]));
+        return a;
+    }
+
+    boost::json::value click_action_json(U8 action)
+    {
+        switch (action)
+        {
+            case CLICK_ACTION_TOUCH:      return "touch";
+            case CLICK_ACTION_SIT:        return "sit";
+            case CLICK_ACTION_BUY:        return "buy";
+            case CLICK_ACTION_PAY:        return "pay";
+            case CLICK_ACTION_OPEN:       return "open";
+            case CLICK_ACTION_PLAY:       return "play";
+            case CLICK_ACTION_OPEN_MEDIA: return "open_media";
+            case CLICK_ACTION_ZOOM:       return "zoom";
+            case CLICK_ACTION_DISABLED:   return "disabled";
+            case CLICK_ACTION_IGNORE:     return "ignore";
+            default:                      return (S32)action;
+        }
+    }
+
+    const char* sale_type_name(U8 type)
+    {
+        switch (type)
+        {
+            case LLSaleInfo::FS_ORIGINAL: return "original";
+            case LLSaleInfo::FS_COPY:     return "copy";
+            case LLSaleInfo::FS_CONTENTS: return "contents";
+            default:                      return "not";
+        }
+    }
+
+    boost::json::value particles_json(LLViewerObject* p)
+    {
+        if (!p->isParticleSource()) return nullptr;
+        LLViewerPartSourceScript* src = p->getPartSourceScript();
+        if (!src) return nullptr;
+        // Fields read directly: LLPartSysData::asLLSD() leaves out accel, glow and blend.
+        const LLPartSysData& s = src->mPartSysData;
+        const LLPartData&    d = s.mPartData;
+        boost::json::object o;
+        o["texture"]         = s.mPartImageID.asString();
+        o["target_id"]       = s.mTargetUUID.asString();
+        o["pattern"]         = (S32)s.mPattern;
+        o["source_flags"]    = s.mFlags;
+        o["burst_rate"]      = round5(s.mBurstRate);
+        o["burst_count"]     = (S32)s.mBurstPartCount;
+        o["burst_radius"]    = round5(s.mBurstRadius);
+        o["burst_speed_min"] = round5(s.mBurstSpeedMin);
+        o["burst_speed_max"] = round5(s.mBurstSpeedMax);
+        o["inner_angle"]     = round5(s.mInnerAngle);
+        o["outer_angle"]     = round5(s.mOuterAngle);
+        o["omega"]           = vecJson(s.mAngularVelocity);
+        o["accel"]           = vecJson(s.mPartAccel);
+        o["source_max_age"]  = round5(s.mMaxAge);
+        o["part_flags"]      = d.mFlags;
+        o["part_max_age"]    = round5(d.mMaxAge);
+        o["start_color"]     = rgb_json(d.mStartColor);
+        o["start_alpha"]     = round5(d.mStartColor.mV[VALPHA]);
+        o["end_color"]       = rgb_json(d.mEndColor);
+        o["end_alpha"]       = round5(d.mEndColor.mV[VALPHA]);
+        o["start_scale"]     = vec2_json(d.mStartScale);
+        o["end_scale"]       = vec2_json(d.mEndScale);
+        o["start_glow"]      = round5(d.mStartGlow);
+        o["end_glow"]        = round5(d.mEndGlow);
+        o["blend_source"]    = (S32)d.mBlendFuncSource;
+        o["blend_dest"]      = (S32)d.mBlendFuncDest;
+        return o;
+    }
+
+    void add_details(boost::json::object& l, LLViewerObject* p, const Props* pr)
+    {
+        l["click_action"] = click_action_json(p->getClickAction());
+        boost::json::object flags;
+        flags["scripted"]    = p->flagScripted();
+        flags["takes_money"] = p->flagTakesMoney();
+        flags["phantom"]     = p->flagPhantom();
+        flags["physics"]     = p->flagUsePhysics();
+        flags["temporary"]   = p->flagTemporaryOnRez();
+        l["flags"] = std::move(flags);
+
+        if (pr)
+        {
+            l["touch_text"] = pr->touch_name;
+            l["sit_text"]   = pr->sit_name;
+            boost::json::object sale;
+            sale["type"]  = sale_type_name(pr->sale_type);
+            sale["price"] = pr->sale_price;
+            l["sale"] = std::move(sale);
+        }
+        else
+        {
+            l["touch_text"] = nullptr;
+            l["sit_text"]   = nullptr;
+            l["sale"]       = nullptr;
+        }
+
+        LLVOVolume* vol = dynamic_cast<LLVOVolume*>(p);
+        if (vol && vol->mTextureAnimp)
+        {
+            const LLViewerTextureAnim* a = vol->mTextureAnimp;
+            boost::json::object ta;
+            ta["mode"]   = (S32)a->mMode;
+            ta["face"]   = (S32)a->mFace;
+            ta["size_x"] = (S32)a->mSizeX;
+            ta["size_y"] = (S32)a->mSizeY;
+            ta["start"]  = round5(a->mStart);
+            ta["length"] = round5(a->mLength);
+            ta["rate"]   = round5(a->mRate);
+            l["texture_anim"] = std::move(ta);
+        }
+        else
+        {
+            l["texture_anim"] = nullptr;
+        }
+
+        l["particles"] = particles_json(p);
+
+        if (const LLLightParams* lp = p->getLightParams())
+        {
+            boost::json::object light;
+            light["color"]     = rgb_json(lp->getSRGBColor());
+            light["intensity"] = round5(lp->getLinearColor().mV[VALPHA]);
+            light["radius"]    = round5(lp->getRadius());
+            light["falloff"]   = round5(lp->getFalloff());
+            light["cutoff"]    = round5(lp->getCutoff());
+            l["light"] = std::move(light);
+        }
+        else
+        {
+            l["light"] = nullptr;
+        }
+
+        if (const LLLightImageParams* ip = p->getLightImageParams())
+        {
+            const LLVector3& params = ip->getParams();
+            boost::json::object proj;
+            proj["texture"]  = ip->getLightTexture().asString();
+            proj["fov"]      = round5(params.mV[VX]);
+            proj["focus"]    = round5(params.mV[VY]);
+            proj["ambiance"] = round5(params.mV[VZ]);
+            l["projector"] = std::move(proj);
+        }
+        else
+        {
+            l["projector"] = nullptr;
+        }
+
+        auto snd = g_sounds.find(p->getID());
+        if (snd != g_sounds.end())
+        {
+            boost::json::object so;
+            so["sound_id"] = snd->second.sound_id.asString();
+            so["gain"]     = round5(snd->second.gain);
+            so["radius"]   = round5(snd->second.radius);
+            so["flags"]    = (S32)snd->second.flags;
+            l["sound"] = std::move(so);
+        }
+        else
+        {
+            l["sound"] = nullptr;
+        }
+    }
+
     class GetJob : public Job
     {
     public:
-        GetJob(const IDMCPCallPtr& call, LLViewerObject* root, bool faces)
-            : Job(call, GET_LIMIT), mRootId(root->getID()), mFaces(faces) {}
+        GetJob(const IDMCPCallPtr& call, LLViewerObject* root, bool faces, bool details)
+            : Job(call, GET_LIMIT), mRootId(root->getID()), mFaces(faces), mDetails(details) {}
 
         void begin()
         {
@@ -933,6 +1171,7 @@ namespace
                 l["face_count"] = (S32)p->getNumTEs();
                 if (pr) l["permissions"] = permsJson(*pr);
                 if (mFaces) l["faces"] = faces_json(p);
+                if (mDetails) add_details(l, p, pr);
                 out_links.push_back(std::move(l));
             }
             boost::json::object o;
@@ -946,6 +1185,7 @@ namespace
 
         LLUUID mRootId;
         bool   mFaces      = false;
+        bool   mDetails    = false;
         F64    mPropsUntil = 0.0;
     };
 
@@ -953,7 +1193,8 @@ namespace
     {
         Target t;
         if (!resolve(args, call, t)) return;
-        auto job = std::make_shared<GetJob>(call, t.root, argBool(args, "faces", false));
+        auto job = std::make_shared<GetJob>(call, t.root, argBool(args, "faces", false),
+                                            argBool(args, "details", false));
         Job::launch(job);
         job->begin();
     }
@@ -1917,6 +2158,270 @@ namespace
     }
 }
 
+namespace
+{
+    // ---- object.payPrices ----------------------------------------------------------
+
+    constexpr F64 PAY_PRICES_LIMIT = 5.0;
+
+    boost::json::object pay_prices_json(const LLUUID& id, const PayPrices& r)
+    {
+        boost::json::object o;
+        o["object_id"]     = id.asString();
+        o["default_price"] = r.default_price;
+        boost::json::array raw;
+        for (S32 b : r.buttons) raw.push_back(b);
+        o["buttons"] = std::move(raw);
+
+        // What LLFloaterPay::processPayPriceReply shows.
+        if (r.default_price == PAY_PRICE_HIDE)
+        {
+            o["amount_field"] = "hidden";
+            o["prefill"]      = nullptr;
+        }
+        else if (r.default_price == PAY_PRICE_DEFAULT)
+        {
+            o["amount_field"] = "empty";
+            o["prefill"]      = nullptr;
+        }
+        else
+        {
+            o["amount_field"] = "prefilled";
+            o["prefill"]      = llabs(r.default_price);
+        }
+        boost::json::array quick;
+        const size_t shown = llmin(r.buttons.size(), (size_t)MAX_PAY_BUTTONS);
+        for (size_t i = 0; i < shown; ++i)
+        {
+            if (r.buttons[i] > 0) quick.push_back(r.buttons[i]);
+        }
+        o["quick_buttons"] = std::move(quick);
+        return o;
+    }
+
+    class PayPricesJob : public Job
+    {
+    public:
+        PayPricesJob(const IDMCPCallPtr& call, LLViewerObject* prim)
+            : Job(call, PAY_PRICES_LIMIT), mPrimId(prim->getID()), mAskedSeq(g_pay_seq) {}
+
+    protected:
+        std::string timeoutMessage() const override { return "the object didn't send its pay prices within 5 s"; }
+
+        void tick(F64) override
+        {
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            if (!prim || prim->isDead())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            auto it = g_pay_prices.find(mPrimId);
+            if (it == g_pay_prices.end() || it->second.seq <= mAskedSeq) return;
+            succeed(pay_prices_json(mPrimId, it->second));
+        }
+
+    private:
+        LLUUID mPrimId;
+        U64    mAskedSeq = 0;
+    };
+
+    IDMCPGateResult gate_pay_prices(const boost::json::object& args, IDMCPGatePhase)
+    {
+        LLViewerObject* root = findRoot(args);
+        if (!IDMCPRlvGate::isEnabled() || !root) return IDMCPGateResult();
+        if (!RlvActions::canInteract(root)) return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
+        return IDMCPGateResult();
+    }
+
+    void run_pay_prices(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        Target t;
+        if (!resolve(args, call, t)) return;
+        LLViewerObject* prim = gObjectList.findObject(LLUUID(argStr(args, "object_id")));
+        if (!prim) prim = t.root;
+        LLViewerObject* parent = dynamic_cast<LLViewerObject*>(prim->getParent());
+        if (!(prim->flagTakesMoney() || (parent && parent->flagTakesMoney())))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "object doesn't take money");
+            return;
+        }
+        LLViewerRegion* region = prim->getRegion();
+        if (!region)
+        {
+            idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object not found or out of range");
+            return;
+        }
+        auto job = std::make_shared<PayPricesJob>(call, prim);
+        Job::launch(job);
+        LLMessageSystem* msg = gMessageSystem;
+        msg->newMessageFast(_PREHASH_RequestPayPrice);
+        msg->nextBlockFast(_PREHASH_ObjectData);
+        msg->addUUIDFast(_PREHASH_ObjectID, prim->getID());
+        msg->sendReliable(region->getHost());
+    }
+
+    // ---- sounds.recent -------------------------------------------------------------
+
+    void run_sounds_recent(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        U64 since = 0;
+        auto sit = args.find("since_seq");
+        if (sit != args.end() && sit->value().is_int64() && sit->value().as_int64() > 0)
+        {
+            since = (U64)sit->value().as_int64();
+        }
+        LLUUID filter;
+        if (args.contains("object_id"))
+        {
+            const std::string sid = argStr(args, "object_id");
+            if (!isUuid(sid))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "object_id must be an object UUID");
+                return;
+            }
+            filter = LLUUID(sid);
+        }
+
+        boost::json::array events;
+        for (const SoundEvent& e : g_sound_events)
+        {
+            if (e.seq <= since) continue;
+            if (filter.notNull() && e.object_id != filter) continue;
+            boost::json::object o;
+            o["seq"]       = e.seq;
+            o["time"]      = e.time;
+            o["kind"]      = e.kind;
+            o["object_id"] = e.object_id.asString();
+            o["sound_id"]  = e.sound_id.asString();
+            o["owner_id"]  = e.owner_id.asString();
+            o["gain"]      = round5(e.gain);
+            o["radius"]    = round5(e.radius);
+            o["flags"]     = (S32)e.flags;
+            if (e.has_pos)
+            {
+                boost::json::array pos;
+                pos.push_back(round5(e.pos.mdV[VX]));
+                pos.push_back(round5(e.pos.mdV[VY]));
+                pos.push_back(round5(e.pos.mdV[VZ]));
+                o["position_global"] = std::move(pos);
+            }
+            events.push_back(std::move(o));
+        }
+        boost::json::object out;
+        out["events"]   = std::move(events);
+        out["last_seq"] = g_sound_seq;
+        idmcp_tool_ok(call, out);
+    }
+}
+
+// ---- hooks ----------------------------------------------------------------------
+
+void idmcp::onPayPriceReply(LLMessageSystem* msg)
+{
+    LLUUID id;
+    msg->getUUIDFast(_PREHASH_ObjectData, _PREHASH_ObjectID, id);
+    PayPrices r;
+    r.seq = ++g_pay_seq;
+    msg->getS32Fast(_PREHASH_ObjectData, _PREHASH_DefaultPayPrice, r.default_price);
+    const S32 n = msg->getNumberOfBlocksFast(_PREHASH_ButtonData);
+    for (S32 i = 0; i < n; ++i)
+    {
+        S32 b = 0;
+        msg->getS32Fast(_PREHASH_ButtonData, _PREHASH_PayButton, b, i);
+        r.buttons.push_back(b);
+    }
+    g_pay_prices[id] = std::move(r);
+}
+
+void idmcp::onObjectSound(const LLUUID& object_id, const LLUUID& sound_id, const LLUUID& owner_id,
+                          F32 gain, F32 radius, U8 flags, const char* via)
+{
+    const std::string from = via ? via : "";
+    auto it = g_sounds.find(object_id);
+    SoundEvent e;
+    e.object_id = object_id;
+    e.gain      = gain;
+
+    if (from == "gain")
+    {
+        if (it != g_sounds.end())
+        {
+            it->second.gain = gain;
+            e.sound_id = it->second.sound_id;
+            e.owner_id = it->second.owner_id;
+            e.radius   = it->second.radius;
+            e.flags    = it->second.flags;
+        }
+        e.kind = "gain";
+        record_sound(e);
+        return;
+    }
+
+    // ObjectUpdate repeats the sound fields on every full update; only changes count.
+    const bool update = (from == "update");
+    if (radius < 0.f)
+    {
+        LLViewerObject* o = gObjectList.findObject(object_id);
+        radius = (it != g_sounds.end()) ? it->second.radius : (o ? o->getSoundCutOffRadius() : 0.f);
+    }
+    e.radius = radius;
+    e.flags  = flags;
+
+    if (sound_id.isNull())
+    {
+        if (update && it == g_sounds.end()) return;
+        if (it != g_sounds.end())
+        {
+            e.owner_id = it->second.owner_id;
+            g_sounds.erase(it);
+        }
+        e.kind = "stop";
+        record_sound(e);
+        return;
+    }
+
+    if (update && it != g_sounds.end() && it->second.sound_id == sound_id && it->second.owner_id == owner_id
+        && it->second.gain == gain && it->second.flags == flags && it->second.radius == radius)
+    {
+        return;
+    }
+
+    if (it == g_sounds.end() && g_sounds.size() >= SOUND_MAP_PRUNE)
+    {
+        for (auto p = g_sounds.begin(); p != g_sounds.end();)
+        {
+            LLViewerObject* o = gObjectList.findObject(p->first);
+            p = (!o || o->isDead()) ? g_sounds.erase(p) : std::next(p);
+        }
+    }
+    ObjectSound& rec = g_sounds[object_id];
+    rec.sound_id = sound_id;
+    rec.owner_id = owner_id;
+    rec.gain     = gain;
+    rec.radius   = radius;
+    rec.flags    = flags;
+
+    e.sound_id = sound_id;
+    e.owner_id = owner_id;
+    e.kind     = "attached";
+    record_sound(e);
+}
+
+void idmcp::onSoundTrigger(const LLUUID& sound_id, const LLUUID& owner_id, const LLUUID& object_id,
+                           const LLVector3d& pos, F32 gain)
+{
+    SoundEvent e;
+    e.kind      = "trigger";
+    e.object_id = object_id;
+    e.sound_id  = sound_id;
+    e.owner_id  = owner_id;
+    e.gain      = gain;
+    e.has_pos   = true;
+    e.pos       = pos;
+    record_sound(e);
+}
+
 // ---------------------------------------------------------------------------
 
 void idmcp_register_object_tools(IDMCPToolRegistry& reg)
@@ -1936,10 +2441,16 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
             "for a worn root, and root-relative for a child. permissions has owner_id and "
             "base/owner/group/everyone/next_owner as {copy, modify, transfer}. {\"faces\":true} "
             "adds each face's texture, material, color, alpha, repeats, offset and rotation. "
+            "{\"details\":true} adds what each link shows and plays: click_action, flags {scripted, "
+            "takes_money, phantom, physics, temporary}, touch_text and sit_text as the region sent them "
+            "(empty when unset), sale {type, price}, texture_anim {mode, face, size_x, size_y, start, "
+            "length, rate}, particles, light {color, intensity, radius, falloff, cutoff}, projector "
+            "{texture, fov, focus, ambiance} and sound {sound_id, gain, radius, flags}; each is null "
+            "when the link has none. "
             "Links whose name and permissions didn't arrive within 10 s are listed in "
             "incomplete_links.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"object_id":{"type":"string"},"faces":{"type":"boolean"}},"required":["object_id"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"faces":{"type":"boolean"},"details":{"type":"boolean"}},"required":["object_id"],"additionalProperties":false})");
         t.timeout = 25.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_get(args, call); };
         reg.add(std::move(t));
@@ -1959,6 +2470,41 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
             R"({"type":"object","properties":{"object_id":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
         t.timeout = 25.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_menu_state(args, call); };
+        reg.add(std::move(t));
+    }
+
+    // object.payPrices ---------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.payPrices";
+        t.description =
+            "Read the pay prices an object would show in the Pay dialog, without opening it. "
+            "{\"object_id\"}* is the prim you would pay. Returns {object_id, default_price, buttons} "
+            "as the object sent them, plus amount_field (hidden, empty or prefilled), prefill and "
+            "quick_buttons, the amounts on the visible quick-pay buttons. Blocked by RLV @interact.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
+        t.gate    = gate_pay_prices;
+        t.timeout = 10.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_pay_prices(args, call); };
+        reg.add(std::move(t));
+    }
+
+    // sounds.recent ------------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "sounds.recent";
+        t.description =
+            "List recent sounds from objects around you: attached sounds starting, changing volume "
+            "or stopping, and one-shot triggered sounds such as collisions, even when the viewer "
+            "plays no audio. Optional {\"since_seq\"} returns only events after it and "
+            "{\"object_id\"} only that prim's. Returns {events:[{seq, time, kind (attached, gain, "
+            "trigger or stop), object_id, sound_id, owner_id, gain, radius, flags, position_global "
+            "(trigger only)}], last_seq}; pass last_seq as since_seq next time. Keeps the last 500 "
+            "events; reading does not clear them.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"since_seq":{"type":"integer"},"object_id":{"type":"string"}},"additionalProperties":false})");
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_sounds_recent(args, call); };
         reg.add(std::move(t));
     }
 

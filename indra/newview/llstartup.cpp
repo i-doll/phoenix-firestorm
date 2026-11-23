@@ -96,6 +96,7 @@
 #include "llstartup.h"
 #include "idmcp.h" // <ID> Embedded MCP server (stable facade)
 #include "idheadless.h" // <ID> headless
+#include "llfloaterpay.h" // <ID> PayPriceReply handler
 
 #if LL_VELOPACK && LL_WINDOWS
 #include "llvelopack.h"
@@ -3941,6 +3942,14 @@ bool login_alert_status(const LLSD& notification, const LLSD& response)
 }
 
 
+// <ID> The one PayPriceReply handler: MCP object.payPrices, then the pay floater waiting for it.
+static void id_process_pay_price_reply(LLMessageSystem* msg, void**)
+{
+    idmcp::onPayPriceReply(msg);
+    LLFloaterPayUtil::processPayPriceReply(msg);
+}
+// </ID>
+
 void register_viewer_callbacks(LLMessageSystem* msg)
 {
     // <FS:Trish> Landmark region handle replies (RegionIDAndHandleReply), registered before
@@ -4003,6 +4012,7 @@ void register_viewer_callbacks(LLMessageSystem* msg)
     msg->setHandlerFuncFast(_PREHASH_ForceObjectSelect,         LLSelectMgr::processForceObjectSelect);
 
     msg->setHandlerFuncFast(_PREHASH_MoneyBalanceReply,         process_money_balance_reply);
+    msg->setHandlerFuncFast(_PREHASH_PayPriceReply,             id_process_pay_price_reply); // <ID>
     msg->setHandlerFuncFast(_PREHASH_CoarseLocationUpdate,      LLWorld::processCoarseUpdate);
     msg->setHandlerFuncFast(_PREHASH_ReplyTaskInventory,        LLViewerObject::processTaskInv);
     msg->setHandlerFuncFast(_PREHASH_DerezContainer,            process_derez_container);

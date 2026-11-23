@@ -28,6 +28,7 @@
 
 #include "llsafehandle.h"
 
+class LLMessageSystem; // <ID>
 class LLObjectSelection;
 class LLUUID;
 class LLViewerRegion;
@@ -50,6 +51,9 @@ namespace LLFloaterPayUtil
     void payDirectly(money_callback callback,
                      const LLUUID& target_id,
                      bool is_group);
+
+    // <ID> Hands a PayPriceReply to the pay floater waiting for that object, if any.
+    void processPayPriceReply(LLMessageSystem* msg);
 }
 
 #endif // LLFLOATERPAY_H

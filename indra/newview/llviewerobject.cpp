@@ -122,6 +122,7 @@
 #endif
 // </FS:Ansariel> [Legacy Bake]
 #include "llfloaterproperties.h" // <FS:Ansariel> Keep legacy properties floater
+#include "idmcp.h" // <ID> sound recorder hook
 
 //#define DEBUG_UPDATE_TYPE
 
@@ -1459,6 +1460,8 @@ U32 LLViewerObject::processUpdateMessage(LLMessageSystem *mesgsys,
                 // Might need to update mSourceMuted here to properly pick up new radius
                 mSoundCutOffRadius = cutoff;
 
+                idmcp::onObjectSound(getID(), audio_uuid, owner_id, gain, cutoff, sound_flags, "update"); // <ID>
+
                 // Owner ID used for sound muting or particle system muting
                 setAttachedSound(audio_uuid, owner_id, gain, sound_flags);
 
@@ -2050,6 +2053,7 @@ U32 LLViewerObject::processUpdateMessage(LLMessageSystem *mesgsys,
                 mTotalCRC = crc;
                 mSoundCutOffRadius = cutoff;
 
+                idmcp::onObjectSound(getID(), sound_uuid, owner_id, gain, cutoff, sound_flags, "update"); // <ID>
                 setAttachedSound(sound_uuid, owner_id, gain, sound_flags);
 
                 // only get these flags on updates from sim, not cached ones

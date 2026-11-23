@@ -19,6 +19,7 @@
 class LLChat;
 class LLMessageSystem;
 class LLUUID;
+class LLVector3d;
 
 namespace idmcp
 {
@@ -57,6 +58,20 @@ namespace idmcp
     // Nearby chat hook (chat.history), called from process_chat_from_simulator with
     // the final line (RLV filters applied) and the speaking object's owner.
     void onNearbyChat(const LLChat& chat, const LLUUID& owner_id, const std::string& text);
+
+    // PayPriceReply hook (object.payPrices), called from the one PayPriceReply
+    // handler in llstartup.cpp before the pay floater reads the reply.
+    void onPayPriceReply(LLMessageSystem* msg);
+
+    // Sound recorder hooks (sounds.recent, object.get details), called before the
+    // audio engine, blacklist and mute filters so they work without audio. via is
+    // "update" (ObjectUpdate sound fields, sent on every full update), "message"
+    // (AttachedSound) or "gain" (AttachedSoundGainChange; sound_id and owner_id
+    // unused). A negative radius means the message carried none.
+    void onObjectSound(const LLUUID& object_id, const LLUUID& sound_id, const LLUUID& owner_id,
+                       float gain, float radius, unsigned char flags, const char* via);
+    void onSoundTrigger(const LLUUID& sound_id, const LLUUID& owner_id, const LLUUID& object_id,
+                        const LLVector3d& pos, float gain);
 
     // Close all agent chat-bridge listens (called from IDMCPServer::stop so a
     // scarce bridge listen slot is never leaked past the server's lifetime).
