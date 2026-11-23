@@ -246,8 +246,15 @@ namespace
         IDMCPCallPtr        call;
         boost::json::object result;
         F64                 deadline = 0.0;
-        U32                 frame = 0;   // read back only after this frame has passed
+        U32                 frame = 0;   // last frame looked at
+        LLVector3           last_origin;
+        S32                 still_frames = 0;
     };
+
+    // Frames the camera must hold still before camera.set returns. Camera smoothing keeps it
+    // moving after the focus animation ends, and the region only sees it through the next
+    // AgentUpdate, which goes out in the frame after it stops.
+    constexpr S32 CAM_STILL_FRAMES = 3;
 
     std::vector<std::shared_ptr<VisionWait>> g_waits;
     std::vector<std::shared_ptr<CamReadWait>> g_cam_waits;
@@ -374,6 +381,7 @@ namespace
         const LLVector3d at = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
         w->result["camera_position"] = vec_json(at);
         w->result["animating"]       = gAgentCamera.getCameraAnimating();
+        w->result["settled"]         = w->still_frames >= CAM_STILL_FRAMES;
         idmcp_tool_ok(w->call, w->result);
     }
 
@@ -384,11 +392,18 @@ namespace
             const F64 now = LLTimer::getTotalSeconds();
             for (auto it = g_cam_waits.begin(); it != g_cam_waits.end(); )
             {
-                if (LLFrameTimer::getFrameCount() == (*it)->frame)
+                auto& w = *it;
+                if (LLFrameTimer::getFrameCount() == w->frame)
                 {
                     ++it;
+                    continue;
                 }
-                else if (!gAgentCamera.getCameraAnimating() || now >= (*it)->deadline || !(*it)->call->connected())
+                w->frame = LLFrameTimer::getFrameCount();
+                const LLVector3 origin = LLViewerCamera::getInstance()->getOrigin();
+                w->still_frames = (dist_vec_squared(origin, w->last_origin) < 0.01f * 0.01f) ? w->still_frames + 1 : 0;
+                w->last_origin  = origin;
+                const bool settled = !gAgentCamera.getCameraAnimating() && w->still_frames >= CAM_STILL_FRAMES;
+                if (settled || now >= w->deadline || !w->call->connected())
                 {
                     cam_read_finish(*it);
                     it = g_cam_waits.erase(it);
@@ -468,7 +483,9 @@ void idmcp_register_vision_tools(IDMCPToolRegistry& reg)
         "keeps the camera on your avatar. With {\"agent\":true} the viewer's own camera "
         "moves there too, so the region and scripts see it; refused under @setcam_unlock. "
         "Returns the pose {eye, target, distance, yaw_deg, pitch_deg, fov_deg}, plus "
-        "{camera_position} as the viewer's camera ended up with agent:true. The pose stays "
+        "{camera_position, settled} with agent:true: it returns once the camera has stopped "
+        "moving and the region has been sent its position (settled:false if that took over 4 s). "
+        "The pose stays "
         "until camera.set or camera.clear.";
     set.input_schema = boost::json::parse(
         R"({"type":"object","properties":{"object_id":{"type":"string"},"avatar_id":{"type":"string"},"global_position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"eye":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"distance":{"type":"number"},"yaw_deg":{"type":"number"},"pitch_deg":{"type":"number"},"fov_deg":{"type":"number"},"agent":{"type":"boolean"}},"additionalProperties":false})");
@@ -554,8 +571,9 @@ void idmcp_register_vision_tools(IDMCPToolRegistry& reg)
         auto w = std::make_shared<CamReadWait>();
         w->call     = call;
         w->result   = pose_json(g_cam);
-        w->deadline = LLTimer::getTotalSeconds() + 2.0;
-        w->frame    = LLFrameTimer::getFrameCount();
+        w->deadline    = LLTimer::getTotalSeconds() + 4.0;
+        w->frame       = LLFrameTimer::getFrameCount();
+        w->last_origin = LLViewerCamera::getInstance()->getOrigin();
         g_cam_waits.push_back(w);
         ensure_tick();
     };
