@@ -1070,7 +1070,7 @@ namespace
         if (const LLLightParams* lp = p->getLightParams())
         {
             boost::json::object light;
-            light["color"]     = rgb_json(lp->getSRGBColor());
+            light["color"]     = rgb_json(lp->getLinearColor());
             light["intensity"] = round5(lp->getLinearColor().mV[VALPHA]);
             light["radius"]    = round5(lp->getRadius());
             light["falloff"]   = round5(lp->getFalloff());
