@@ -31,6 +31,8 @@
 #include "llinventorydefines.h"     // TASK_INVENTORY_ITEM_KEY
 #include "llinventorymodel.h"       // gInventory
 #include "llnotecard.h"
+#include "llpermissionsflags.h"   // PERM_ITEM_UNRESTRICTED
+#include "lltexteditor.h"          // FIRST_EMBEDDED_CHAR
 #include "llinventoryobserver.h"
 #include "lltimer.h"                // time_corrected
 #include "lltooldraganddrop.h"      // isInventoryDropAcceptable (public static)
@@ -46,6 +48,8 @@
 #include "rlvlocks.h"               // gRlvAttachmentLocks
 
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -1647,9 +1651,9 @@ namespace
     {
     public:
         PrimAssetJob(const IDMCPCallPtr& call, const Target& t, PrimAsset kind, const std::string& item,
-                     const std::string& text, const std::string& target)
+                     const boost::json::object& args, const std::string& target)
             : Job(call, ASSET_LIMIT), mRootId(t.root->getID()), mPrimId(t.prim->getID()), mLink(t.link),
-              mKind(kind), mItem(item), mText(text), mTarget(target)
+              mKind(kind), mItem(item), mArgs(args), mText(argStr(args, "text")), mTarget(target)
         {
         }
 
@@ -1749,7 +1753,10 @@ namespace
             {
             case PrimAsset::ReadNotecard:
             case PrimAsset::ReadScript:    download(prim); break;
-            case PrimAsset::WriteNotecard: uploadNotecard(prim); break;
+            case PrimAsset::WriteNotecard:
+                if (mArgs.contains("embedded_item_ids")) uploadNotecard(prim, std::string());
+                else                                      download(prim);
+                break;
             case PrimAsset::WriteScript:   readScriptSettings(prim); break;
             }
         }
@@ -1758,7 +1765,7 @@ namespace
         {
             if (!isScript() && mAssetId.isNull())
             {
-                finishRead(std::string());   // a notecard that was never saved, as the notecard editor shows it
+                downloaded(std::string());   // a notecard that was never saved, as the notecard editor shows it
                 return;
             }
             mStep = Step::Downloading;
@@ -1772,12 +1779,32 @@ namespace
                     if (!job || job->finished()) return;
                     if (status != 0)
                     {
-                        job->fail(IDMCP_ERR_NOT_FOUND, "couldn't download the item");
+                        job->fail(IDMCP_ERR_NOT_FOUND,
+                                  job->mKind == PrimAsset::WriteNotecard
+                                      ? "couldn't read the notecard's current contents; pass embedded_item_ids to write without them"
+                                      : "couldn't download the item");
                         return;
                     }
-                    job->finishRead(read_cached_asset(asset_uuid, type));
+                    job->downloaded(read_cached_asset(asset_uuid, type));
                 },
                 nullptr, true);
+        }
+
+        void downloaded(const std::string& raw)
+        {
+            if (mKind != PrimAsset::WriteNotecard)
+            {
+                finishRead(raw);
+                return;
+            }
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            if (!prim || prim->isDead() || !prim->getRegion())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            if (failIfDenied(rlv_prim_asset(prim->getRootEdit(), false))) return;
+            uploadNotecard(prim, raw);
         }
 
         void finishRead(const std::string& raw)
@@ -1789,8 +1816,15 @@ namespace
             succeed(std::move(o));
         }
 
-        void uploadNotecard(LLViewerObject* prim)
+        void uploadNotecard(LLViewerObject* prim, const std::string& current_raw)
         {
+            std::string asset, error;
+            int code = 0;
+            if (!notecardToAsset(mArgs, current_raw, asset, code, error))
+            {
+                fail(code, error);
+                return;
+            }
             const std::string url = prim->getRegion()->getCapability("UpdateNotecardTaskInventory");
             if (url.empty())
             {
@@ -1800,7 +1834,7 @@ namespace
             mStep = Step::Uploading;
             std::weak_ptr<PrimAssetJob> self = mSelf;
             LLResourceUploadInfo::ptr_t info = std::make_shared<LLBufferedAssetUploadInfo>(
-                mPrimId, mItemId, LLAssetType::AT_NOTECARD, notecardToAsset(mText),
+                mPrimId, mItemId, LLAssetType::AT_NOTECARD, asset,
                 [self](LLUUID, LLUUID, LLUUID new_asset_id, LLSD response)
                 {
                     if (std::shared_ptr<PrimAssetJob> job = self.lock()) job->finishWrite(new_asset_id, response);
@@ -1928,6 +1962,7 @@ namespace
         S32           mLink = 0;
         PrimAsset     mKind;
         std::string   mItem;
+        boost::json::object mArgs;
         std::string   mText;
         std::string   mTarget;   // script writes: empty keeps the script's own
         Step          mStep = Step::Listing;
@@ -2138,7 +2173,7 @@ void idmcp_obj::runPrimAsset(const boost::json::object& args, const IDMCPCallPtr
     }
     Target t;
     if (!resolve(args, call, t)) return;
-    auto job = std::make_shared<PrimAssetJob>(call, t, kind, item, argStr(args, "text"), target);
+    auto job = std::make_shared<PrimAssetJob>(call, t, kind, item, args, target);
     Job::launch(job);
     job->begin(job);
 }
@@ -2148,26 +2183,168 @@ boost::json::object idmcp_obj::notecardFromAsset(const std::string& raw)
     boost::json::object o;
     LLNotecard nc;
     std::istringstream iss(raw);
+    boost::json::array embedded;
     if (nc.importStream(iss))
     {
-        o["text"]               = strip_nulls(nc.getText());
-        o["has_embedded_items"] = !nc.getItems().empty();
+        const auto& items = nc.getItems();
+        const LLWString text = utf8str_to_wstring(strip_nulls(nc.getText()));
+        LLWString shown;
+        for (llwchar c : text)
+        {
+            const S64 index = (S64)c - (S64)LLTextEditor::FIRST_EMBEDDED_CHAR;
+            if (index >= 0 && index < (S64)items.size())
+            {
+                shown += utf8str_to_wstring("{{item:" + std::to_string(index) + "}}");
+            }
+            else
+            {
+                shown += c;
+            }
+        }
+        o["text"] = wstring_to_utf8str(shown);
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            boost::json::object e;
+            e["index"]   = (std::int64_t)i;
+            e["item_id"] = items[i]->getUUID().asString();
+            e["name"]    = items[i]->getName();
+            e["type"]    = LLAssetType::lookupHumanReadable(items[i]->getType());
+            embedded.push_back(std::move(e));
+        }
     }
     else
     {
-        o["text"]               = strip_nulls(raw);
-        o["has_embedded_items"] = false;
+        o["text"] = strip_nulls(raw);
     }
+    o["has_embedded_items"] = !embedded.empty();
+    o["embedded_items"]     = std::move(embedded);
     return o;
 }
 
-std::string idmcp_obj::notecardToAsset(const std::string& text)
+bool idmcp_obj::notecardToAsset(const boost::json::object& args, const std::string& current_raw,
+                                std::string& asset, int& code, std::string& error)
 {
+    std::vector<LLPointer<LLInventoryItem>> items;
+    auto ids = args.find("embedded_item_ids");
+    if (ids != args.end())
+    {
+        if (!ids->value().is_array())
+        {
+            code  = IDMCP_ERR_INVALID_PARAMS;
+            error = "embedded_item_ids must be an array of inventory item ids";
+            return false;
+        }
+        const boost::json::array& list = ids->value().as_array();
+        if (list.size() > (size_t)LLTextEditor::MAX_EMBEDDED_ITEMS)
+        {
+            code  = IDMCP_ERR_INVALID_PARAMS;
+            error = "too many embedded items";
+            return false;
+        }
+        for (const boost::json::value& v : list)
+        {
+            const std::string spec = v.is_string() ? std::string(v.as_string().c_str()) : std::string();
+            if (!isUuid(spec))
+            {
+                code  = IDMCP_ERR_INVALID_PARAMS;
+                error = "embedded_item_ids must be an array of inventory item ids";
+                return false;
+            }
+            LLViewerInventoryItem* item = agentItem(LLUUID(spec));
+            if (!item)
+            {
+                code  = IDMCP_ERR_NOT_FOUND;
+                error = spec + " is not in your inventory";
+                return false;
+            }
+            if (inLibrary(item->getUUID()) || inTrash(item->getUUID()))
+            {
+                code  = IDMCP_ERR_INVALID_PARAMS;
+                error = item->getName() + " is in the Library or the Trash; copy it into your inventory first";
+                return false;
+            }
+            if (!item->isFinished())
+            {
+                code  = IDMCP_ERR_NOT_FOUND;
+                error = item->getName() + " hasn't finished loading; try again";
+                return false;
+            }
+            switch (item->getType())
+            {
+            case LLAssetType::AT_CALLINGCARD:
+            case LLAssetType::AT_TEXTURE:
+            case LLAssetType::AT_SOUND:
+            case LLAssetType::AT_LANDMARK:
+            case LLAssetType::AT_LSL_TEXT:
+            case LLAssetType::AT_CLOTHING:
+            case LLAssetType::AT_OBJECT:
+            case LLAssetType::AT_NOTECARD:
+            case LLAssetType::AT_BODYPART:
+            case LLAssetType::AT_ANIMATION:
+            case LLAssetType::AT_GESTURE:
+            case LLAssetType::AT_MESH:
+            case LLAssetType::AT_MATERIAL:
+                break;
+            default:
+                code  = IDMCP_ERR_INVALID_PARAMS;
+                error = item->getName() + " is a type a notecard can't hold";
+                return false;
+            }
+            if ((item->getPermissions().getMaskNextOwner() & PERM_ITEM_UNRESTRICTED) != PERM_ITEM_UNRESTRICTED)
+            {
+                code  = IDMCP_ERR_PERMISSION;
+                error = item->getName() + " has next-owner permissions that don't allow copy, modify and transfer";
+                return false;
+            }
+            items.push_back(item);
+        }
+    }
+    else if (!current_raw.empty())
+    {
+        LLNotecard current;
+        std::istringstream iss(current_raw);
+        if (current.importStream(iss)) items = current.getItems();
+    }
+
+    const std::string text = argStr(args, "text");
+    std::string out;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        const size_t open = text.find("{{item:", pos);
+        if (open == std::string::npos) break;
+        size_t digits = open + 7, n = 0;
+        while (digits < text.size() && digits < open + 14 && std::isdigit((unsigned char)text[digits]))
+        {
+            n = n * 10 + (size_t)(text[digits] - '0');
+            ++digits;
+        }
+        if (digits == open + 7 || text.compare(digits, 2, "}}") != 0)
+        {
+            out.append(text, pos, open + 7 - pos);
+            pos = open + 7;
+            continue;
+        }
+        if (n >= items.size())
+        {
+            code  = IDMCP_ERR_INVALID_PARAMS;
+            error = "{{item:" + std::to_string(n) + "}} has no embedded item; the notecard has " +
+                    std::to_string(items.size());
+            return false;
+        }
+        out.append(text, pos, open - pos);
+        out += wstring_to_utf8str(LLWString(1, LLTextEditor::FIRST_EMBEDDED_CHAR + (llwchar)n));
+        pos = digits + 2;
+    }
+    out.append(text, pos, std::string::npos);
+
     LLNotecard nc;
-    nc.setText(text);
-    std::ostringstream out;
-    nc.exportStream(out);
-    return out.str();
+    nc.setItems(items);
+    nc.setText(out);
+    std::ostringstream stream;
+    nc.exportStream(stream);
+    asset = stream.str();
+    return true;
 }
 
 void idmcp::onScriptRunningReply(LLMessageSystem* msg)

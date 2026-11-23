@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <vector>
 
 namespace
@@ -68,6 +69,7 @@ namespace
         if (k == "cof" || k == "current_outfit")  return LLAppearanceMgr::instance().getCOF();
         if (k == "outfits" || k == "my_outfits")  return gInventory.findCategoryUUIDForType(LLFolderType::FT_MY_OUTFITS);
         if (k == "trash")                         return gInventory.findCategoryUUIDForType(LLFolderType::FT_TRASH);
+        if (k == "library")                       return gInventory.getLibraryRootFolderID();
         return LLUUID::null;
     }
 
@@ -227,26 +229,20 @@ namespace
     // getInvItemAsset; the transfer resolves by item id and the completion
     // callback hands back the real asset uuid to read from cache. This mirrors
     // LLPreviewLSL::loadAsset, which likewise never guards on a null asset id.
-    void idmcp_download_asset(const LLUUID& item_id, bool is_notecard, const IDMCPCallPtr& call)
+    void idmcp_fetch_raw(const LLUUID& item_id, LLAssetType::EType expect,
+                         std::function<void(bool, std::string)> done)
     {
         LLViewerInventoryItem* item = gInventory.getItem(item_id);
-        if (!item)
-        {
-            idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "no such item");
-            return;
-        }
-        const LLUUID asset_id = item->getAssetUUID();
-        const LLAssetType::EType expect = is_notecard ? LLAssetType::AT_NOTECARD : LLAssetType::AT_LSL_TEXT;
-
+        const LLUUID asset_id = item ? item->getAssetUUID() : LLUUID::null;
         gAssetStorage->getInvItemAsset(
             LLHost(), gAgentID, gAgentSessionID, gAgentID, LLUUID::null,
             item_id, asset_id, expect,
-            [call, is_notecard](const LLUUID& asset_uuid, LLAssetType::EType type,
-                                void*, S32 status, LLExtStat)
+            [done](const LLUUID& asset_uuid, LLAssetType::EType type,
+                   void*, S32 status, LLExtStat)
             {
                 if (status != 0)
                 {
-                    idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "asset download failed");
+                    done(false, std::string());
                     return;
                 }
                 LLFileSystem file(asset_uuid, type, LLFileSystem::READ);
@@ -256,20 +252,37 @@ namespace
                 {
                     file.read((U8*)buffer.data(), len);
                 }
-                buffer[len] = 0;
-
-                boost::json::object o;
-                if (is_notecard)
-                {
-                    o = idmcp_obj::notecardFromAsset(std::string(buffer.data(), len));
-                }
-                else
-                {
-                    o["text"] = strip_trailing_nulls(std::string(buffer.data(), len));   // LSL is plain text
-                }
-                idmcp_tool_ok(call, o);
+                done(true, std::string(buffer.data(), len));
             },
             nullptr, true);
+    }
+
+    void idmcp_download_asset(const LLUUID& item_id, bool is_notecard, const IDMCPCallPtr& call)
+    {
+        if (!gInventory.getItem(item_id))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "no such item");
+            return;
+        }
+        const LLAssetType::EType expect = is_notecard ? LLAssetType::AT_NOTECARD : LLAssetType::AT_LSL_TEXT;
+        idmcp_fetch_raw(item_id, expect, [call, is_notecard](bool ok, std::string raw)
+        {
+            if (!ok)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "asset download failed");
+                return;
+            }
+            boost::json::object o;
+            if (is_notecard)
+            {
+                o = idmcp_obj::notecardFromAsset(raw);
+            }
+            else
+            {
+                o["text"] = strip_trailing_nulls(raw);   // LSL is plain text
+            }
+            idmcp_tool_ok(call, o);
+        });
     }
 
     // Explicit inventory refresh: force a fresh server fetch of an item so a
@@ -362,22 +375,49 @@ namespace
             return;
         }
 
-        LLResourceUploadInfo::ptr_t info = std::make_shared<LLBufferedAssetUploadInfo>(
-            item_id, LLAssetType::AT_NOTECARD, idmcp_obj::notecardToAsset(arg_str(args, "text")),
-            [call](LLUUID itemId, LLUUID newAssetId, LLUUID, LLSD)
+        auto upload = [call, item_id, url, args](const std::string& current_raw)
+        {
+            std::string asset, error;
+            int code = 0;
+            if (!idmcp_obj::notecardToAsset(args, current_raw, asset, code, error))
             {
-                idmcp_set_item_asset(itemId, newAssetId);
-                boost::json::object o;
-                o["accepted"]     = true;
-                o["new_asset_id"] = newAssetId.asString();
-                idmcp_tool_ok(call, o);
-            },
-            [call](LLUUID, LLUUID, LLSD, std::string reason) -> bool
+                idmcp_tool_err(call, code, error);
+                return;
+            }
+            LLResourceUploadInfo::ptr_t info = std::make_shared<LLBufferedAssetUploadInfo>(
+                item_id, LLAssetType::AT_NOTECARD, asset,
+                [call](LLUUID itemId, LLUUID newAssetId, LLUUID, LLSD)
+                {
+                    idmcp_set_item_asset(itemId, newAssetId);
+                    boost::json::object o;
+                    o["accepted"]     = true;
+                    o["new_asset_id"] = newAssetId.asString();
+                    idmcp_tool_ok(call, o);
+                },
+                [call](LLUUID, LLUUID, LLSD, std::string reason) -> bool
+                {
+                    idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "notecard upload failed: " + reason);
+                    return false;
+                });
+            LLViewerAssetUpload::EnqueueInventoryUpload(url, info);
+        };
+
+        // A never-saved notecard has no asset id and nothing to keep, as LLPreviewNotecard::loadAsset treats it.
+        if (args.contains("embedded_item_ids") || item->getAssetUUID().isNull())
+        {
+            upload(std::string());
+            return;
+        }
+        idmcp_fetch_raw(item_id, LLAssetType::AT_NOTECARD, [call, upload](bool ok, std::string raw)
+        {
+            if (!ok)
             {
-                idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "notecard upload failed: " + reason);
-                return false;
-            });
-        LLViewerAssetUpload::EnqueueInventoryUpload(url, info);
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND,
+                               "couldn't read the notecard's current contents; pass embedded_item_ids to write without them");
+                return;
+            }
+            upload(raw);
+        });
     }
 
     void idmcp_write_script(const boost::json::object& args, const IDMCPCallPtr& call)
@@ -458,7 +498,7 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         t.description =
             "List the direct contents of an inventory folder. {\"folder\"} is a "
             "folder UUID or a well-known name: \"root\", \"cof\", \"outfits\", "
-            "\"trash\". Fetches the folder if needed. Blocked by RLV @showinv.";
+            "\"trash\", \"library\". Fetches the folder if needed. Blocked by RLV @showinv.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"folder":{"type":"string"}},"required":["folder"],"additionalProperties":false})");
         t.gate = gate_showinv;
@@ -537,9 +577,10 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         t.name = "inventory.search";
         t.description =
             "Search loaded inventory by name substring. {\"name\"} required; "
-            "optional {\"limit\"} (default 100, max 500). Blocked by RLV @showinv.";
+            "optional {\"root\"} \"agent\" (default) or \"library\", and {\"limit\"} (default 100, max 500). "
+            "Blocked by RLV @showinv.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"name":{"type":"string"},"limit":{"type":"integer"}},"required":["name"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"name":{"type":"string"},"root":{"type":"string","enum":["agent","library"]},"limit":{"type":"integer"}},"required":["name"],"additionalProperties":false})");
         t.gate = gate_showinv;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
@@ -559,10 +600,17 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
                 if (v > 0) limit = std::min<std::size_t>((std::size_t)v, 500);
             }
 
+            const std::string root = arg_str(args, "root");
+            if (!root.empty() && root != "agent" && root != "library")
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "root must be agent or library");
+                return;
+            }
             IDMCPSearchCollector collector(lower(name));
             LLInventoryModel::cat_array_t  cats;
             LLInventoryModel::item_array_t items;
-            gInventory.collectDescendentsIf(gInventory.getRootFolderID(),
+            gInventory.collectDescendentsIf(root == "library" ? gInventory.getLibraryRootFolderID()
+                                                              : gInventory.getRootFolderID(),
                                             cats, items, /*include_trash*/ false, collector);
 
             boost::json::array jitems;
@@ -594,7 +642,8 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         t.description =
             "Read a notecard's text by {\"item_id\"} (UUID), or one inside an object by "
             "{\"object_id\"} and {\"item\"} (its name or item_id from object.contents), with "
-            "{\"link\"} for one prim instead of the root. Returns {text, has_embedded_items}. "
+            "{\"link\"} for one prim instead of the root. Returns {text, has_embedded_items, embedded_items}; "
+            "each embedded item shows in the text as {{item:N}}. "
             "Blocked by RLV @viewnote; inside an object also by @edit, @editobj, @editworld, "
             "@editattach, @interact or a locked attachment.";
         t.input_schema = boost::json::parse(
@@ -615,14 +664,16 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "notecard.write";
         t.description =
-            "Replace a notecard's text. {\"text\"}* and either {\"item_id\"} (UUID) or, for a "
+            "Replace a notecard's text. {\"text\"}* ({{item:N}} places embedded item N) and either {\"item_id\"} (UUID) or, for a "
             "notecard inside an object, {\"object_id\"} and {\"item\"} (its name or item_id), with "
-            "{\"link\"} for one prim instead of the root. The notecard must be modifiable, and so must "
-            "the object. Blocked by RLV @viewnote; inside an object also by @edit, @editobj, @editworld, "
+            "{\"link\"} for one prim instead of the root. {\"embedded_item_ids\"} lists your inventory items to "
+            "embed (full next-owner permissions); leave it out to keep the notecard's present items. "
+            "The notecard must be modifiable, and so must the object. Blocked by RLV @viewnote; inside an object also by @edit, @editobj, @editworld, "
             "@editattach, @interact or a locked attachment.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"item_id":{"type":"string"},"object_id":{"type":"string"},)"
-            R"("link":{"type":"integer"},"item":{"type":"string"},"text":{"type":"string"}},)"
+            R"("link":{"type":"integer"},"item":{"type":"string"},"text":{"type":"string"},)"
+            R"("embedded_item_ids":{"type":"array","items":{"type":"string"}}},)"
             R"("required":["text"],"additionalProperties":false})");
         t.gate    = gate_notecard;
         t.timeout = 60.0;
@@ -712,6 +763,11 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
             if (parent.isNull() || name.empty())
             {
                 idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "parent and name required");
+                return;
+            }
+            if (idmcp_obj::inLibrary(parent))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "parent can't be in the Library");
                 return;
             }
             LLAssetType::EType at;

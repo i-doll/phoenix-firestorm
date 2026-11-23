@@ -182,10 +182,15 @@ namespace idmcp_obj
     void runPrimAsset(const boost::json::object& args, const IDMCPCallPtr& call, PrimAsset kind);
 
     // ---- notecard text ---------------------------------------------------------------
-    // A downloaded notecard asset as {text, has_embedded_items}.
+    // A downloaded notecard asset as {text, has_embedded_items, embedded_items}. Each
+    // embedded item shows in the text as {{item:N}}.
     boost::json::object notecardFromAsset(const std::string& raw);
-    // The notecard asset to upload for text.
-    std::string notecardToAsset(const std::string& text);
+    // The notecard asset to upload for args "text", turning {{item:N}} back into the embedded
+    // item N. Args "embedded_item_ids" (inventory item ids) sets the items; without it the items
+    // of current_raw, the notecard's present asset (empty if it was never saved), stay.
+    // On failure returns false and sets code and error.
+    bool notecardToAsset(const boost::json::object& args, const std::string& current_raw,
+                         std::string& asset, int& code, std::string& error);
 
     // ---- deferred jobs -------------------------------------------------------------
     // Base for every deferred object tool. The idle driver owns jobs by
