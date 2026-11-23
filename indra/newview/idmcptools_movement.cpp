@@ -1795,10 +1795,7 @@ namespace
             bad = parse_game_buttons(args, "mode_buttons", s.mode_buttons);
         else
             s.mode_buttons = s.buttons;
-        if (!bad.empty()) return bad;
-        if (s.axes.empty() && !s.buttons && s.mode_axes.empty() && !s.mode_buttons)
-            return "provide at least one axis or button";
-        return std::string();
+        return bad;
     }
 
     U8 g_game_packet = 0;
@@ -2439,8 +2436,9 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             "right trigger) from -1 to 1, and {\"buttons\"} lists pressed buttons 0-31. {\"mode\"} is "
             "avatar, mouselook, flycam, captive or cursor (default: from what the avatar is doing); "
             "{\"mode_axes\"} and {\"mode_buttons\"} set that mode's movement values (mode_buttons "
-            "defaults to buttons). The result's region_game_control_enabled says whether the region "
-            "accepts controller input (null while unknown).";
+            "defaults to buttons); with none of them it sends an all-zero (rest) state. The result's "
+            "region_game_control_enabled says whether the region accepts controller input (null while "
+            "unknown).";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"axes":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer","minimum":0,"maximum":5},"value":{"type":"number","minimum":-1,"maximum":1}},"required":["index","value"],"additionalProperties":false}},"buttons":{"type":"array","items":{"type":"integer","minimum":0,"maximum":31}},"mode":{"type":"string","enum":["avatar","mouselook","flycam","captive","cursor"]},"mode_axes":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer","minimum":0,"maximum":6},"value":{"type":"number","minimum":-1,"maximum":1}},"required":["index","value"],"additionalProperties":false}},"mode_buttons":{"type":"array","items":{"type":"integer","minimum":0,"maximum":31}},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["hold_ms"],"additionalProperties":false})");
         t.timeout = CONTROL_MAX_HOLD_MS / 1000.0 + 10.0;
