@@ -885,7 +885,8 @@ namespace
     IDMCPGateResult rlv_take(LLViewerObject* root, bool copy)
     {
         if (!IDMCPRlvGate::isEnabled() || !root) return IDMCPGateResult();
-        if (!RlvActions::canInteract(root)) return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
+        const IDMCPGateResult reach = rlvInteract(root);
+        if (!reach.allowed) return reach;
         if (!copy) return rlvDeleteOrReturn(root);
         // handle_take_copy: no copying the object you sit on while you can't stand.
         if (agentSittingOn(root) && !RlvActions::canStand()) return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
@@ -1091,11 +1092,16 @@ namespace
     constexpr F64 DROP_LIMIT = 10.0;
 
     // The Drop menu's RLVa checks (llviewermenu.cpp:9966-9981).
+    // The pick filter (llviewerwindow.cpp) keeps the attachment's pie menu shut under @interact.
     IDMCPGateResult rlv_drop(const LLViewerObject* root)
     {
         if (IDMCPRlvGate::isEnabled() && root && gRlvAttachmentLocks.isLockedAttachment(root))
         {
             return IDMCPRlvGate::deny(RLV_BHVR_DETACH, "detach");
+        }
+        if (IDMCPRlvGate::isEnabled() && root && RlvActions::hasBehaviour(RLV_BHVR_INTERACT) && !root->isHUDAttachment())
+        {
+            return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
         }
         return IDMCPRlvGate::checkBehaviour(RLV_BHVR_REZ, "rez");
     }
@@ -1552,7 +1558,7 @@ void idmcp_register_rez_tools(IDMCPToolRegistry& reg)
             "menu item; it needs a parcel where you can build. {\"object_id\"}* (any prim of the "
             "attachment). Waits up to 10 s and returns {object_id, kept_uuid, position}; kept_uuid "
             "says whether the rezzed object kept the attachment's id. Blocked by RLV attachment "
-            "locks and @rez.";
+            "locks, @rez, and @interact (except for HUDs).";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"}},)"
             R"("required":["object_id"],"additionalProperties":false})");
@@ -1571,8 +1577,9 @@ void idmcp_register_rez_tools(IDMCPToolRegistry& reg)
             "you can copy. {\"object_id\"}*; {\"offset\"} [x,y,z] metres from the original "
             "(default [0,0,0]); with a zero offset the copy lands where the original is, like a "
             "shift-drag copy. Waits up to 10 s and returns {object_id, original_id, name, position} "
-            "for the copy. Blocked by RLV @rez, @interact, @edit, @editobj, @editworld, and @unsit "
-            "while you sit on the object.";
+            "for the copy. Blocked by RLV @rez, @edit and @editobj, by @editworld only while @edit, "
+            "@rez or @unsit is also set (as the viewer's menus), and by @unsit while you sit on the "
+            "object.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"},)"
             R"("offset":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},)"
@@ -1595,9 +1602,11 @@ void idmcp_register_rez_tools(IDMCPToolRegistry& reg)
             "{\"confirm\":true}, as the viewer would ask first. {\"folder\"}: a folder UUID, \"objects\" or "
             "\"root\"; by default Take uses the folder the object was rezzed from when you still have "
             "it, else Objects, and Take Copy uses Objects. Waits up to 30 s and returns {item_id, name, "
-            "folder_id, copy}. Worn attachments aren't taken; detach them instead. Take is blocked by "
-            "RLV @edit, @editobj, @editworld, @rez, @interact, and @unsit while you sit on the object; "
-            "Take Copy only by @interact, and @unsit while you sit on the object.";
+            "folder_id, copy}. Worn attachments aren't taken; detach them instead. Both are blocked by "
+            "RLV @interact and by @fartouch when the object is out of reach. Take is also blocked by "
+            "@rez, @edit and @editobj, by @editworld only while @edit, @rez or @unsit is also set (as "
+            "the viewer's menus), and by @unsit while you sit on the object; Take Copy only by @unsit "
+            "while you sit on the object.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"},"copy":{"type":"boolean"},)"
             R"("confirm":{"type":"boolean"},)"

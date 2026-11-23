@@ -128,6 +128,9 @@ namespace idmcp_obj
     // RlvActions::canEdit (@edit, @editobj, @editattach, @editworld) plus
     // RlvActions::canInteract (@interact). Allowed when RLV is off or obj is null.
     IDMCPGateResult     rlvEdit(const LLViewerObject* obj);
+    // RlvActions::canInteract, naming @interact or @fartouch, whichever blocks. offset is the
+    // touched point relative to the object's position (zero = its centre).
+    IDMCPGateResult     rlvInteract(const LLViewerObject* obj, const LLVector3& offset = LLVector3::zero);
     // Request gate for tools that target args["object_id"].
     IDMCPGateResult     gateEdit(const boost::json::object& args, IDMCPGatePhase phase);
     std::string         rlvErrorMessage(const IDMCPGateResult& g);

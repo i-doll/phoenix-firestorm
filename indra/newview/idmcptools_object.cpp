@@ -44,6 +44,7 @@
 #include "message.h"
 #include "rlvactions.h"
 #include "rlvdefines.h"
+#include "rlvmodifiers.h"           // RlvCachedBehaviourModifier
 #include "v3dmath.h"
 
 #include <algorithm>
@@ -556,11 +557,15 @@ namespace idmcp_obj
                 return IDMCPRlvGate::deny(RLV_BHVR_EDIT, "edit");
             return IDMCPRlvGate::deny(RLV_BHVR_EDITOBJ, "editobj");
         }
-        if (!RlvActions::canInteract(obj))
-        {
+        return rlvInteract(obj);
+    }
+
+    IDMCPGateResult rlvInteract(const LLViewerObject* obj, const LLVector3& offset)
+    {
+        if (!IDMCPRlvGate::isEnabled() || !obj || RlvActions::canInteract(obj, offset)) return IDMCPGateResult();
+        if (RlvActions::hasBehaviour(RLV_BHVR_INTERACT) && !obj->isHUDAttachment())
             return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
-        }
-        return IDMCPGateResult();
+        return IDMCPRlvGate::deny(RLV_BHVR_FARTOUCH, "fartouch");
     }
 
     IDMCPGateResult gateEdit(const boost::json::object& args, IDMCPGatePhase)
@@ -1230,8 +1235,9 @@ namespace
     class MenuStateJob : public Job
     {
     public:
-        MenuStateJob(const IDMCPCallPtr& call, LLViewerObject* prim)
-            : Job(call, GET_LIMIT), mPrimId(prim->getID()), mRootId(prim->getRootEdit()->getID()) {}
+        MenuStateJob(const IDMCPCallPtr& call, LLViewerObject* prim, bool has_point, const LLVector3d& point)
+            : Job(call, GET_LIMIT), mPrimId(prim->getID()), mRootId(prim->getRootEdit()->getID()),
+              mHasPoint(has_point), mPoint(point) {}
 
         void begin()
         {
@@ -1262,9 +1268,7 @@ namespace
         boost::json::object describe(LLViewerObject* prim, LLViewerObject* root, const Props* pr) const
         {
             const bool rlv = IDMCPRlvGate::isEnabled();
-            // llviewerwindow.cpp: under @interact the pie menu doesn't open on world objects.
-            const std::string interact =
-                (rlv && !RlvActions::canInteract(root)) ? std::string("blocked by RLV restriction @interact") : std::string();
+            const std::string interact = rlv ? menu_reach(prim) : std::string();
             auto entry = [&interact](const std::string& refusal)
             {
                 return menu_entry(!interact.empty() ? interact : refusal);
@@ -1386,17 +1390,59 @@ namespace
             return o;
         }
 
-        LLUUID mPrimId;
-        LLUUID mRootId;
-        F64    mPropsUntil = 0.0;
+        // Whether a right-click on the prim opens the pie menu at all. @interact empties the pick
+        // (llviewerwindow.cpp). Under @fartouch the click selects the prim when its centre is in
+        // range, or when the clicked point is within 1.5 m (LLToolSelect::handleObjectSelection).
+        std::string menu_reach(LLViewerObject* prim) const
+        {
+            if (RlvActions::hasBehaviour(RLV_BHVR_INTERACT) && !prim->isHUDAttachment())
+                return "blocked by RLV restriction @interact";
+            if (RlvActions::hasBehaviour(RLV_BHVR_FARTOUCH) && (!prim->isAttachment() || !prim->permYouOwner()))
+            {
+                static RlvCachedBehaviourModifier<float> s_fartouch(RLV_MODIFIER_FARTOUCHDIST);
+                const F32 reach = s_fartouch;
+                if (dist_vec_squared(gAgent.getPositionAgent(), prim->getPositionAgent()) <= reach * reach)
+                    return std::string();
+                if (mHasPoint && dist_vec_squared(gAgent.getPositionGlobal(), mPoint) <= 1.5 * 1.5)
+                    return std::string();
+                return "blocked by RLV restriction @fartouch";
+            }
+            return std::string();
+        }
+
+        LLUUID     mPrimId;
+        LLUUID     mRootId;
+        bool       mHasPoint = false;
+        LLVector3d mPoint;
+        F64        mPropsUntil = 0.0;
     };
 
     void run_menu_state(const boost::json::object& args, const IDMCPCallPtr& call)
     {
         Target t;
         if (!resolve(args, call, t)) return;
-        LLViewerObject* prim = gObjectList.findObject(LLUUID(argStr(args, "object_id")));
-        auto job = std::make_shared<MenuStateJob>(call, prim ? prim : t.root);
+        LLViewerObject* prim = t.link > 0 ? t.prim : gObjectList.findObject(LLUUID(argStr(args, "object_id")));
+        if (!prim) prim = t.root;
+        bool has_point = false;
+        LLVector3d point;
+        if (args.contains("position"))
+        {
+            F32 p[3];
+            if (!argNums(args, "position", 3, p))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "position must be [x, y, z] in region metres");
+                return;
+            }
+            LLViewerRegion* region = prim->getRegion();
+            if (!region)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "the object's region isn't known");
+                return;
+            }
+            point     = region->getPosGlobalFromRegion(LLVector3(p[0], p[1], p[2]));
+            has_point = true;
+        }
+        auto job = std::make_shared<MenuStateJob>(call, prim, has_point, point);
         Job::launch(job);
         job->begin();
     }
@@ -2485,12 +2531,14 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
         t.name = "object.menuState";
         t.description =
             "Report which pie menu items the viewer would enable for an object, and why each disabled "
-            "one is off, without selecting it. {\"object_id\"}* is the prim you would right-click. Returns "
+            "one is off, without selecting it. {\"object_id\"}* is the prim you would right-click, or "
+            "{\"link\"} picks another prim of it; {\"position\"} [x,y,z] (region metres) is the point you "
+            "click, which decides @fartouch reach. Returns "
             "{object_id, touch, sit, edit, delete, take, take_copy, buy, pay, return, wear, open} as "
             "{enabled, reason?}, plus touch_text and sit_text, the labels the menu shows. Entries that "
             "need properties the region didn't send within 10 s have unknown:true, and the labels are null.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"object_id":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["object_id"],"additionalProperties":false})");
         t.timeout = 25.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_menu_state(args, call); };
         reg.add(std::move(t));
