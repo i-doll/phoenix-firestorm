@@ -1,6 +1,7 @@
 /**
  * @file idmcptools_rez.cpp
- * @brief <ID> MCP server: object.rez, object.create, object.attach and object.take.
+ * @brief <ID> MCP server: object.rez, object.create, object.attach, object.take, object.drop
+ *        and object.duplicate.
  *
  * Part of Five's custom Firestorm fork. Custom code carries an `ID` prefix.
  *
@@ -33,6 +34,7 @@
 #include "llviewerjointattachment.h"
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"     // gObjectList
+#include "llviewerparcelmgr.h"
 #include "llviewerregion.h"
 #include "llvoavatarself.h"         // gAgentAvatarp
 #include "llvolumemessage.h"
@@ -77,15 +79,21 @@ namespace
     constexpr F32 REZ_RADIUS   = 10.f;   // spec: look within 10 m of the target
     constexpr F32 BUILD_HEIGHT = 4096.f;
 
-    IDMCPGateResult gate_rez(const boost::json::object&, IDMCPGatePhase)
+    IDMCPGateResult rlv_rez()
     {
         IDMCPGateResult g = IDMCPRlvGate::checkBehaviour(RLV_BHVR_REZ, "rez");
         if (!g.allowed) return g;
         return IDMCPRlvGate::checkBehaviour(RLV_BHVR_INTERACT, "interact");
     }
 
-    // The agent's rezzed roots within REZ_RADIUS of pos in the region with this handle.
-    std::set<LLUUID> own_roots_near(U64 region_handle, const LLVector3& pos)
+    IDMCPGateResult gate_rez(const boost::json::object&, IDMCPGatePhase)
+    {
+        return rlv_rez();
+    }
+
+    // The agent's rezzed roots within REZ_RADIUS of pos in the region with this
+    // handle; with include_group, group-owned roots too.
+    std::set<LLUUID> own_roots_near(U64 region_handle, const LLVector3& pos, bool include_group = false)
     {
         std::set<LLUUID> out;
         const S32 count = gObjectList.getNumObjects();
@@ -93,7 +101,7 @@ namespace
         {
             LLViewerObject* o = gObjectList.getObject(i);
             if (!o || o->isDead() || o->isAttachment() || o->getPCode() != LL_PCODE_VOLUME) continue;
-            if (!o->isRootEdit() || !o->permYouOwner()) continue;
+            if (!o->isRootEdit() || !(o->permYouOwner() || (include_group && o->permGroupOwner()))) continue;
             if (!o->getRegion() || o->getRegion()->getHandle() != region_handle) continue;
             if ((o->getPositionRegion() - pos).length() > REZ_RADIUS) continue;
             out.insert(o->getID());
@@ -632,8 +640,32 @@ namespace
         return IDMCPGateResult();
     }
 
+    // The Build menu's Attach To RLVa checks (llviewermenu.cpp:9809-9820) for a
+    // rezzed object, plus editing it. No point means its default point.
+    IDMCPGateResult rlv_attach_world(const LLViewerObject* root, const LLViewerJointAttachment* pt, bool replace)
+    {
+        if (IDMCPRlvGate::isEnabled())
+        {
+            const ERlvWearMask mask = replace ? RLV_WEAR_REPLACE : RLV_WEAR_ADD;
+            if ((!pt && gRlvAttachmentLocks.hasLockedAttachmentPoint(RLV_LOCK_ANY))
+                || (pt && !(gRlvAttachmentLocks.canAttach(pt) & mask)))
+            {
+                return IDMCPRlvGate::deny(RLV_BHVR_ADDATTACH, "addattach");
+            }
+        }
+        IDMCPGateResult g = IDMCPRlvGate::checkBehaviour(RLV_BHVR_REZ, "rez");
+        if (!g.allowed) return g;
+        return rlvEdit(root);
+    }
+
     IDMCPGateResult gate_attach(const boost::json::object& args, IDMCPGatePhase)
     {
+        if (args.contains("object_id"))
+        {
+            S32 id = 0;
+            return rlv_attach_world(findRoot(args), find_point(argStr(args, "point"), id),
+                                    argBool(args, "replace", false));
+        }
         const std::string sid = argStr(args, "item_id");
         const LLViewerInventoryItem* item = isUuid(sid) ? agentItem(LLUUID(sid)) : nullptr;
         S32 id = 0;
@@ -678,8 +710,116 @@ namespace
         std::string mPoint;
     };
 
+    constexpr F64 ATTACH_WORLD_LIMIT = 10.0;
+    constexpr F32 ATTACH_REACH       = 10.f;
+
+    class AttachWorldJob : public Job
+    {
+    public:
+        AttachWorldJob(const IDMCPCallPtr& call, const LLUUID& object_id, const std::string& point, F32 distance)
+            : Job(call, ATTACH_WORLD_LIMIT), mObjectId(object_id), mPoint(point), mDistance(distance) {}
+
+    protected:
+        void tick(F64) override
+        {
+            LLViewerObject* o = gObjectList.findObject(mObjectId);
+            if (!o || o->isDead() || !o->isAttachment()) return;
+            boost::json::object out;
+            out["object_id"] = o->getID().asString();
+            if (o->getAttachmentItemID().notNull()) out["item_id"] = o->getAttachmentItemID().asString();
+            const std::string pt = attachPointName(o);
+            out["point"] = pt.empty() ? mPoint : pt;
+            succeed(std::move(out));
+        }
+
+        std::string timeoutMessage() const override
+        {
+            return mDistance > ATTACH_REACH
+                ? llformat("the object didn't attach in time; it is %.0f m away and the region only attaches objects within 10 m, so walk within 10 m first", mDistance)
+                : std::string("the attach request was sent but the object didn't attach in time; check appearance.getWorn before retrying");
+        }
+
+        boost::json::object timeoutData() const override
+        {
+            boost::json::object sent;
+            sent["object_id"] = mObjectId.asString();
+            if (!mPoint.empty()) sent["point"] = mPoint;
+            boost::json::object data;
+            data["sent"]       = std::move(sent);
+            data["distance_m"] = round5(mDistance);
+            return data;
+        }
+
+    private:
+        LLUUID      mObjectId;
+        std::string mPoint;
+        F32         mDistance = 0.f;
+    };
+
+    // Packed like LLSelectMgr::sendAttach (llselectmgr.cpp:5340-5383) for one root.
+    void send_attach(LLViewerObject* root, U8 point)
+    {
+        LLMessageSystem* msg = gMessageSystem;
+        msg->newMessageFast(_PREHASH_ObjectAttach);
+        msg->nextBlockFast(_PREHASH_AgentData);
+        msg->addUUIDFast(_PREHASH_AgentID, gAgent.getID());
+        msg->addUUIDFast(_PREHASH_SessionID, gAgent.getSessionID());
+        msg->addU8Fast(_PREHASH_AttachmentPoint, point);
+        msg->nextBlockFast(_PREHASH_ObjectData);
+        msg->addU32Fast(_PREHASH_ObjectLocalID, root->getLocalID());
+        msg->addQuatFast(_PREHASH_Rotation, root->getRotation());
+        msg->sendReliable(root->getRegion()->getHost());
+    }
+
+    void run_attach_world(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        Target t;
+        if (!resolve(args, call, t)) return;
+        LLViewerObject* root = t.root;
+        const std::string why = worldAttachRefusal(root);
+        if (!why.empty())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, why);
+            return;
+        }
+        if (!root->getRegion())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object's region isn't available");
+            return;
+        }
+        const std::string point = argStr(args, "point");
+        S32 pt_id = 0;
+        LLViewerJointAttachment* pt = nullptr;
+        if (!point.empty())
+        {
+            pt = find_point(point, pt_id);
+            if (!pt)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND,
+                               "unknown attachment point: " + point + " (names like Chest, Spine, Left Hand, HUD Center)");
+                return;
+            }
+        }
+        U8 attach_point = (U8)pt_id;
+        if (!argBool(args, "replace", false)) attach_point |= ATTACHMENT_ADD;
+        const F32 distance = (F32)dist_vec(root->getPositionGlobal(), gAgent.getPositionGlobal());
+        // The request gate ran this frame, so it is the commit check.
+        send_attach(root, attach_point);
+        Job::launch(std::make_shared<AttachWorldJob>(call, root->getID(), pt ? pt->getName() : std::string(), distance));
+    }
+
     void run_attach(const boost::json::object& args, const IDMCPCallPtr& call)
     {
+        if (args.contains("object_id") == args.contains("item_id"))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "pass exactly one of item_id or object_id");
+            return;
+        }
+        if (args.contains("object_id"))
+        {
+            run_attach_world(args, call);
+            return;
+        }
         const std::string sid = argStr(args, "item_id");
         if (!isUuid(sid))
         {
@@ -702,6 +842,11 @@ namespace
             return;
         }
         const std::string point = argStr(args, "point");
+        if (point.empty())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "point is required with item_id");
+            return;
+        }
         S32 pt_id = 0;
         LLViewerJointAttachment* pt = find_point(point, pt_id);
         if (!pt)
@@ -914,11 +1059,327 @@ namespace
         Job::launch(job);
         job->begin();
     }
+
+    // ---- object.drop -------------------------------------------------------------
+
+    constexpr F64 DROP_LIMIT = 10.0;
+
+    // The Drop menu's RLVa checks (llviewermenu.cpp:9966-9981).
+    IDMCPGateResult rlv_drop(const LLViewerObject* root)
+    {
+        if (IDMCPRlvGate::isEnabled() && root && gRlvAttachmentLocks.isLockedAttachment(root))
+        {
+            return IDMCPRlvGate::deny(RLV_BHVR_DETACH, "detach");
+        }
+        return IDMCPRlvGate::checkBehaviour(RLV_BHVR_REZ, "rez");
+    }
+
+    IDMCPGateResult gate_drop(const boost::json::object& args, IDMCPGatePhase)
+    {
+        return rlv_drop(findRoot(args));
+    }
+
+    class DropJob : public Job
+    {
+    public:
+        DropJob(const IDMCPCallPtr& call, const LLUUID& object_id, const std::string& name, U64 region_handle,
+                const LLVector3& pos, std::set<LLUUID> before)
+            : Job(call, DROP_LIMIT), mObjectId(object_id), mName(name), mRegionHandle(region_handle), mPos(pos),
+              mBefore(std::move(before)) {}
+
+    protected:
+        void tick(F64) override
+        {
+            LLViewerObject* o = gObjectList.findObject(mObjectId);
+            if (o && !o->isDead() && !o->isAttachment() && o->isRootEdit())
+            {
+                done(o, true);
+                return;
+            }
+            for (const LLUUID& id : mCandidates)
+            {
+                const Props*    pr = props(id);
+                LLViewerObject* c  = gObjectList.findObject(id);
+                if (pr && c && !c->isDead() && pr->name == mName)
+                {
+                    done(c, false);
+                    return;
+                }
+            }
+            std::vector<LLViewerObject*> fresh;
+            for (const LLUUID& id : own_roots_near(mRegionHandle, mPos))
+            {
+                if (id == mObjectId || mBefore.count(id) || mCandidates.count(id)) continue;
+                mCandidates.insert(id);
+                if (LLViewerObject* c = gObjectList.findObject(id)) fresh.push_back(c);
+            }
+            if (!fresh.empty()) requestProps(fresh);
+        }
+
+        std::string timeoutMessage() const override
+        {
+            return "the drop was sent but the object didn't appear in the world in time; check objects.getNearby before retrying";
+        }
+
+        boost::json::object timeoutData() const override
+        {
+            boost::json::object sent;
+            sent["object_id"] = mObjectId.asString();
+            boost::json::object data;
+            data["sent"] = std::move(sent);
+            return data;
+        }
+
+    private:
+        void done(LLViewerObject* o, bool kept)
+        {
+            boost::json::object out;
+            out["object_id"] = o->getID().asString();
+            out["kept_uuid"] = kept;
+            out["position"]  = vecJson(o->getPosition());
+            idmcp_headless::ledgerAdd(o, "object.drop");   // <ID> headless
+            succeed(std::move(out));
+        }
+
+        LLUUID           mObjectId;
+        std::string      mName;
+        U64              mRegionHandle = 0;
+        LLVector3        mPos;
+        std::set<LLUUID> mBefore;       // owned roots near the avatar before the drop
+        std::set<LLUUID> mCandidates;   // new ones whose names we asked for
+    };
+
+    void run_drop(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        Target t;
+        if (!resolve(args, call, t)) return;
+        LLViewerObject* root = t.root;
+        if (!isAgentAvatarValid())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_NOT_LOGGED_IN, "your avatar isn't loaded");
+            return;
+        }
+        if (!root->isAttachment() || root->getAvatar() != gAgentAvatarp.get())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "only your own worn attachments can be dropped");
+            return;
+        }
+        // As LLAttachmentEnableDrop: dropping before the worn item is in inventory
+        // leaves a duplicate in inventory.
+        const LLUUID& item_id = root->getAttachmentItemID();
+        LLViewerInventoryItem* item = item_id.notNull() ? gInventory.getItem(item_id) : nullptr;
+        if (!item)
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                           item_id.isNull() ? "temporary attachments can't be dropped"
+                                            : "the attachment's inventory item hasn't loaded yet; try again in a moment");
+            return;
+        }
+        if (!gAgent.isGodlike() && !LLViewerParcelMgr::getInstance()->allowAgentBuild())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "you can't build on this parcel, so you can't drop objects here");
+            return;
+        }
+        LLViewerRegion* region = gAgent.getRegion();
+        if (!region || !root->getRegion())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "your region isn't available");
+            return;
+        }
+        const LLVector3 here = region->getPosRegionFromGlobal(gAgent.getPositionGlobal());
+        auto job = std::make_shared<DropJob>(call, root->getID(), item->getName(), region->getHandle(), here,
+                                             own_roots_near(region->getHandle(), here));
+        // The request gate ran this frame, so it is the commit check.
+        sendLocalIds(_PREHASH_ObjectDrop, root->getRegion(), { root->getLocalID() });
+        Job::launch(job);
+    }
+
+    // ---- object.duplicate --------------------------------------------------------
+
+    constexpr F64 DUPLICATE_LIMIT = 10.0;
+
+    // LLSelectMgr::selectDuplicate's rlvCanDeleteOrReturn check, naming the
+    // restriction that applies, then the rez checks.
+    IDMCPGateResult rlv_duplicate(const LLViewerObject* root)
+    {
+        if (IDMCPRlvGate::isEnabled() && root && !rlvCanDeleteOrReturn(root))
+        {
+            const IDMCPGateResult g = rlvEdit(root);
+            if (!g.allowed) return g;
+            if (RlvActions::hasBehaviour(RLV_BHVR_UNSIT) && agentSittingOn(root))
+            {
+                return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
+            }
+            if (RlvActions::hasBehaviour(RLV_BHVR_REZ)) return IDMCPRlvGate::deny(RLV_BHVR_REZ, "rez");
+            return IDMCPRlvGate::deny(RLV_BHVR_EDIT, "edit");
+        }
+        return rlv_rez();
+    }
+
+    IDMCPGateResult gate_duplicate(const boost::json::object& args, IDMCPGatePhase)
+    {
+        return rlv_duplicate(findRoot(args));
+    }
+
+    class DuplicateJob : public Job
+    {
+    public:
+        DuplicateJob(const IDMCPCallPtr& call, const LLUUID& original, U64 region_handle, const LLVector3& target,
+                     std::set<LLUUID> before)
+            : Job(call, DUPLICATE_LIMIT), mOriginal(original), mRegionHandle(region_handle), mTarget(target),
+              mBefore(std::move(before)) {}
+
+        void begin()
+        {
+            if (LLViewerObject* o = gObjectList.findObject(mOriginal)) requestProps({ o });
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            const Props* orig = props(mOriginal);
+            if (!orig && now - mPropsAskedAt >= 1.0)
+            {
+                if (LLViewerObject* o = gObjectList.findObject(mOriginal)) requestProps({ o });
+            }
+            if (orig)
+            {
+                for (const LLUUID& id : mCandidates)
+                {
+                    const Props*    pr = props(id);
+                    LLViewerObject* c  = gObjectList.findObject(id);
+                    if (pr && c && !c->isDead() && pr->name == orig->name)
+                    {
+                        boost::json::object out;
+                        out["object_id"]   = c->getID().asString();
+                        out["original_id"] = mOriginal.asString();
+                        out["name"]        = pr->name;
+                        out["position"]    = vecJson(c->getPosition());
+                        idmcp_headless::ledgerAdd(c, "object.duplicate");   // <ID> headless
+                        succeed(std::move(out));
+                        return;
+                    }
+                }
+            }
+            std::vector<LLViewerObject*> fresh;
+            for (const LLUUID& id : own_roots_near(mRegionHandle, mTarget, true))
+            {
+                if (id == mOriginal || mBefore.count(id) || mCandidates.count(id)) continue;
+                mCandidates.insert(id);
+                if (LLViewerObject* c = gObjectList.findObject(id)) fresh.push_back(c);
+            }
+            if (!fresh.empty()) requestProps(fresh);
+        }
+
+        std::string timeoutMessage() const override
+        {
+            return "the duplicate request was sent but the copy didn't appear in time; check objects.getNearby before retrying";
+        }
+
+        boost::json::object timeoutData() const override
+        {
+            boost::json::object sent;
+            sent["object_id"] = mOriginal.asString();
+            sent["position"]  = vecJson(mTarget);
+            boost::json::object data;
+            data["sent"] = std::move(sent);
+            return data;
+        }
+
+    private:
+        LLUUID           mOriginal;
+        U64              mRegionHandle = 0;
+        LLVector3        mTarget;
+        std::set<LLUUID> mBefore;       // roots near the target before the duplicate
+        std::set<LLUUID> mCandidates;   // new ones whose names we asked for
+    };
+
+    // Packed like LLSelectMgr::selectDuplicate (llselectmgr.cpp:4697-4724, 5787-5797)
+    // for one root, without FLAGS_CREATE_SELECTED so the user's selection stays.
+    void send_duplicate(LLViewerObject* root, const LLVector3& offset)
+    {
+        LLMessageSystem* msg = gMessageSystem;
+        msg->newMessageFast(_PREHASH_ObjectDuplicate);
+        msg->nextBlockFast(_PREHASH_AgentData);
+        msg->addUUIDFast(_PREHASH_AgentID, gAgent.getID());
+        msg->addUUIDFast(_PREHASH_SessionID, gAgent.getSessionID());
+        msg->addUUIDFast(_PREHASH_GroupID, FSCommon::getGroupForRezzing());
+        msg->nextBlockFast(_PREHASH_SharedData);
+        msg->addVector3Fast(_PREHASH_Offset, offset);
+        msg->addU32Fast(_PREHASH_DuplicateFlags, 0);
+        msg->nextBlockFast(_PREHASH_ObjectData);
+        msg->addU32Fast(_PREHASH_ObjectLocalID, root->getLocalID());
+        msg->sendReliable(root->getRegion()->getHost());
+    }
+
+    void run_duplicate(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        Target t;
+        if (!resolve(args, call, t)) return;
+        LLViewerObject* root = t.root;
+        if (root->isAttachment())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "worn attachments can't be duplicated");
+            return;
+        }
+        if (!root->permCopy())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "the object is no-copy, so it can't be duplicated");
+            return;
+        }
+        if (!root->permYouOwner() && !(root->permGroupOwner() && root->permModify()))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION,
+                           "you can only duplicate objects you own or that your group owns and lets you manipulate");
+            return;
+        }
+        LLVector3 offset;
+        if (args.contains("offset") && !argNums(args, "offset", 3, offset.mV))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "offset must be [x, y, z] metres");
+            return;
+        }
+        LLViewerRegion* region = root->getRegion();
+        if (!region)
+        {
+            idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object's region isn't available");
+            return;
+        }
+        const LLVector3 target = root->getPositionRegion() + offset;
+        auto job = std::make_shared<DuplicateJob>(call, root->getID(), region->getHandle(), target,
+                                                  own_roots_near(region->getHandle(), target, true));
+        // The request gate ran this frame, so it is the commit check.
+        send_duplicate(root, offset);
+        Job::launch(job);
+        job->begin();
+    }
 }
 
 IDMCPGateResult idmcp_obj::rlvTakeGate(LLViewerObject* root)   // <ID> headless
 {
     return rlv_take(root);
+}
+
+std::string idmcp_obj::worldAttachRefusal(LLViewerObject* root)
+{
+    // object_selected_and_point_valid and object_is_wearable (llviewermenu.cpp:10298-10368).
+    if (!isAgentAvatarValid()) return "your avatar isn't loaded";
+    if (!root || root->isDead() || root->getPCode() != LL_PCODE_VOLUME) return "object not found or out of range";
+    if (root->isAttachment() || ((LLViewerObject*)root->getRoot())->isAvatar()) return "the object is already worn";
+    if (!root->permYouOwner()) return "you can only wear objects you own";
+    if (!root->flagObjectMove()) return "you don't have move permission on the object";
+    if (root->flagObjectPermanent()) return "the object is a permanent pathfinding object";
+    if (agentSittingOn(root)) return "you're sitting on the object; stand up first";
+    for (const LLPointer<LLViewerObject>& child : root->getChildren())
+    {
+        if (child.notNull() && child->isAvatar()) return "someone is sitting on the object";
+    }
+    if (root->getNVPair("AssetContainer")) return "the object can't be worn";
+    if (!gAgentAvatarp->canAttachMoreObjects())
+    {
+        return llformat("you're wearing the most attachments allowed (%d)", gAgentAvatarp->getMaxAttachments());
+    }
+    return std::string();
 }
 
 // ---------------------------------------------------------------------------
@@ -985,18 +1446,61 @@ void idmcp_register_rez_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "object.attach";
         t.description =
-            "Wear an object item on a chosen attachment point. {\"item_id\"}*, {\"point\"}*: a "
-            "point name such as \"Chest\", \"Spine\", \"Left Hand\" or \"HUD Center\" (case "
-            "doesn't matter). {\"replace\"} (default false) replaces what is on the point "
-            "instead of adding alongside it. Waits up to 30 s and returns {object_id, item_id, "
-            "point}. Use object_id with object.edit and object.setFaces. Blocked by RLV "
-            "attachment locks and @addattach.";
+            "Wear an object on an attachment point: an object item from your inventory "
+            "({\"item_id\"} with {\"point\"}*), or a rezzed object you own ({\"object_id\"}; "
+            "{\"point\"} optional, default its last point). {\"point\"} is a name such as "
+            "\"Chest\", \"Spine\", \"Left Hand\" or \"HUD Center\" (case doesn't matter). "
+            "{\"replace\"} (default false) replaces what is on the point instead of adding alongside "
+            "it. A rezzed object must be within 10 m of you. Waits up to 30 s (10 s for object_id) and "
+            "returns {object_id, item_id, point}. Use object_id with object.edit and object.setFaces. "
+            "Blocked by RLV attachment locks and @addattach; object_id is also blocked by @rez, "
+            "@edit, @editobj, @editworld and @interact.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"item_id":{"type":"string"},"point":{"type":"string"},)"
-            R"("replace":{"type":"boolean"}},"required":["item_id","point"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"item_id":{"type":"string"},"object_id":{"type":"string"},)"
+            R"("point":{"type":"string"},"replace":{"type":"boolean"}},"additionalProperties":false})");
         t.gate    = gate_attach;
         t.timeout = 45.0;
         t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_attach(args, call); };
+        reg.add(std::move(t));
+    }
+
+    // object.drop --------------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.drop";
+        t.description =
+            "Drop one of your worn attachments onto the ground where you stand, like the Drop "
+            "menu item; it needs a parcel where you can build. {\"object_id\"}* (any prim of the "
+            "attachment). Waits up to 10 s and returns {object_id, kept_uuid, position}; kept_uuid "
+            "says whether the rezzed object kept the attachment's id. Blocked by RLV attachment "
+            "locks and @rez.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"}},)"
+            R"("required":["object_id"],"additionalProperties":false})");
+        t.gate    = gate_drop;
+        t.timeout = 25.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_drop(args, call); };
+        reg.add(std::move(t));
+    }
+
+    // object.duplicate ---------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.duplicate";
+        t.description =
+            "Make a copy of a rezzed object you own (or your group's, with manipulate rights) that "
+            "you can copy. {\"object_id\"}*; {\"offset\"} [x,y,z] metres from the original "
+            "(default [0,0,0]); with a zero offset the copy lands where the original is, like a "
+            "shift-drag copy. Waits up to 10 s and returns {object_id, original_id, name, position} "
+            "for the copy. Blocked by RLV @rez, @interact, @edit, @editobj, @editworld, and @unsit "
+            "while you sit on the object.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"},)"
+            R"("offset":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},)"
+            R"("required":["object_id"],"additionalProperties":false})");
+        t.gate    = gate_duplicate;
+        t.timeout = 25.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_duplicate(args, call); };
         reg.add(std::move(t));
     }
 

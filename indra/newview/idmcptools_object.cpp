@@ -180,6 +180,57 @@ namespace idmcp_obj
         return true;
     }
 
+    bool argPermChange(const boost::json::object& args, const IDMCPCallPtr& call, PermChange& out)
+    {
+        out = PermChange();
+        if (args.contains("next_owner"))
+        {
+            if (!argNextOwner(args, call, out.next_owner)) return false;
+            out.has_next_owner = true;
+        }
+        if (auto it = args.find("group"); it != args.end())
+        {
+            const boost::json::object* g = it->value().if_object();
+            auto share = g ? g->find("share") : boost::json::object::const_iterator();
+            if (!g || share == g->end() || !share->value().is_bool())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "group must be {share: true or false}");
+                return false;
+            }
+            out.has_share = true;
+            out.share     = share->value().as_bool();
+        }
+        if (auto it = args.find("everyone"); it != args.end())
+        {
+            const boost::json::object* e = it->value().if_object();
+            const std::pair<const char*, U32> bits[] = { { "copy", PERM_COPY }, { "move", PERM_MOVE } };
+            for (const auto& [key, bit] : bits)
+            {
+                if (!e) break;
+                auto b = e->find(key);
+                if (b == e->end()) continue;
+                if (!b->value().is_bool())
+                {
+                    e = nullptr;
+                    break;
+                }
+                out.everyone_mask |= bit;
+                if (b->value().as_bool()) out.everyone_set |= bit;
+            }
+            if (!e || !out.everyone_mask)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "everyone must be {copy, move}, each true or false");
+                return false;
+            }
+        }
+        if (!out.has_next_owner && !out.has_share && !out.everyone_mask)
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "nothing to change: pass next_owner, group or everyone");
+            return false;
+        }
+        return true;
+    }
+
     // ---- JSON output -----------------------------------------------------------
 
     double round5(F64 v)
@@ -221,6 +272,17 @@ namespace idmcp_obj
         o["modify"]   = (mask & PERM_MODIFY) != 0;
         o["transfer"] = (mask & PERM_TRANSFER) != 0;
         return o;
+    }
+
+    void putSharing(boost::json::object& o, U32 group, U32 everyone)
+    {
+        boost::json::object g;
+        g["share"] = (group & GROUP_SHARE_MASK) != 0;
+        boost::json::object e;
+        e["copy"] = (everyone & PERM_COPY) != 0;
+        e["move"] = (everyone & PERM_MOVE) != 0;
+        o["group"]    = std::move(g);
+        o["everyone"] = std::move(e);
     }
 
     boost::json::object permsJson(const LLPermissions& perm)
@@ -1142,9 +1204,9 @@ namespace
     constexpr F64 PERMS_LIMIT        = 30.0;
     constexpr F64 PERMS_OBJECT_LIMIT = 10.0;
 
-    void send_next_owner(LLViewerObject* root, bool set, U32 mask)
+    void send_perm(LLViewerObject* root, U8 field, bool set, U32 mask)
     {
-        // As the Build floater's next-owner checkboxes: one message sets bits,
+        // As the Build floater's permission checkboxes: one message sets bits,
         // another clears them. Sent for the root only.
         LLMessageSystem* msg = gMessageSystem;
         msg->newMessageFast(_PREHASH_ObjectPermissions);
@@ -1153,7 +1215,7 @@ namespace
         msg->addBOOLFast(_PREHASH_Override, false);
         msg->nextBlockFast(_PREHASH_ObjectData);
         msg->addU32Fast(_PREHASH_ObjectLocalID, root->getLocalID());
-        msg->addU8Fast(_PREHASH_Field, PERM_NEXT_OWNER);
+        msg->addU8Fast(_PREHASH_Field, field);
         msg->addBOOLFast(_PREHASH_Set, set);
         msg->addU32Fast(_PREHASH_Mask, mask);
         msg->sendReliable(root->getRegion()->getHost());
@@ -1162,8 +1224,8 @@ namespace
     class PermsJob : public Job
     {
     public:
-        PermsJob(const IDMCPCallPtr& call, LLViewerObject* root, U32 want, bool contents)
-            : Job(call, PERMS_LIMIT), mRootId(root->getID()), mWant(want), mContents(contents) {}
+        PermsJob(const IDMCPCallPtr& call, LLViewerObject* root, const PermChange& change, bool contents)
+            : Job(call, PERMS_LIMIT), mRootId(root->getID()), mChange(change), mContents(contents) {}
 
         void begin()
         {
@@ -1173,8 +1235,17 @@ namespace
                 fail(IDMCP_ERR_NOT_FOUND, "object's region isn't available");
                 return;
             }
-            send_next_owner(root, true, mWant);
-            if (PERM_CMT & ~mWant) send_next_owner(root, false, PERM_CMT & ~mWant);
+            if (mChange.has_next_owner)
+            {
+                send_perm(root, PERM_NEXT_OWNER, true, mChange.next_owner);
+                if (PERM_CMT & ~mChange.next_owner) send_perm(root, PERM_NEXT_OWNER, false, PERM_CMT & ~mChange.next_owner);
+            }
+            if (mChange.has_share) send_perm(root, PERM_GROUP, mChange.share, GROUP_SHARE_MASK);
+            if (mChange.everyone_set) send_perm(root, PERM_EVERYONE, true, mChange.everyone_set);
+            if (mChange.everyone_mask & ~mChange.everyone_set)
+            {
+                send_perm(root, PERM_EVERYONE, false, mChange.everyone_mask & ~mChange.everyone_set);
+            }
             mObjectUntil = LLTimer::getTotalSeconds() + PERMS_OBJECT_LIMIT;
             requestProps({ root });
         }
@@ -1191,22 +1262,19 @@ namespace
             if (!mObjectDone)
             {
                 const Props* pr = props(mRootId);
-                // The region's rule (LLPermissions::setNextOwnerBits + fix): without copy,
-                // transfer is forced on; then everything is cut to the base mask.
-                U32 expect = pr ? (mWant & pr->base) : 0;
-                if (pr && !(expect & PERM_COPY)) expect |= PERM_TRANSFER;
-                if (!pr || (pr->next_owner & PERM_CMT) != (expect & pr->base & PERM_CMT))
+                if (!pr || !applied(*pr))
                 {
                     if (now >= mObjectUntil)
                     {
-                        fail(IDMCP_ERR_TIMEOUT, "the region didn't confirm the next-owner permissions in time",
-                             timeoutData());
+                        fail(IDMCP_ERR_TIMEOUT, "the region didn't confirm the permissions in time", timeoutData());
                         return;
                     }
                     if (now - mPropsAskedAt >= 1.0) requestProps({ root });
                     return;
                 }
                 mNextOwner  = pr->next_owner;
+                mGroup      = pr->group;
+                mEveryone   = pr->everyone;
                 mObjectDone = true;
                 if (!mContents)
                 {
@@ -1239,14 +1307,27 @@ namespace
 
         std::string timeoutMessage() const override
         {
-            return mObjectDone ? "next-owner permissions are set on the object; its contents didn't arrive in time"
+            return mObjectDone ? "permissions are set on the object; its contents didn't arrive in time"
                                : "the region didn't confirm in time";
         }
 
         boost::json::object timeoutData() const override
         {
             boost::json::object sent;
-            sent["next_owner"] = maskJson(mWant);
+            if (mChange.has_next_owner) sent["next_owner"] = maskJson(mChange.next_owner);
+            if (mChange.has_share)
+            {
+                boost::json::object g;
+                g["share"]    = mChange.share;
+                sent["group"] = std::move(g);
+            }
+            if (mChange.everyone_mask)
+            {
+                boost::json::object e;
+                if (mChange.everyone_mask & PERM_COPY) e["copy"] = (mChange.everyone_set & PERM_COPY) != 0;
+                if (mChange.everyone_mask & PERM_MOVE) e["move"] = (mChange.everyone_set & PERM_MOVE) != 0;
+                sent["everyone"] = std::move(e);
+            }
             boost::json::object data;
             data["sent"] = std::move(sent);
             if (const Props* pr = props(mRootId))
@@ -1254,27 +1335,54 @@ namespace
                 boost::json::object cur;
                 cur["next_owner"] = maskJson(pr->next_owner);
                 cur["base"]       = maskJson(pr->base);
+                putSharing(cur, pr->group, pr->everyone);
                 data["current"]   = std::move(cur);
             }
             return data;
         }
 
     private:
+        // The region applies LLPermissions' rules: without copy the next owner
+        // gets transfer; group and everyone rights are cut to the owner's, and
+        // lose copy when the base has no transfer.
+        bool applied(const Props& pr) const
+        {
+            if (mChange.has_next_owner)
+            {
+                U32 expect = mChange.next_owner & pr.base;
+                if (!(expect & PERM_COPY)) expect |= PERM_TRANSFER;
+                if ((pr.next_owner & PERM_CMT) != (expect & pr.base & PERM_CMT)) return false;
+            }
+            const U32 no_copy = (pr.base & PERM_TRANSFER) ? 0 : PERM_COPY;
+            if (mChange.has_share)
+            {
+                const U32 expect = (mChange.share ? GROUP_SHARE_MASK & pr.owner : 0) & ~no_copy;
+                if ((pr.group & GROUP_SHARE_MASK) != expect) return false;
+            }
+            if (mChange.everyone_mask)
+            {
+                const U32 expect = mChange.everyone_set & pr.owner & ~no_copy;
+                if ((pr.everyone & mChange.everyone_mask) != expect) return false;
+            }
+            return true;
+        }
+
         // The Contents tab's next-owner update (llsidepaneliteminfo.cpp:1038-1120).
         boost::json::object update_item(LLViewerObject* root, LLViewerInventoryItem* item) const
         {
+            const U32 want = mChange.next_owner;
             boost::json::object r;
             r["item_id"] = item->getUUID().asString();
             r["name"]    = item->getName();
             LLPermissions perm(item->getPermissions());
-            if (!perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, true, mWant))
+            if (!perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, true, want))
             {
                 r["result"] = "permission";   // you don't own the item
                 return r;
             }
-            if (PERM_CMT & ~mWant)
+            if (PERM_CMT & ~want)
             {
-                perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, false, PERM_CMT & ~mWant);
+                perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, false, PERM_CMT & ~want);
             }
             if (perm == item->getPermissions())
             {
@@ -1299,15 +1407,18 @@ namespace
             boost::json::object o;
             o["object_id"]  = mRootId.asString();
             o["next_owner"] = maskJson(mNextOwner);
+            putSharing(o, mGroup, mEveryone);
             if (mContents) o["contents"] = mItemResults;
             return o;
         }
 
         LLUUID             mRootId;
-        U32                mWant        = 0;
+        PermChange         mChange;
         bool               mContents    = false;
         bool               mObjectDone  = false;
         U32                mNextOwner   = 0;
+        U32                mGroup       = 0;
+        U32                mEveryone    = 0;
         F64                mObjectUntil = 0.0;
         ContentsFetch      mFetch;
         boost::json::array mItemResults;
@@ -1319,20 +1430,45 @@ namespace
         if (!resolve(args, call, t)) return;
         if (!t.root->permYouOwner())
         {
-            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "only the owner can set next-owner permissions");
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "only the owner can change an object's permissions");
             return;
         }
-        if (!requireModify(t, call)) return;
-        if (t.root->isAttachment())
+        PermChange change;
+        if (!argPermChange(args, call, change)) return;
+        const bool contents = argBool(args, "contents", false);
+        if (contents && !change.has_next_owner)
         {
-            // The region ignores next-owner changes on a worn object (seen live).
-            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
-                           "next-owner permissions can't be changed while the object is worn; rez it first");
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "contents:true needs next_owner");
             return;
         }
-        U32 want = 0;
-        if (!argNextOwner(args, call, want)) return;
-        auto job = std::make_shared<PermsJob>(call, t.root, want, argBool(args, "contents", false));
+        if (t.root->isPermanentEnforced())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "the object is a permanent pathfinding object; its permissions can't be changed");
+            return;
+        }
+        if (change.has_next_owner)
+        {
+            if (!requireModify(t, call)) return;
+            if (t.root->isAttachment())
+            {
+                // The region ignores next-owner changes on a worn object (seen live).
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                               "next-owner permissions can't be changed while the object is worn; rez it first");
+                return;
+            }
+        }
+        // The Build floater's rules (llpanelpermissions.cpp:915-920).
+        if ((change.everyone_set & PERM_COPY) && !(t.root->permCopy() && t.root->permTransfer()))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "everyone copy needs you to have copy and transfer permission on the object");
+            return;
+        }
+        if ((change.everyone_set & PERM_MOVE) && !t.root->permMove())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "everyone move needs you to have move permission on the object");
+            return;
+        }
+        auto job = std::make_shared<PermsJob>(call, t.root, change, contents);
         Job::launch(job);
         job->begin();
     }
@@ -1621,19 +1757,23 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "object.setPermissions";
         t.description =
-            "Set the next-owner permissions of a rezzed object you own and can modify. "
-            "{\"object_id\"}*, {\"next_owner\"}*: {copy, modify, transfer} booleans; the next "
-            "owner needs copy or transfer. {\"contents\":true} also sets the same next-owner "
+            "Set the next-owner, group and everyone permissions of a rezzed object you own. "
+            "{\"object_id\"}*; at least one of {\"next_owner\"}: {copy, modify, transfer} booleans "
+            "(needs modify; the next owner needs copy or transfer), {\"group\"}: {share} to share "
+            "with the object's group, {\"everyone\"}: {copy, move} (copy needs your copy and "
+            "transfer, move needs your move). {\"contents\":true} also sets the next-owner "
             "permissions on every item inside the root prim. Returns {object_id, next_owner, "
-            "contents:[{item_id, name, result}]} where result is sent (the update was sent; "
-            "the region doesn't confirm it), unchanged or permission. Turning copy off keeps "
-            "transfer on, and bits missing from the object's base permissions stay off. Blocked by RLV "
-            "@edit, @editobj, @editworld, @editattach and @interact.";
+            "group:{share}, everyone:{copy, move}, contents:[{item_id, name, result}]} where result "
+            "is sent (the update was sent; the region doesn't confirm it), unchanged or permission. "
+            "Turning next-owner copy off keeps transfer on, and rights you don't have stay off. "
+            "Blocked by RLV @edit, @editobj, @editworld, @editattach and @interact.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"},)"
             R"("next_owner":{"type":"object","properties":{"copy":{"type":"boolean"},"modify":{"type":"boolean"},"transfer":{"type":"boolean"}},)"
             R"("required":["copy","modify","transfer"],"additionalProperties":false},)"
-            R"("contents":{"type":"boolean"}},"required":["object_id","next_owner"],"additionalProperties":false})");
+            R"("group":{"type":"object","properties":{"share":{"type":"boolean"}},"required":["share"],"additionalProperties":false},)"
+            R"("everyone":{"type":"object","properties":{"copy":{"type":"boolean"},"move":{"type":"boolean"}},"minProperties":1,"additionalProperties":false},)"
+            R"("contents":{"type":"boolean"}},"required":["object_id"],"additionalProperties":false})");
         t.gate    = gateEdit;
         t.timeout = 45.0;
         t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_set_permissions(args, call); };

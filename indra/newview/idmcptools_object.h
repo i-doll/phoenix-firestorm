@@ -55,6 +55,22 @@ namespace idmcp_obj
     // failure answers `call` with INVALID_PARAMS and returns false.
     bool        argNextOwner(const boost::json::object& args, const IDMCPCallPtr& call, U32& out);
 
+    // The rights the Build floater's "Share with group" checkbox turns on or off.
+    constexpr U32 GROUP_SHARE_MASK = PERM_MODIFY | PERM_MOVE | PERM_COPY;
+    struct PermChange
+    {
+        bool has_next_owner = false;
+        U32  next_owner     = 0;
+        bool has_share      = false;
+        bool share          = false;
+        U32  everyone_mask  = 0;   // the PERM_COPY / PERM_MOVE bits being changed
+        U32  everyone_set   = 0;   // which of those are turned on
+    };
+    // Reads the optional args "next_owner", "group" {share} and "everyone"
+    // {copy, move}; at least one must be present. On failure answers `call`
+    // with INVALID_PARAMS and returns false.
+    bool        argPermChange(const boost::json::object& args, const IDMCPCallPtr& call, PermChange& out);
+
     // ---- JSON output -----------------------------------------------------------
     double              round5(F64 v);
     boost::json::array  vecJson(const LLVector3& v);
@@ -65,6 +81,8 @@ namespace idmcp_obj
     boost::json::object maskJson(U32 mask);                    // {copy, modify, transfer}
     boost::json::object permsJson(const LLPermissions& perm);  // {owner_id, base, owner, group, everyone, next_owner}
     boost::json::object itemJson(const LLViewerInventoryItem* item);  // {item_id, name, type, permissions}
+    // Sets o["group"] = {share} and o["everyone"] = {copy, move}.
+    void                putSharing(boost::json::object& o, U32 group, U32 everyone);
 
     // ---- targeting -------------------------------------------------------------
     // A linkset's prims in link order: the root, then its children in
@@ -97,6 +115,9 @@ namespace idmcp_obj
     bool inTrash(const LLUUID& id);
     // The worn root's attachment point name ("Chest", "Center 2"); "" if not worn.
     std::string attachPointName(LLViewerObject* root);
+    // Why the agent can't wear the rezzed object root, like the Build menu's
+    // Attach To; empty when it can. RLV is not checked here.
+    std::string worldAttachRefusal(LLViewerObject* root);
 
     // ---- RLV ---------------------------------------------------------------------
     // RlvActions::canEdit (@edit, @editobj, @editattach, @editworld) plus

@@ -17,7 +17,7 @@
 #include "idmcprlvgate.h"
 #include "idheadless.h"
 #include "idmcptools_headless.h"
-#include "idmcptools_object.h"      // idmcp_obj::argNextOwner, maskJson
+#include "idmcptools_object.h"      // idmcp_obj::argPermChange, maskJson, putSharing
 
 #include "llinventorydefines.h"     // LLInventoryItemFlags
 #include "llinventorymodel.h"
@@ -190,24 +190,28 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "inventory.setPermissions";
         t.description =
-            "Set the next-owner permissions of items in your inventory, as the item's Properties "
-            "window does. {\"item_ids\"}*: one or more item UUIDs (a link sets the item it points to); "
-            "{\"next_owner\"}*: {copy, modify, transfer} booleans; the next owner needs copy or "
-            "transfer. Returns {items:[{item_id, name, result, next_owner}]} where result is set, "
-            "unchanged, failed (the server kept the old permissions), not_found, not_loaded (load it "
-            "with inventory.getItem first) or permission (you don't own it, can't transfer it, or its "
-            "permissions can't be restricted). Turning copy off keeps transfer on, and bits missing "
-            "from the item's base permissions stay off.";
+            "Set the next-owner, group and everyone permissions of items in your inventory, as the "
+            "item's Properties window does. {\"item_ids\"}*: one or more item UUIDs (a link sets the "
+            "item it points to); at least one of {\"next_owner\"}: {copy, modify, transfer} booleans "
+            "(the next owner needs copy or transfer), {\"group\"}: {share}, {\"everyone\"}: {copy, move} "
+            "(copy needs your copy and transfer, move needs your move). Objects carry group and everyone "
+            "rights into the world when rezzed. Returns {items:[{item_id, name, result, next_owner, group, "
+            "everyone}]} where result is set, unchanged, failed (the server kept the old permissions), "
+            "not_found, not_loaded (load it with inventory.getItem first) or permission (you don't own it, "
+            "lack the rights the change needs, or its permissions can't be restricted). Turning next-owner "
+            "copy off keeps transfer on, and rights you don't have stay off.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"item_ids":{"type":"array","items":{"type":"string"},"minItems":1},)"
             R"("next_owner":{"type":"object","properties":{"copy":{"type":"boolean"},"modify":{"type":"boolean"},"transfer":{"type":"boolean"}},)"
-            R"("required":["copy","modify","transfer"],"additionalProperties":false}},)"
-            R"("required":["item_ids","next_owner"],"additionalProperties":false})");
+            R"("required":["copy","modify","transfer"],"additionalProperties":false},)"
+            R"("group":{"type":"object","properties":{"share":{"type":"boolean"}},"required":["share"],"additionalProperties":false},)"
+            R"("everyone":{"type":"object","properties":{"copy":{"type":"boolean"},"move":{"type":"boolean"}},"minProperties":1,"additionalProperties":false}},)"
+            R"("required":["item_ids"],"additionalProperties":false})");
         t.timeout = 30.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            U32 want = 0;
-            if (!idmcp_obj::argNextOwner(args, call, want)) return;
+            idmcp_obj::PermChange change;
+            if (!idmcp_obj::argPermChange(args, call, change)) return;
             auto ids = args.find("item_ids");
             if (ids == args.end() || !ids->value().is_array() || ids->value().as_array().empty())
             {
@@ -225,11 +229,17 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
             {
                 size_t                          index;
                 LLPointer<LLViewerInventoryItem> item;
-                U32                             expect;
+                LLPermissions                   expect;
             };
             auto batch  = std::make_shared<Batch>();
             batch->call = call;
             std::vector<Update> updates;
+            const U32 everyone_off = change.everyone_mask & ~change.everyone_set;
+            auto put_perms = [](boost::json::object& r, const LLPermissions& p)
+            {
+                r["next_owner"] = idmcp_obj::maskJson(p.getMaskNextOwner());
+                idmcp_obj::putSharing(r, p.getMaskGroup(), p.getMaskEveryone());
+            };
 
             // The checks and update of LLSidepanelItemInfo::updatePermissions.
             for (const boost::json::value& v : ids->value().as_array())
@@ -248,28 +258,40 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
                 r["item_id"] = item->getUUID().asString();
                 r["name"]    = item->getName();
                 const LLPermissions& old = item->getPermissions();
+                const U32 owner_mask = old.getMaskOwner();
                 if (!item->isFinished())
                 {
                     r["result"] = "not_loaded";
                 }
                 else if (old.getOwner() != gAgent.getID() ||
-                         !old.allowOperationBy(PERM_TRANSFER, gAgent.getID()) ||
-                         LLInventoryType::cannotRestrictPermissions(item->getInventoryType()))
+                         LLInventoryType::cannotRestrictPermissions(item->getInventoryType()) ||
+                         (change.has_next_owner && !old.allowOperationBy(PERM_TRANSFER, gAgent.getID())) ||
+                         ((change.everyone_set & PERM_COPY) && (owner_mask & (PERM_COPY | PERM_TRANSFER)) != (PERM_COPY | PERM_TRANSFER)) ||
+                         ((change.everyone_set & PERM_MOVE) && !(owner_mask & PERM_MOVE)))
                 {
                     r["result"] = "permission";
                 }
                 else
                 {
                     LLPermissions perm(old);
-                    perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, true, want);
-                    if (PERM_CMT & ~want)
+                    if (change.has_next_owner)
                     {
-                        perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, false, PERM_CMT & ~want);
+                        perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, true, change.next_owner);
+                        if (PERM_CMT & ~change.next_owner)
+                        {
+                            perm.setNextOwnerBits(gAgent.getID(), LLUUID::null, false, PERM_CMT & ~change.next_owner);
+                        }
                     }
+                    if (change.has_share)
+                    {
+                        perm.setGroupBits(gAgent.getID(), LLUUID::null, change.share, idmcp_obj::GROUP_SHARE_MASK);
+                    }
+                    if (change.everyone_set) perm.setEveryoneBits(gAgent.getID(), LLUUID::null, true, change.everyone_set);
+                    if (everyone_off) perm.setEveryoneBits(gAgent.getID(), LLUUID::null, false, everyone_off);
                     if (perm == old)
                     {
-                        r["result"]     = "unchanged";
-                        r["next_owner"] = idmcp_obj::maskJson(old.getMaskNextOwner());
+                        r["result"] = "unchanged";
+                        put_perms(r, old);
                     }
                     else
                     {
@@ -277,11 +299,17 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
                         new_item->setPermissions(perm);
                         if (item->getType() == LLAssetType::AT_OBJECT)
                         {
-                            // Apply the new next-owner bits when the object is next rezzed.
-                            new_item->setFlags(new_item->getFlags() | LLInventoryItemFlags::II_FLAGS_OBJECT_SLAM_PERM);
+                            // Apply the changed rights when the object is next rezzed.
+                            U32 flags = new_item->getFlags();
+                            if (perm.getMaskNextOwner() != old.getMaskNextOwner())
+                                flags |= LLInventoryItemFlags::II_FLAGS_OBJECT_SLAM_PERM;
+                            if (perm.getMaskEveryone() != old.getMaskEveryone())
+                                flags |= LLInventoryItemFlags::II_FLAGS_OBJECT_PERM_OVERWRITE_EVERYONE;
+                            if (perm.getMaskGroup() != old.getMaskGroup())
+                                flags |= LLInventoryItemFlags::II_FLAGS_OBJECT_PERM_OVERWRITE_GROUP;
+                            new_item->setFlags(flags);
                         }
-                        updates.push_back({ batch->items.size(), new_item,
-                                            perm.getMaskNextOwner() & old.getMaskBase() });
+                        updates.push_back({ batch->items.size(), new_item, perm });
                     }
                 }
                 batch->items.push_back(std::move(r));
@@ -299,13 +327,25 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
             {
                 // AIS has already applied the server's copy of the item when this runs.
                 LLPointer<LLInventoryCallback> cb = new LLBoostFuncInventoryCallback(
-                    [batch, index = u.index, id = u.item->getUUID(), expect = u.expect](const LLUUID&)
+                    [batch, change, put_perms, index = u.index, id = u.item->getUUID(), expect = u.expect](const LLUUID&)
                     {
                         boost::json::object& r = batch->items[index].as_object();
                         const LLViewerInventoryItem* now = gInventory.getItem(id);
-                        const U32 got = now ? now->getPermissions().getMaskNextOwner() : 0;
-                        r["result"] = (now && (got & PERM_CMT) == (expect & PERM_CMT)) ? "set" : "failed";
-                        if (now) r["next_owner"] = idmcp_obj::maskJson(got);
+                        bool ok = now != nullptr;
+                        if (now)
+                        {
+                            const LLPermissions& got = now->getPermissions();
+                            if (change.has_next_owner)
+                                ok = ok && (got.getMaskNextOwner() & PERM_CMT) == (expect.getMaskNextOwner() & PERM_CMT);
+                            if (change.has_share)
+                                ok = ok && (got.getMaskGroup() & idmcp_obj::GROUP_SHARE_MASK)
+                                               == (expect.getMaskGroup() & idmcp_obj::GROUP_SHARE_MASK);
+                            if (change.everyone_mask)
+                                ok = ok && (got.getMaskEveryone() & change.everyone_mask)
+                                               == (expect.getMaskEveryone() & change.everyone_mask);
+                            put_perms(r, got);
+                        }
+                        r["result"] = ok ? "set" : "failed";
                         if (--batch->pending == 0)
                         {
                             boost::json::object o;
