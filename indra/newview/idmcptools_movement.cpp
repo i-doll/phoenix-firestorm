@@ -236,6 +236,7 @@ namespace
     bool                                   g_tick_on = false;
     LLTempBoundListener                    g_tick;
     bool                                   g_slurl_resolving = false;  // SLURL teleport awaiting region resolution
+    int                                    g_controls_held = 0;        // agent.control holds in flight
 
     void path_tick();   // defined further down; driven from movement_tick
 
@@ -246,6 +247,7 @@ namespace
     bool movement_busy()
     {
         if (g_slurl_resolving) return true;
+        if (g_controls_held > 0) return true;
         for (const auto& w : g_tp_waits)   if (w && !w->done) return true;
         for (const auto& w : g_poll_waits) if (w && !w->done) return true;
         for (const auto& w : g_walk_waits) if (w && !w->done) return true;
@@ -1279,6 +1281,255 @@ namespace
         boost::json::object mResult;
     };
 
+    // ---- held controls and controller input ---------------------------------
+
+    constexpr S32 CONTROL_MAX_HOLD_MS      = 60000;
+    constexpr F64 GAME_CONTROL_RESEND_SECS = 1.0 / 30.0;
+
+    struct ControlName
+    {
+        const char* name;
+        U32         hold;   // asserted every tick while held
+        U32         down;   // press edge, first tick only
+        U32         up;     // release edge, last tick only
+    };
+
+    const ControlName CONTROL_NAMES[] = {
+        { "fwd",        AGENT_CONTROL_AT_POS   | AGENT_CONTROL_FAST_AT,   0, 0 },
+        { "back",       AGENT_CONTROL_AT_NEG   | AGENT_CONTROL_FAST_AT,   0, 0 },
+        { "left",       AGENT_CONTROL_LEFT_POS | AGENT_CONTROL_FAST_LEFT, 0, 0 },
+        { "right",      AGENT_CONTROL_LEFT_NEG | AGENT_CONTROL_FAST_LEFT, 0, 0 },
+        { "up",         AGENT_CONTROL_UP_POS   | AGENT_CONTROL_FAST_UP,   0, 0 },
+        { "down",       AGENT_CONTROL_UP_NEG   | AGENT_CONTROL_FAST_UP,   0, 0 },
+        { "rot_left",   AGENT_CONTROL_YAW_POS,                            0, 0 },
+        { "rot_right",  AGENT_CONTROL_YAW_NEG,                            0, 0 },
+        { "lbutton",    0, AGENT_CONTROL_LBUTTON_DOWN,    AGENT_CONTROL_LBUTTON_UP },
+        { "ml_lbutton", 0, AGENT_CONTROL_ML_LBUTTON_DOWN, AGENT_CONTROL_ML_LBUTTON_UP },
+    };
+
+    struct ControlSet
+    {
+        U32                hold = 0;
+        U32                down = 0;
+        U32                up   = 0;
+        boost::json::array names;
+    };
+
+    // Empty on success, else why the list is invalid.
+    std::string parse_controls(const boost::json::object& args, ControlSet& out)
+    {
+        auto it = args.find("controls");
+        if (it == args.end() || !it->value().is_array() || it->value().as_array().empty())
+            return "controls must be a non-empty array";
+        for (const boost::json::value& v : it->value().as_array())
+        {
+            if (!v.is_string()) return "each control must be a string";
+            const std::string n(v.as_string().c_str());
+            const ControlName* hit = nullptr;
+            for (const ControlName& c : CONTROL_NAMES)
+            {
+                if (n == c.name)
+                {
+                    hit = &c;
+                    break;
+                }
+            }
+            if (!hit) return "unknown control: " + n;
+            out.hold |= hit->hold;
+            out.down |= hit->down;
+            out.up   |= hit->up;
+            out.names.push_back(v);
+        }
+        return std::string();
+    }
+
+    IDMCPGateResult rlv_jump(U32 hold)
+    {
+        if (IDMCPRlvGate::isEnabled() && (hold & AGENT_CONTROL_UP_POS) && !gAgent.getFlying() && !RlvActions::canJump())
+            return IDMCPRlvGate::deny(RLV_BHVR_JUMP, "jump");
+        return IDMCPGateResult();
+    }
+
+    IDMCPGateResult rlv_control(const ControlSet& set, bool mouselook)
+    {
+        if (!IDMCPRlvGate::isEnabled()) return IDMCPGateResult();
+        if (mouselook && !gAgentCamera.cameraMouselook() && !RlvActions::canChangeToMouselook())
+            return IDMCPRlvGate::deny(RLV_BHVR_SETCAM_MOUSELOOK, "setcam_mouselook");
+        return rlv_jump(set.hold);
+    }
+
+    IDMCPGateResult gate_control(const boost::json::object& args, IDMCPGatePhase)
+    {
+        ControlSet set;
+        if (!parse_controls(args, set).empty()) return IDMCPGateResult();   // invoke reports it
+        return rlv_control(set, idmcp_obj::argBool(args, "mouselook", false));
+    }
+
+    // The agent's control flags are cleared after every frame's AgentUpdate, so
+    // a held key is set again on each tick until the hold ends.
+    class ControlJob : public idmcp_obj::Job
+    {
+    public:
+        ControlJob(const IDMCPCallPtr& call, const ControlSet& set, S32 hold_ms, bool entered_mouselook,
+                   boost::json::object result)
+            : Job(call, hold_ms / 1000.0 + 5.0),
+              mHold(set.hold),
+              mUp(set.up),
+              mReleaseAt(LLTimer::getTotalSeconds() + hold_ms / 1000.0),
+              mEnteredMouselook(entered_mouselook),
+              mResult(std::move(result))
+        {
+            ++g_controls_held;
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            if (now >= mReleaseAt)
+            {
+                succeed(mResult);
+                return;
+            }
+            if (failIfDenied(rlv_jump(mHold))) return;
+            if (!gAgent.isMovementLocked())
+            {
+                gAgent.setControlFlags(mHold);
+            }
+        }
+
+        void teardown() override
+        {
+            --g_controls_held;
+            gAgent.clearControlFlags(mHold);
+            if (mUp) gAgent.setControlFlags(mUp);
+            if (mEnteredMouselook && gAgentCamera.cameraMouselook())
+            {
+                gAgentCamera.changeCameraToDefault();
+            }
+        }
+
+    private:
+        U32                 mHold;
+        U32                 mUp;
+        F64                 mReleaseAt;
+        bool                mEnteredMouselook;
+        boost::json::object mResult;
+    };
+
+    struct GameAxis
+    {
+        U8  index;
+        S16 value;
+    };
+
+    // Empty on success, else why the input is invalid.
+    std::string parse_game_control(const boost::json::object& args, std::vector<GameAxis>& axes,
+                                   std::vector<U8>& buttons)
+    {
+        if (auto it = args.find("axes"); it != args.end())
+        {
+            if (!it->value().is_array()) return "axes must be an array";
+            for (const boost::json::value& v : it->value().as_array())
+            {
+                if (!v.is_object()) return "each axis must be {index, value}";
+                const boost::json::object& a = v.as_object();
+                F64 index = 0.0;
+                F64 value = 0.0;
+                if (!idmcp_obj::argNum(a, "index", index) || index != std::floor(index) || index < 0.0 || index > 255.0)
+                    return "axis index must be an integer from 0 to 255";
+                if (!idmcp_obj::argNum(a, "value", value) || value < -1.0 || value > 1.0)
+                    return "axis value must be a number from -1 to 1";
+                axes.push_back({ (U8)index, (S16)std::lround(value * 32767.0) });
+            }
+        }
+        if (auto it = args.find("buttons"); it != args.end())
+        {
+            if (!it->value().is_array()) return "buttons must be an array";
+            for (const boost::json::value& v : it->value().as_array())
+            {
+                F64 b = 0.0;
+                if      (v.is_int64())  b = (F64)v.as_int64();
+                else if (v.is_uint64()) b = (F64)v.as_uint64();
+                else if (v.is_double()) b = v.as_double();
+                else return "each button must be an integer from 0 to 31";
+                if (b != std::floor(b) || b < 0.0 || b > 31.0) return "each button must be an integer from 0 to 31";
+                buttons.push_back((U8)b);
+            }
+            std::sort(buttons.begin(), buttons.end());
+            buttons.erase(std::unique(buttons.begin(), buttons.end()), buttons.end());
+        }
+        if (axes.empty() && buttons.empty()) return "provide at least one axis or button";
+        return std::string();
+    }
+
+    // This build has no prehashed names for GameControlInput, so it goes out by name.
+    bool send_game_control(const std::vector<GameAxis>& axes, const std::vector<U8>& buttons, bool release)
+    {
+        LLViewerRegion* region = gAgent.getRegion();
+        if (!region) return false;
+        LLMessageSystem* msg = gMessageSystem;
+        msg->newMessage("GameControlInput");
+        msg->nextBlock("AgentData");
+        msg->addUUID("AgentID", gAgent.getID());
+        msg->addUUID("SessionID", gAgent.getSessionID());
+        for (const GameAxis& a : axes)
+        {
+            msg->nextBlock("AxisData");
+            msg->addU8("Index", a.index);
+            msg->addS16("Value", release ? (S16)0 : a.value);
+        }
+        if (!release && !buttons.empty())
+        {
+            msg->nextBlock("ButtonData");
+            msg->addBinaryData("Data", buttons.data(), (S32)buttons.size());
+        }
+        region->sendMessage();
+        return true;
+    }
+
+    bool g_game_control_active = false;
+
+    class GameControlJob : public idmcp_obj::Job
+    {
+    public:
+        GameControlJob(const IDMCPCallPtr& call, std::vector<GameAxis> axes, std::vector<U8> buttons,
+                       S32 hold_ms, boost::json::object result)
+            : Job(call, hold_ms / 1000.0 + 5.0),
+              mAxes(std::move(axes)),
+              mButtons(std::move(buttons)),
+              mReleaseAt(LLTimer::getTotalSeconds() + hold_ms / 1000.0),
+              mLastSent(LLTimer::getTotalSeconds()),
+              mResult(std::move(result))
+        {
+            g_game_control_active = true;
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            if (now >= mReleaseAt)
+            {
+                succeed(mResult);
+                return;
+            }
+            if (now - mLastSent < GAME_CONTROL_RESEND_SECS) return;
+            if (send_game_control(mAxes, mButtons, false)) mLastSent = now;
+        }
+
+        void teardown() override
+        {
+            g_game_control_active = false;
+            send_game_control(mAxes, mButtons, true);
+        }
+
+    private:
+        std::vector<GameAxis> mAxes;
+        std::vector<U8>       mButtons;
+        F64                   mReleaseAt;
+        F64                   mLastSent;
+        boost::json::object   mResult;
+    };
+
     // Worn HUD prims hit by the ray, nearest first wins.
     bool hud_hit(const LLVector4a& start, const LLVector4a& end, SurfaceHit& out)
     {
@@ -1651,6 +1902,131 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             o["facing"]      = std::move(fa);
             o["heading_deg"] = (double)(std::atan2((double)at.mV[1], (double)at.mV[0]) * RAD_TO_DEG);
             idmcp_tool_ok(call, o);
+        };
+        reg.add(std::move(t));
+    }
+
+    // agent.control ----------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "agent.control";
+        t.description =
+            "Press and hold movement keys or the left mouse button for {\"hold_ms\"} (up to 60000), "
+            "the way scripted vehicles, weapons and games that take your controls see them. Use "
+            "\"ml_lbutton\" with {\"mouselook\":true} for the mouselook button. Blocked by RLV @jump "
+            "(for \"up\" on the ground) and @setcam_mouselook.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"controls":{"type":"array","items":{"type":"string","enum":["fwd","back","left","right","up","down","rot_left","rot_right","lbutton","ml_lbutton"]},"minItems":1},"hold_ms":{"type":"integer","minimum":0,"maximum":60000},"mouselook":{"type":"boolean"}},"required":["controls","hold_ms"],"additionalProperties":false})");
+        t.gate    = gate_control;
+        t.timeout = CONTROL_MAX_HOLD_MS / 1000.0 + 10.0;
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        {
+            ControlSet set;
+            const std::string bad = parse_controls(args, set);
+            if (!bad.empty())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, bad);
+                return;
+            }
+            F64 h = 0.0;
+            if (!idmcp_obj::argNum(args, "hold_ms", h) || h != std::floor(h) || h < 0.0 || h > CONTROL_MAX_HOLD_MS)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                               llformat("hold_ms must be an integer from 0 to %d", CONTROL_MAX_HOLD_MS));
+                return;
+            }
+            const S32  hold_ms   = (S32)h;
+            const bool mouselook = idmcp_obj::argBool(args, "mouselook", false);
+
+            if (movement_busy())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL,
+                               "a movement is already in progress; wait for it to finish before the next move");
+                return;
+            }
+            if (set.hold && gAgent.isMovementLocked())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL, "movement keys are locked");
+                return;
+            }
+            const IDMCPGateResult g = rlv_control(set, mouselook);
+            if (!g.allowed)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, idmcp_obj::rlvErrorMessage(g),
+                               idmcp_obj::rlvErrorData(g, "commit"));
+                return;
+            }
+
+            bool entered_mouselook = false;
+            if (mouselook && !gAgentCamera.cameraMouselook())
+            {
+                gAgentCamera.changeCameraToMouselook(false);
+                if (!gAgentCamera.cameraMouselook())
+                {
+                    idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL, "could not enter mouselook");
+                    return;
+                }
+                entered_mouselook = true;
+            }
+
+            gAgent.setControlFlags(set.hold | set.down);
+
+            boost::json::object result;
+            result["controls"]  = set.names;
+            result["held_ms"]   = hold_ms;
+            result["mouselook"] = gAgentCamera.cameraMouselook();
+            idmcp_obj::Job::launch(std::make_shared<ControlJob>(call, set, hold_ms, entered_mouselook, std::move(result)));
+        };
+        reg.add(std::move(t));
+    }
+
+    // agent.gameControl ------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "agent.gameControl";
+        t.description =
+            "Send game controller input for {\"hold_ms\"} (up to 60000), then release it: "
+            "{\"axes\":[{index, value}]} with values from -1 to 1, and {\"buttons\"} as pressed button "
+            "numbers from 0 to 31. Regions that don't support game controllers ignore it.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"axes":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer","minimum":0,"maximum":255},"value":{"type":"number","minimum":-1,"maximum":1}},"required":["index","value"],"additionalProperties":false}},"buttons":{"type":"array","items":{"type":"integer","minimum":0,"maximum":31}},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["hold_ms"],"additionalProperties":false})");
+        t.timeout = CONTROL_MAX_HOLD_MS / 1000.0 + 10.0;
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        {
+            std::vector<GameAxis> axes;
+            std::vector<U8>       buttons;
+            const std::string bad = parse_game_control(args, axes, buttons);
+            if (!bad.empty())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, bad);
+                return;
+            }
+            F64 h = 0.0;
+            if (!idmcp_obj::argNum(args, "hold_ms", h) || h != std::floor(h) || h < 0.0 || h > CONTROL_MAX_HOLD_MS)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                               llformat("hold_ms must be an integer from 0 to %d", CONTROL_MAX_HOLD_MS));
+                return;
+            }
+            const S32 hold_ms = (S32)h;
+
+            if (g_game_control_active)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_BUSY, "controller input is already being held");
+                return;
+            }
+            if (!send_game_control(axes, buttons, false))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_NOT_LOGGED_IN, "not connected to a region");
+                return;
+            }
+
+            boost::json::object result;
+            result["axes"]    = (S64)axes.size();
+            result["buttons"] = (S64)buttons.size();
+            result["held_ms"] = hold_ms;
+            idmcp_obj::Job::launch(std::make_shared<GameControlJob>(call, std::move(axes), std::move(buttons),
+                                                                    hold_ms, std::move(result)));
         };
         reg.add(std::move(t));
     }
