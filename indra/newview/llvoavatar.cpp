@@ -141,6 +141,7 @@
 #include "llsidepanelappearance.h"
 #include "llviewermenufile.h"
 #include "llviewernetwork.h"    // [FS:CR] isInSecondlife()
+#include "idmcp.h" // <ID>
 
 
 extern F32 SPEED_ADJUST_MAX;
@@ -3111,6 +3112,7 @@ U32 LLVOAvatar::processUpdateMessage(LLMessageSystem *mesgsys,
 
     // Do base class updates...
     U32 retval = LLViewerObject::processUpdateMessage(mesgsys, user_data, block_num, update_type, dp);
+    if (mesgsys && update_type == OUT_FULL) idmcp::onAvatarUpdate(mesgsys, block_num, getID()); // <ID>
 
     // Print out arrival information once we have name of avatar.
     const bool has_name = getNVPair("FirstName");

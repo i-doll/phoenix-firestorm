@@ -5120,13 +5120,14 @@ void process_sound_trigger(LLMessageSystem *msg, void **)
 {
     // <ID> sound recorder for MCP sounds.recent, ahead of the audio, mute and maturity filters
     {
-        LLUUID id_sound, id_owner, id_object;
+        LLUUID id_sound, id_owner, id_object, id_parent;
         U64 id_handle = 0;
         LLVector3 id_pos;
         F32 id_gain = 0.f;
         msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_SoundID, id_sound);
         msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_OwnerID, id_owner);
         msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_ObjectID, id_object);
+        msg->getUUIDFast(_PREHASH_SoundData, _PREHASH_ParentID, id_parent);
         msg->getU64Fast(_PREHASH_SoundData, _PREHASH_Handle, id_handle);
         msg->getVector3Fast(_PREHASH_SoundData, _PREHASH_Position, id_pos);
         msg->getF32Fast(_PREHASH_SoundData, _PREHASH_Gain, id_gain);
@@ -5134,7 +5135,7 @@ void process_sound_trigger(LLMessageSystem *msg, void **)
         id_global.mdV[VX] += id_pos.mV[VX];
         id_global.mdV[VY] += id_pos.mV[VY];
         id_global.mdV[VZ] += id_pos.mV[VZ];
-        idmcp::onSoundTrigger(id_sound, id_owner, id_object, id_global, id_gain);
+        idmcp::onSoundTrigger(id_sound, id_owner, id_object, id_parent, id_global, id_gain);
     }
     // </ID>
 

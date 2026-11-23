@@ -70,8 +70,10 @@ namespace idmcp
     // unused). A negative radius means the message carried none.
     void onObjectSound(const LLUUID& object_id, const LLUUID& sound_id, const LLUUID& owner_id,
                        float gain, float radius, unsigned char flags, const char* via);
+    // A full ObjectUpdate for an avatar; keeps the texture animation the region sent for it.
+    void onAvatarUpdate(LLMessageSystem* msg, unsigned int block_num, const LLUUID& avatar_id);
     void onSoundTrigger(const LLUUID& sound_id, const LLUUID& owner_id, const LLUUID& object_id,
-                        const LLVector3d& pos, float gain);
+                        const LLUUID& parent_id, const LLVector3d& pos, float gain);
 
     // Close all agent chat-bridge listens (called from IDMCPServer::stop so a
     // scarce bridge listen slot is never leaked past the server's lifetime).

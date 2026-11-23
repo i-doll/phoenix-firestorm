@@ -21,6 +21,7 @@
 
 #include "llagent.h"
 #include "lldbstrings.h"            // DB_INV_ITEM_NAME_STR_LEN, DB_INV_ITEM_DESC_STR_LEN
+#include "llmaterialtable.h"        // LLMaterialTable::basic
 #include "llinventorydefines.h"     // TASK_INVENTORY_ITEM_KEY, LLInventoryItemFlags
 #include "llworld.h"                // region min/max prim scale
 #include "llevents.h"               // LLEventPumps, LLTempBoundListener
@@ -82,8 +83,10 @@ namespace
         F64         time = 0.0;
         const char* kind = "";   // attached, gain, trigger or stop
         LLUUID      object_id;
+        LLUUID      parent_id;   // triggers: the region's ParentID
         LLUUID      sound_id;
         LLUUID      owner_id;
+        bool        collision = false;
         F32         gain    = 0.f;
         F32         radius  = 0.f;
         U8          flags   = 0;
@@ -95,6 +98,7 @@ namespace
     constexpr size_t SOUND_MAP_PRUNE = 2000;
 
     std::map<LLUUID, ObjectSound> g_sounds;         // latest attached sound per object
+    std::map<LLUUID, LLTextureAnim> g_avatar_tex_anims;   // avatars aren't volumes, so the viewer drops theirs
     std::deque<SoundEvent>        g_sound_events;
     U64                           g_sound_seq = 0;
 
@@ -981,6 +985,20 @@ namespace
         }
     }
 
+    boost::json::value texture_anim_json(const LLTextureAnim* a)
+    {
+        if (!a) return nullptr;
+        boost::json::object ta;
+        ta["mode"]   = (S32)a->mMode;
+        ta["face"]   = (S32)a->mFace;
+        ta["size_x"] = (S32)a->mSizeX;
+        ta["size_y"] = (S32)a->mSizeY;
+        ta["start"]  = round5(a->mStart);
+        ta["length"] = round5(a->mLength);
+        ta["rate"]   = round5(a->mRate);
+        return ta;
+    }
+
     boost::json::value particles_json(LLViewerObject* p)
     {
         if (!p->isParticleSource()) return nullptr;
@@ -1047,23 +1065,7 @@ namespace
         }
 
         LLVOVolume* vol = dynamic_cast<LLVOVolume*>(p);
-        if (vol && vol->mTextureAnimp)
-        {
-            const LLViewerTextureAnim* a = vol->mTextureAnimp;
-            boost::json::object ta;
-            ta["mode"]   = (S32)a->mMode;
-            ta["face"]   = (S32)a->mFace;
-            ta["size_x"] = (S32)a->mSizeX;
-            ta["size_y"] = (S32)a->mSizeY;
-            ta["start"]  = round5(a->mStart);
-            ta["length"] = round5(a->mLength);
-            ta["rate"]   = round5(a->mRate);
-            l["texture_anim"] = std::move(ta);
-        }
-        else
-        {
-            l["texture_anim"] = nullptr;
-        }
+        l["texture_anim"] = texture_anim_json(vol ? vol->mTextureAnimp : nullptr);
 
         l["particles"] = particles_json(p);
 
@@ -2286,12 +2288,14 @@ namespace
         for (const SoundEvent& e : g_sound_events)
         {
             if (e.seq <= since) continue;
-            if (filter.notNull() && e.object_id != filter) continue;
+            if (filter.notNull() && e.object_id != filter && e.parent_id != filter) continue;
             boost::json::object o;
             o["seq"]       = e.seq;
             o["time"]      = e.time;
             o["kind"]      = e.kind;
             o["object_id"] = e.object_id.asString();
+            if (e.parent_id.notNull()) o["parent_id"] = e.parent_id.asString();
+            if (!strcmp(e.kind, "trigger")) o["collision"] = e.collision;
             o["sound_id"]  = e.sound_id.asString();
             o["owner_id"]  = e.owner_id.asString();
             o["gain"]      = round5(e.gain);
@@ -2406,12 +2410,33 @@ void idmcp::onObjectSound(const LLUUID& object_id, const LLUUID& sound_id, const
     record_sound(e);
 }
 
+void idmcp::onAvatarUpdate(LLMessageSystem* msg, unsigned int block_num, const LLUUID& avatar_id)
+{
+    if (msg->getSizeFast(_PREHASH_ObjectData, block_num, _PREHASH_TextureAnim) > 0)
+    {
+        if (g_avatar_tex_anims.size() >= SOUND_MAP_PRUNE)
+        {
+            for (auto it = g_avatar_tex_anims.begin(); it != g_avatar_tex_anims.end();)
+            {
+                it = gObjectList.findObject(it->first) ? std::next(it) : g_avatar_tex_anims.erase(it);
+            }
+        }
+        g_avatar_tex_anims[avatar_id].unpackTAMessage(msg, block_num);
+    }
+    else
+    {
+        g_avatar_tex_anims.erase(avatar_id);
+    }
+}
+
 void idmcp::onSoundTrigger(const LLUUID& sound_id, const LLUUID& owner_id, const LLUUID& object_id,
-                           const LLVector3d& pos, F32 gain)
+                           const LLUUID& parent_id, const LLVector3d& pos, F32 gain)
 {
     SoundEvent e;
     e.kind      = "trigger";
     e.object_id = object_id;
+    e.parent_id = parent_id;
+    e.collision = LLMaterialTable::basic.isCollisionSound(sound_id);
     e.sound_id  = sound_id;
     e.owner_id  = owner_id;
     e.gain      = gain;
@@ -2488,6 +2513,41 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
         reg.add(std::move(t));
     }
 
+    // avatars.getEffects -------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "avatars.getEffects";
+        t.description =
+            "Read the texture animation and particle system a script has set on a nearby avatar "
+            "({\"avatar_id\"}), for example through a seated avatar's link number. Returns "
+            "{avatar_id, texture_anim, particles}, each null when none is set; same fields as "
+            "object.get details.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"avatar_id":{"type":"string"}},"required":["avatar_id"],"additionalProperties":false})");
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        {
+            const std::string sid = argStr(args, "avatar_id");
+            if (!isUuid(sid))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "avatar_id must be an avatar UUID");
+                return;
+            }
+            LLViewerObject* av = gObjectList.findObject(LLUUID(sid));
+            if (!av || av->isDead() || !av->isAvatar())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "no such avatar nearby");
+                return;
+            }
+            auto ta = g_avatar_tex_anims.find(av->getID());
+            boost::json::object out;
+            out["avatar_id"]    = av->getID().asString();
+            out["texture_anim"] = texture_anim_json(ta != g_avatar_tex_anims.end() ? &ta->second : nullptr);
+            out["particles"]    = particles_json(av);
+            idmcp_tool_ok(call, std::move(out));
+        };
+        reg.add(std::move(t));
+    }
+
     // sounds.recent ------------------------------------------------------------
     {
         IDMCPTool t;
@@ -2496,9 +2556,10 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
             "List recent sounds from objects around you: attached sounds starting, changing volume "
             "or stopping, and one-shot triggered sounds such as collisions, even when the viewer "
             "plays no audio. Optional {\"since_seq\"} returns only events after it and "
-            "{\"object_id\"} only that prim's. Returns {events:[{seq, time, kind (attached, gain, "
-            "trigger or stop), object_id, sound_id, owner_id, gain, radius, flags, position_global "
-            "(trigger only)}], last_seq}; pass last_seq as since_seq next time. Keeps the last 500 "
+            "{\"object_id\"} only that prim's (as source or parent). Returns {events:[{seq, time, kind "
+            "(attached, gain, trigger or stop), object_id, parent_id, sound_id, owner_id, gain, radius, "
+            "flags, and for triggers position_global and collision (a default material collision "
+            "sound)}], last_seq}; pass last_seq as since_seq next time. Keeps the last 500 "
             "events; reading does not clear them.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"since_seq":{"type":"integer"},"object_id":{"type":"string"}},"additionalProperties":false})");
