@@ -1702,75 +1702,154 @@ namespace
         bool       mWalked      = false;
     };
 
-    struct GameAxis
+    // GameControlData, as the Second Life viewer sends it (message_template.msg documents the
+    // axis, button and mode numbering).
+    constexpr size_t GAME_AXES      = 6;
+    constexpr size_t GAME_MODE_AXES = 7;
+
+    struct GameState
     {
-        U8  index;
-        S16 value;
+        U8               mode = 0;
+        std::vector<S16> axes;        // canonical, up to GAME_AXES
+        U32              buttons = 0;
+        std::vector<S16> mode_axes;   // semantic, up to the mode's axis count
+        U32              mode_buttons = 0;
     };
 
-    // Empty on success, else why the input is invalid.
-    std::string parse_game_control(const boost::json::object& args, std::vector<GameAxis>& axes,
-                                   std::vector<U8>& buttons)
+    const char* const GAME_MODES[] = { "avatar", "mouselook", "flycam", "captive", "cursor" };
+
+    U8 game_mode_axis_count(U8 mode)
     {
-        if (auto it = args.find("axes"); it != args.end())
+        switch (mode)
         {
-            if (!it->value().is_array()) return "axes must be an array";
-            for (const boost::json::value& v : it->value().as_array())
-            {
-                if (!v.is_object()) return "each axis must be {index, value}";
-                const boost::json::object& a = v.as_object();
-                F64 index = 0.0;
-                F64 value = 0.0;
-                if (!idmcp_obj::argNum(a, "index", index) || index != std::floor(index) || index < 0.0 || index > 255.0)
-                    return "axis index must be an integer from 0 to 255";
-                if (!idmcp_obj::argNum(a, "value", value) || value < -1.0 || value > 1.0)
-                    return "axis value must be a number from -1 to 1";
-                axes.push_back({ (U8)index, (S16)std::lround(value * 32767.0) });
-            }
+            case 0: case 1: case 3: return 5;   // avatar, mouselook, captive
+            case 2:                 return 7;   // flycam
+            case 4:                 return 6;   // cursor
+            default:                return 0;
         }
-        if (auto it = args.find("buttons"); it != args.end())
+    }
+
+    std::string parse_game_axes(const boost::json::object& args, const char* key, size_t limit,
+                                std::vector<S16>& out)
+    {
+        auto it = args.find(key);
+        if (it == args.end()) return std::string();
+        if (!it->value().is_array()) return llformat("%s must be an array", key);
+        for (const boost::json::value& v : it->value().as_array())
         {
-            if (!it->value().is_array()) return "buttons must be an array";
-            for (const boost::json::value& v : it->value().as_array())
-            {
-                F64 b = 0.0;
-                if      (v.is_int64())  b = (F64)v.as_int64();
-                else if (v.is_uint64()) b = (F64)v.as_uint64();
-                else if (v.is_double()) b = v.as_double();
-                else return "each button must be an integer from 0 to 31";
-                if (b != std::floor(b) || b < 0.0 || b > 31.0) return "each button must be an integer from 0 to 31";
-                buttons.push_back((U8)b);
-            }
-            std::sort(buttons.begin(), buttons.end());
-            buttons.erase(std::unique(buttons.begin(), buttons.end()), buttons.end());
+            if (!v.is_object()) return llformat("each of %s must be {index, value}", key);
+            const boost::json::object& a = v.as_object();
+            F64 index = 0.0;
+            F64 value = 0.0;
+            if (!idmcp_obj::argNum(a, "index", index) || index != std::floor(index) || index < 0.0
+                || index >= (F64)limit)
+                return llformat("%s index must be an integer from 0 to %d", key, (S32)limit - 1);
+            if (!idmcp_obj::argNum(a, "value", value) || value < -1.0 || value > 1.0)
+                return llformat("%s value must be a number from -1 to 1", key);
+            if (out.size() <= (size_t)index) out.resize((size_t)index + 1, 0);
+            out[(size_t)index] = (S16)std::lround(value * 32767.0);
         }
-        if (axes.empty() && buttons.empty()) return "provide at least one axis or button";
         return std::string();
     }
 
-    // This build has no prehashed names for GameControlInput, so it goes out by name.
-    bool send_game_control(const std::vector<GameAxis>& axes, const std::vector<U8>& buttons, bool release)
+    std::string parse_game_buttons(const boost::json::object& args, const char* key, U32& out)
+    {
+        auto it = args.find(key);
+        if (it == args.end()) return std::string();
+        if (!it->value().is_array()) return llformat("%s must be an array", key);
+        for (const boost::json::value& v : it->value().as_array())
+        {
+            F64 b = 0.0;
+            if      (v.is_int64())  b = (F64)v.as_int64();
+            else if (v.is_uint64()) b = (F64)v.as_uint64();
+            else if (v.is_double()) b = v.as_double();
+            else return llformat("each of %s must be an integer from 0 to 31", key);
+            if (b != std::floor(b) || b < 0.0 || b > 31.0)
+                return llformat("each of %s must be an integer from 0 to 31", key);
+            out |= 1u << (U32)b;
+        }
+        return std::string();
+    }
+
+    // Empty on success, else why the input is invalid.
+    std::string parse_game_control(const boost::json::object& args, GameState& s)
+    {
+        const std::string mode = arg_str(args, "mode");
+        if (mode.empty())
+        {
+            s.mode = gAgentCamera.cameraMouselook() ? 1
+                   : (isAgentAvatarValid() && gAgentAvatarp->isSitting()) ? 3 : 0;
+        }
+        else
+        {
+            auto m = std::find(std::begin(GAME_MODES), std::end(GAME_MODES), mode);
+            if (m == std::end(GAME_MODES)) return "mode must be avatar, mouselook, flycam, captive or cursor";
+            s.mode = (U8)(m - std::begin(GAME_MODES));
+        }
+
+        std::string bad = parse_game_axes(args, "axes", GAME_AXES, s.axes);
+        if (bad.empty()) bad = parse_game_buttons(args, "buttons", s.buttons);
+        if (bad.empty()) bad = parse_game_axes(args, "mode_axes", game_mode_axis_count(s.mode), s.mode_axes);
+        if (!bad.empty()) return bad;
+        if (args.contains("mode_buttons"))
+            bad = parse_game_buttons(args, "mode_buttons", s.mode_buttons);
+        else
+            s.mode_buttons = s.buttons;
+        if (!bad.empty()) return bad;
+        if (s.axes.empty() && !s.buttons && s.mode_axes.empty() && !s.mode_buttons)
+            return "provide at least one axis or button";
+        return std::string();
+    }
+
+    U8 g_game_packet = 0;
+
+    // This build has no prehashed names for GameControlData, so it goes out by name.
+    bool send_game_control(const GameState& s, bool release)
     {
         LLViewerRegion* region = gAgent.getRegion();
         if (!region) return false;
         LLMessageSystem* msg = gMessageSystem;
-        msg->newMessage("GameControlInput");
+        msg->newMessage("GameControlData");
         msg->nextBlock("AgentData");
         msg->addUUID("AgentID", gAgent.getID());
         msg->addUUID("SessionID", gAgent.getSessionID());
-        for (const GameAxis& a : axes)
+        msg->addU8("Packet", g_game_packet++);
+        msg->addU8("ActionMode", s.mode);
+        if (!release)
         {
-            msg->nextBlock("AxisData");
-            msg->addU8("Index", a.index);
-            msg->addS16("Value", release ? (S16)0 : a.value);
-        }
-        if (!release && !buttons.empty())
-        {
-            msg->nextBlock("ButtonData");
-            msg->addBinaryData("Data", buttons.data(), (S32)buttons.size());
+            for (S16 v : s.axes)
+            {
+                msg->nextBlock("Axes");
+                msg->addS16("Value", v);
+            }
+            if (s.buttons)
+            {
+                msg->nextBlock("Buttons");
+                msg->addU32("Flags", s.buttons);
+            }
+            for (S16 v : s.mode_axes)
+            {
+                msg->nextBlock("ModeAxes");
+                msg->addS16("Value", v);
+            }
+            if (s.mode_buttons)
+            {
+                msg->nextBlock("ModeButtons");
+                msg->addU32("Flags", s.mode_buttons);
+            }
         }
         region->sendMessage();
         return true;
+    }
+
+    // true / false once the region's simulator features have arrived; null before.
+    boost::json::value region_game_control_enabled()
+    {
+        LLViewerRegion* region = gAgent.getRegion();
+        if (!region || !region->simulatorFeaturesReceived()) return nullptr;
+        LLSD features;
+        region->getSimulatorFeatures(features);
+        return features.has("GameControlEnabled") && features["GameControlEnabled"].asBoolean();
     }
 
     bool g_game_control_active = false;
@@ -1778,11 +1857,9 @@ namespace
     class GameControlJob : public idmcp_obj::Job
     {
     public:
-        GameControlJob(const IDMCPCallPtr& call, std::vector<GameAxis> axes, std::vector<U8> buttons,
-                       S32 hold_ms, boost::json::object result)
+        GameControlJob(const IDMCPCallPtr& call, GameState state, S32 hold_ms, boost::json::object result)
             : Job(call, hold_ms / 1000.0 + 5.0),
-              mAxes(std::move(axes)),
-              mButtons(std::move(buttons)),
+              mState(std::move(state)),
               mReleaseAt(LLTimer::getTotalSeconds() + hold_ms / 1000.0),
               mLastSent(LLTimer::getTotalSeconds()),
               mResult(std::move(result))
@@ -1799,18 +1876,17 @@ namespace
                 return;
             }
             if (now - mLastSent < GAME_CONTROL_RESEND_SECS) return;
-            if (send_game_control(mAxes, mButtons, false)) mLastSent = now;
+            if (send_game_control(mState, false)) mLastSent = now;
         }
 
         void teardown() override
         {
             g_game_control_active = false;
-            send_game_control(mAxes, mButtons, true);
+            send_game_control(mState, true);
         }
 
     private:
-        std::vector<GameAxis> mAxes;
-        std::vector<U8>       mButtons;
+        GameState             mState;
         F64                   mReleaseAt;
         F64                   mLastSent;
         boost::json::object   mResult;
@@ -2358,17 +2434,20 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "agent.gameControl";
         t.description =
-            "Send game controller input for {\"hold_ms\"} (up to 60000), then release it: "
-            "{\"axes\":[{index, value}]} with values from -1 to 1, and {\"buttons\"} as pressed button "
-            "numbers from 0 to 31. Regions that don't support game controllers ignore it.";
+            "Send game controller input for {\"hold_ms\"} (up to 60000), then release it. "
+            "{\"axes\":[{index, value}]} sets the controller's axes 0-5 (left X/Y, right X/Y, left and "
+            "right trigger) from -1 to 1, and {\"buttons\"} lists pressed buttons 0-31. {\"mode\"} is "
+            "avatar, mouselook, flycam, captive or cursor (default: from what the avatar is doing); "
+            "{\"mode_axes\"} and {\"mode_buttons\"} set that mode's movement values (mode_buttons "
+            "defaults to buttons). The result's region_game_control_enabled says whether the region "
+            "accepts controller input (null while unknown).";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"axes":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer","minimum":0,"maximum":255},"value":{"type":"number","minimum":-1,"maximum":1}},"required":["index","value"],"additionalProperties":false}},"buttons":{"type":"array","items":{"type":"integer","minimum":0,"maximum":31}},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["hold_ms"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"axes":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer","minimum":0,"maximum":5},"value":{"type":"number","minimum":-1,"maximum":1}},"required":["index","value"],"additionalProperties":false}},"buttons":{"type":"array","items":{"type":"integer","minimum":0,"maximum":31}},"mode":{"type":"string","enum":["avatar","mouselook","flycam","captive","cursor"]},"mode_axes":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer","minimum":0,"maximum":6},"value":{"type":"number","minimum":-1,"maximum":1}},"required":["index","value"],"additionalProperties":false}},"mode_buttons":{"type":"array","items":{"type":"integer","minimum":0,"maximum":31}},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["hold_ms"],"additionalProperties":false})");
         t.timeout = CONTROL_MAX_HOLD_MS / 1000.0 + 10.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            std::vector<GameAxis> axes;
-            std::vector<U8>       buttons;
-            const std::string bad = parse_game_control(args, axes, buttons);
+            GameState state;
+            const std::string bad = parse_game_control(args, state);
             if (!bad.empty())
             {
                 idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, bad);
@@ -2388,18 +2467,20 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                 idmcp_tool_err(call, IDMCP_ERR_BUSY, "controller input is already being held");
                 return;
             }
-            if (!send_game_control(axes, buttons, false))
+            if (!send_game_control(state, false))
             {
                 idmcp_tool_err(call, IDMCP_ERR_NOT_LOGGED_IN, "not connected to a region");
                 return;
             }
 
             boost::json::object result;
-            result["axes"]    = (S64)axes.size();
-            result["buttons"] = (S64)buttons.size();
-            result["held_ms"] = hold_ms;
-            idmcp_obj::Job::launch(std::make_shared<GameControlJob>(call, std::move(axes), std::move(buttons),
-                                                                    hold_ms, std::move(result)));
+            result["mode"]         = GAME_MODES[state.mode];
+            result["buttons"]      = state.buttons;
+            result["mode_buttons"] = state.mode_buttons;
+            result["held_ms"]      = hold_ms;
+            result["region_game_control_enabled"] = region_game_control_enabled();
+            idmcp_obj::Job::launch(std::make_shared<GameControlJob>(call, std::move(state), hold_ms,
+                                                                    std::move(result)));
         };
         reg.add(std::move(t));
     }
