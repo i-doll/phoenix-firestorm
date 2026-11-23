@@ -716,8 +716,11 @@ namespace
     class AttachWorldJob : public Job
     {
     public:
-        AttachWorldJob(const IDMCPCallPtr& call, const LLUUID& object_id, const std::string& point, F32 distance)
-            : Job(call, ATTACH_WORLD_LIMIT), mObjectId(object_id), mPoint(point), mDistance(distance) {}
+        AttachWorldJob(const IDMCPCallPtr& call, LLViewerObject* root, const std::string& point, F32 distance)
+            : Job(call, ATTACH_WORLD_LIMIT), mObjectId(root->getID()), mPoint(point), mDistance(distance)
+        {
+            for (LLViewerObject* prim : linksOf(root)) mPrimIds.push_back(prim->getID());   // <ID> headless
+        }
 
     protected:
         void tick(F64) override
@@ -729,6 +732,7 @@ namespace
             if (o->getAttachmentItemID().notNull()) out["item_id"] = o->getAttachmentItemID().asString();
             const std::string pt = attachPointName(o);
             out["point"] = pt.empty() ? mPoint : pt;
+            for (const LLUUID& id : mPrimIds) idmcp_headless::ledgerRemove(id);   // <ID> headless
             succeed(std::move(out));
         }
 
@@ -751,9 +755,10 @@ namespace
         }
 
     private:
-        LLUUID      mObjectId;
-        std::string mPoint;
-        F32         mDistance = 0.f;
+        LLUUID              mObjectId;
+        std::string         mPoint;
+        F32                 mDistance = 0.f;
+        std::vector<LLUUID> mPrimIds;   // <ID> headless
     };
 
     // Packed like LLSelectMgr::sendAttach (llselectmgr.cpp:5340-5383) for one root.
@@ -805,7 +810,7 @@ namespace
         const F32 distance = (F32)dist_vec(root->getPositionGlobal(), gAgent.getPositionGlobal());
         // The request gate ran this frame, so it is the commit check.
         send_attach(root, attach_point);
-        Job::launch(std::make_shared<AttachWorldJob>(call, root->getID(), pt ? pt->getName() : std::string(), distance));
+        Job::launch(std::make_shared<AttachWorldJob>(call, root, pt ? pt->getName() : std::string(), distance));
     }
 
     void run_attach(const boost::json::object& args, const IDMCPCallPtr& call)
@@ -874,23 +879,27 @@ namespace
     constexpr F64 TAKE_LIMIT       = 30.0;   // spec: 30 s
     constexpr F64 TAKE_PROPS_LIMIT = 10.0;
 
-    IDMCPGateResult rlv_take(LLViewerObject* root)
+    // The pie menu can't open on an object @interact blocks (llviewerwindow.cpp
+    // pick filter), so both items also check it.
+    IDMCPGateResult rlv_take(LLViewerObject* root, bool copy)
     {
-        IDMCPGateResult g = rlvEdit(root);
-        if (!g.allowed) return g;
-        g = IDMCPRlvGate::checkBehaviour(RLV_BHVR_REZ, "rez");
-        if (!g.allowed) return g;
-        // As handle_take_copy: no taking the object you sit on while you can't stand.
-        if (IDMCPRlvGate::isEnabled() && root && agentSittingOn(root) && !RlvActions::canStand())
-        {
-            return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
-        }
-        return g;
+        if (!IDMCPRlvGate::isEnabled() || !root) return IDMCPGateResult();
+        if (!RlvActions::canInteract(root)) return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
+        if (!copy) return rlvDeleteOrReturn(root);
+        // handle_take_copy: no copying the object you sit on while you can't stand.
+        if (agentSittingOn(root) && !RlvActions::canStand()) return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
+        return IDMCPGateResult();
     }
 
     IDMCPGateResult gate_take(const boost::json::object& args, IDMCPGatePhase)
     {
-        return rlv_take(findRoot(args));
+        return rlv_take(findRoot(args), argBool(args, "copy", false));
+    }
+
+    // handle_take's checks on a destination folder.
+    bool usable_folder(const LLUUID& id)
+    {
+        return id.notNull() && gInventory.getCategory(id) && !inLibrary(id) && !inTrash(id);
     }
 
     // A folder UUID or well-known name; null when unusable. Default: Objects.
@@ -901,15 +910,15 @@ namespace
         if (k == "root" || k == "my_inventory")  return gInventory.getRootFolderID();
         if (!isUuid(s)) return LLUUID::null;
         const LLUUID id(s);
-        if (!gInventory.getCategory(id) || inLibrary(id) || inTrash(id)) return LLUUID::null;
-        return id;
+        return usable_folder(id) ? id : LLUUID::null;
     }
 
     class TakeJob : public Job
     {
     public:
-        TakeJob(const IDMCPCallPtr& call, LLViewerObject* root, const LLUUID& folder, bool copy)
-            : Job(call, TAKE_LIMIT), mRootId(root->getID()), mFolder(folder), mCopy(copy) {}
+        // With use_origin, the folder the object was rezzed from replaces folder when it's usable.
+        TakeJob(const IDMCPCallPtr& call, LLViewerObject* root, const LLUUID& folder, bool copy, bool use_origin)
+            : Job(call, TAKE_LIMIT), mRootId(root->getID()), mFolder(folder), mCopy(copy), mUseOrigin(use_origin) {}
 
         void begin()
         {
@@ -988,8 +997,16 @@ namespace
                 return;
             }
             mName = pr->name;   // the new item takes the object's name
+            bool unknown = false;
+            const std::string why = takeRefusal(root, pr, mCopy, unknown);
+            if (!why.empty())
+            {
+                fail(IDMCP_ERR_PERMISSION, why);
+                return;
+            }
             // Commit point: a restriction may have arrived during the wait.
-            if (failIfDenied(rlv_take(root))) return;
+            if (failIfDenied(rlv_take(root, mCopy))) return;
+            if (mUseOrigin && usable_folder(pr->folder_id)) mFolder = pr->folder_id;
             LLInventoryModel::cat_array_t*  cats  = nullptr;
             LLInventoryModel::item_array_t* items = nullptr;
             gInventory.getDirectDescendentsOf(mFolder, cats, items);
@@ -1009,6 +1026,7 @@ namespace
         LLUUID           mRootId;
         LLUUID           mFolder;
         bool             mCopy = false;
+        bool             mUseOrigin = false;
         bool             mSent = false;
         F64              mPropsUntil = 0.0;
         std::string      mName;
@@ -1020,27 +1038,32 @@ namespace
         Target t;
         if (!resolve(args, call, t)) return;
         LLViewerObject* root = t.root;
+        const bool copy = argBool(args, "copy", false);
         if (root->isAttachment())
         {
             idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
                            "worn attachments can't be taken; detach them with appearance.detachItems");
             return;
         }
-        if (!root->permYouOwner())
+        bool unknown = false;
+        std::string why = takeRefusal(root, nullptr, copy, unknown);
+        if (!why.empty())
         {
-            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "you can only take objects you own");
+            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, why);
             return;
         }
-        const bool copy = argBool(args, "copy", false);
-        if (copy && !root->permCopy())
+        // handle_take asks first (ConfirmObjectTake*) for these.
+        if (!copy && !argBool(args, "confirm", false))
         {
-            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "the object is no-copy; take it without copy:true");
-            return;
-        }
-        if (!copy && root->isPermanentEnforced())
-        {
-            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "the object is a permanent pathfinding object and can't be taken");
-            return;
+            const char* ask = !root->permYouOwner() ? "you don't own the object"
+                            : !root->permMove()     ? "the object is locked"
+                                                    : nullptr;
+            if (ask)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                               std::string(ask) + "; the viewer would ask before taking it, so pass confirm:true to take it");
+                return;
+            }
         }
         const std::string folder_arg = argStr(args, "folder");
         LLUUID folder = resolve_take_folder(folder_arg);
@@ -1049,13 +1072,15 @@ namespace
             idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "folder not found: " + folder_arg);
             return;
         }
-        std::string why;
+        const LLUUID default_folder = folder;
         if (!idmcp_headless::applyDest(!folder_arg.empty(), folder, why))
         {
             idmcp_tool_err(call, IDMCP_ERR_PERMISSION, why);
             return;
         }
-        auto job = std::make_shared<TakeJob>(call, root, folder, copy);
+        // handle_take_copy always uses Objects; headless keeps its run folder.
+        const bool use_origin = !copy && folder_arg.empty() && folder == default_folder;
+        auto job = std::make_shared<TakeJob>(call, root, folder, copy, use_origin);
         Job::launch(job);
         job->begin();
     }
@@ -1198,21 +1223,11 @@ namespace
 
     constexpr F64 DUPLICATE_LIMIT = 10.0;
 
-    // LLSelectMgr::selectDuplicate's rlvCanDeleteOrReturn check, naming the
-    // restriction that applies, then the rez checks.
+    // LLSelectMgr::selectDuplicate's rlvCanDeleteOrReturn check, then the rez checks.
     IDMCPGateResult rlv_duplicate(const LLViewerObject* root)
     {
-        if (IDMCPRlvGate::isEnabled() && root && !rlvCanDeleteOrReturn(root))
-        {
-            const IDMCPGateResult g = rlvEdit(root);
-            if (!g.allowed) return g;
-            if (RlvActions::hasBehaviour(RLV_BHVR_UNSIT) && agentSittingOn(root))
-            {
-                return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
-            }
-            if (RlvActions::hasBehaviour(RLV_BHVR_REZ)) return IDMCPRlvGate::deny(RLV_BHVR_REZ, "rez");
-            return IDMCPRlvGate::deny(RLV_BHVR_EDIT, "edit");
-        }
+        const IDMCPGateResult g = rlvDeleteOrReturn(root);
+        if (!g.allowed) return g;
         return rlv_rez();
     }
 
@@ -1355,9 +1370,68 @@ namespace
     }
 }
 
-IDMCPGateResult idmcp_obj::rlvTakeGate(LLViewerObject* root)   // <ID> headless
+IDMCPGateResult idmcp_obj::rlvTakeGate(LLViewerObject* root, bool copy)   // <ID> headless
 {
-    return rlv_take(root);
+    return rlv_take(root, copy);
+}
+
+IDMCPGateResult idmcp_obj::rlvDeleteOrReturn(const LLViewerObject* root)
+{
+    if (IDMCPRlvGate::isEnabled() && root && !rlvCanDeleteOrReturn(root))
+    {
+        const IDMCPGateResult g = rlvEdit(root);
+        if (!g.allowed) return g;
+        if (RlvActions::hasBehaviour(RLV_BHVR_UNSIT) && agentSittingOn(root))
+        {
+            return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
+        }
+        if (RlvActions::hasBehaviour(RLV_BHVR_REZ)) return IDMCPRlvGate::deny(RLV_BHVR_REZ, "rez");
+        return IDMCPRlvGate::deny(RLV_BHVR_EDIT, "edit");
+    }
+    return IDMCPGateResult();
+}
+
+IDMCPGateResult idmcp_obj::rlvWorldAttach(LLViewerObject* root)
+{
+    return rlv_attach_world(root, nullptr, false);
+}
+
+// enable_take and get_derezzable_objects (llviewermenu.cpp:7260, :6663) for Take;
+// enable_object_take_copy and the copy branch of get_derezzable_objects for Take Copy.
+std::string idmcp_obj::takeRefusal(LLViewerObject* root, const Props* p, bool copy, bool& unknown)
+{
+    unknown = false;
+    if (!root || root->isDead()) return "object not found or out of range";
+    if (root->isAttachment())
+    {
+        return copy ? "worn attachments can't be copied this way"
+                    : "worn attachments can't be taken; detach them with appearance.detachItems";
+    }
+    if (copy)
+    {
+        if (!root->permCopy()) return "the object is no-copy";
+        if (root->permYouOwner()) return std::string();
+        if (!p)
+        {
+            unknown = true;
+            return std::string();
+        }
+        if (!propsPermissions(*p).allowTransferTo(gAgent.getID())) return "the object isn't transferable to you";
+        return std::string();
+    }
+    if (agentSittingOn(root)) return "you're sitting on the object; stand up first";
+    if (root->isPermanentEnforced()) return "the object is a permanent pathfinding object and can't be taken";
+    if (root->permYouOwner()) return std::string();
+    if (!p)
+    {
+        unknown = true;
+        return std::string();
+    }
+    if (!(propsPermissions(*p).allowTransferTo(gAgent.getID()) && root->permModify()))
+    {
+        return "you don't own the object, and it isn't both transferable to you and modifiable";
+    }
+    return std::string();
 }
 
 std::string idmcp_obj::worldAttachRefusal(LLViewerObject* root)
@@ -1509,14 +1583,19 @@ void idmcp_register_rez_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "object.take";
         t.description =
-            "Take a rezzed object you own back into inventory. {\"object_id\"}*; "
-            "{\"copy\"} (default false) takes a copy and leaves the object in place; "
-            "{\"folder\"}: a folder UUID, \"objects\" (default) or \"root\". Waits up to 30 s "
-            "and returns {item_id, name, folder_id, copy}. Worn attachments aren't taken; "
-            "detach them instead. Blocked by RLV @edit, @editobj, @editworld, @interact, @rez, "
-            "and @unsit while you sit on the object.";
+            "Take a rezzed object into inventory, like the pie menu's Take, or a copy of it with "
+            "{\"copy\":true} (Take Copy), which leaves the object in place. {\"object_id\"}*. Take works on "
+            "objects you own, or that are transferable to you and modifiable; Take Copy on copyable "
+            "objects transferable to you. Taking an object you don't own, or a locked one, needs "
+            "{\"confirm\":true}, as the viewer would ask first. {\"folder\"}: a folder UUID, \"objects\" or "
+            "\"root\"; by default Take uses the folder the object was rezzed from when you still have "
+            "it, else Objects, and Take Copy uses Objects. Waits up to 30 s and returns {item_id, name, "
+            "folder_id, copy}. Worn attachments aren't taken; detach them instead. Take is blocked by "
+            "RLV @edit, @editobj, @editworld, @rez, @interact, and @unsit while you sit on the object; "
+            "Take Copy only by @interact, and @unsit while you sit on the object.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"},"copy":{"type":"boolean"},)"
+            R"("confirm":{"type":"boolean"},)"
             R"("folder":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
         t.gate    = gate_take;
         t.timeout = 45.0;

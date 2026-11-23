@@ -23,6 +23,7 @@
 #include "llworld.h"                // region min/max prim scale
 #include "llevents.h"               // LLEventPumps, LLTempBoundListener
 #include "llinventorymodel.h"       // gInventory
+#include "llsaleinfo.h"
 #include "llselectmgr.h"            // UPD_* constants only; no selection calls
 #include "lltextureentry.h"
 #include "lltimer.h"
@@ -307,6 +308,15 @@ namespace idmcp_obj
         o["everyone"]   = maskJson(p.everyone);
         o["next_owner"] = maskJson(p.next_owner);
         return o;
+    }
+
+    // As LLSelectMgr::processObjectProperties fills a node's permissions.
+    LLPermissions propsPermissions(const Props& p)
+    {
+        LLPermissions perm;
+        perm.init(p.creator_id, p.owner_id, p.last_owner_id, p.group_id);
+        perm.initMasks(p.base, p.owner, p.everyone, p.group, p.next_owner);
+        return perm;
     }
 
     boost::json::object itemJson(const LLViewerInventoryItem* item)
@@ -609,6 +619,16 @@ namespace idmcp_obj
             msg->getU32Fast(_PREHASH_ObjectData, _PREHASH_NextOwnerMask, p.next_owner, i);
             msg->getStringFast(_PREHASH_ObjectData, _PREHASH_Name, p.name, i);
             msg->getStringFast(_PREHASH_ObjectData, _PREHASH_Description, p.description, i);
+            msg->getStringFast(_PREHASH_ObjectData, _PREHASH_TouchName, p.touch_name, i);
+            msg->getStringFast(_PREHASH_ObjectData, _PREHASH_SitName, p.sit_name, i);
+            msg->getUUIDFast(_PREHASH_ObjectData, _PREHASH_FolderID, p.folder_id, i);
+            msg->getUUIDFast(_PREHASH_ObjectData, _PREHASH_FromTaskID, p.from_task_id, i);
+            msg->getU8Fast(_PREHASH_ObjectData, _PREHASH_SaleType, p.sale_type, i);
+            msg->getS32Fast(_PREHASH_ObjectData, _PREHASH_SalePrice, p.sale_price, i);
+            msg->getUUIDFast(_PREHASH_ObjectData, _PREHASH_CreatorID, p.creator_id, i);
+            msg->getUUIDFast(_PREHASH_ObjectData, _PREHASH_GroupID, p.group_id, i);
+            msg->getUUIDFast(_PREHASH_ObjectData, _PREHASH_LastOwnerID, p.last_owner_id, i);
+            msg->getS32Fast(_PREHASH_ObjectData, _PREHASH_OwnershipCost, p.ownership_cost, i);
             p.seq = ++g_props_seq;
             g_props[p.object_id] = std::move(p);
         }
@@ -934,6 +954,207 @@ namespace
         Target t;
         if (!resolve(args, call, t)) return;
         auto job = std::make_shared<GetJob>(call, t.root, argBool(args, "faces", false));
+        Job::launch(job);
+        job->begin();
+    }
+
+    // ---- object.menuState --------------------------------------------------------
+
+    boost::json::object menu_entry(const std::string& refusal)
+    {
+        boost::json::object o;
+        o["enabled"] = refusal.empty();
+        if (!refusal.empty()) o["reason"] = refusal;
+        return o;
+    }
+
+    boost::json::object menu_unknown()
+    {
+        boost::json::object o;
+        o["enabled"] = false;
+        o["unknown"] = true;
+        o["reason"]  = "the region didn't send the object's properties in time";
+        return o;
+    }
+
+    std::string rlv_refusal(const IDMCPGateResult& g)
+    {
+        return g.allowed ? std::string() : rlvErrorMessage(g);
+    }
+
+    // The pie menu's enable checks (llviewermenu.cpp), for one object instead of the selection.
+    class MenuStateJob : public Job
+    {
+    public:
+        MenuStateJob(const IDMCPCallPtr& call, LLViewerObject* prim)
+            : Job(call, GET_LIMIT), mPrimId(prim->getID()), mRootId(prim->getRootEdit()->getID()) {}
+
+        void begin()
+        {
+            mPropsUntil = LLTimer::getTotalSeconds() + PROPS_LIMIT;
+            requestProps({ gObjectList.findObject(mRootId) });
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            LLViewerObject* root = gObjectList.findObject(mRootId);
+            if (!prim || prim->isDead() || !root || root->isDead())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            const Props* pr = props(mRootId);
+            if (!pr && now < mPropsUntil)
+            {
+                if (now - mPropsAskedAt >= 1.0) requestProps({ root });
+                return;
+            }
+            succeed(describe(prim, root, pr));
+        }
+
+    private:
+        boost::json::object describe(LLViewerObject* prim, LLViewerObject* root, const Props* pr) const
+        {
+            const bool rlv = IDMCPRlvGate::isEnabled();
+            // llviewerwindow.cpp: under @interact the pie menu doesn't open on world objects.
+            const std::string interact =
+                (rlv && !RlvActions::canInteract(root)) ? std::string("blocked by RLV restriction @interact") : std::string();
+            auto entry = [&interact](const std::string& refusal)
+            {
+                return menu_entry(!interact.empty() ? interact : refusal);
+            };
+            LLViewerObject* parent = dynamic_cast<LLViewerObject*>(prim->getParent());
+            const bool buy_rlv_ok = !rlv || RlvActions::canBuyObject(root->getID());
+            boost::json::object o;
+            o["object_id"] = root->getID().asString();
+
+            // enable_object_touch
+            {
+                std::string why;
+                if (!(prim->flagHandleTouch() || (parent && parent->flagHandleTouch()))) why = "the object has no touch script";
+                else if (rlv && !RlvActions::canTouch(prim))                            why = "blocked by RLV touch restrictions";
+                o["touch"] = entry(why);
+            }
+            // enable_object_sit and is_object_sittable
+            {
+                std::string why;
+                if (agentSittingOn(root))                  why = "you're sitting on the object; the menu shows Stand Up instead";
+                else if (rlv && !RlvActions::canSit(prim)) why = "blocked by RLV sit restrictions";
+                o["sit"] = entry(why);
+            }
+            // Edit
+            {
+                std::string why = rlv_refusal(rlvEdit(root));
+                if (why.empty() && !root->permModify()) why = "you don't have modify permission on this object";
+                o["edit"] = entry(why);
+            }
+            // LLSelectMgr::canDoDelete and LLObjectSelection::getFirstDeleteableObject
+            {
+                std::string why;
+                if (root->isAttachment())             why = "worn attachments can't be deleted";
+                else if (root->isPermanentEnforced()) why = "the object is a permanent pathfinding object";
+                else if (!(root->permModify() || root->permYouOwner() || !root->permAnyOwner()))
+                    why = "you don't own the object or have modify permission on it";
+                else why = rlv_refusal(rlvDeleteOrReturn(root));
+                o["delete"] = entry(why);
+            }
+            // visible_take_object: enable_take, and the menu shows Buy instead for an object for sale
+            {
+                bool unknown = false;
+                std::string why = takeRefusal(root, pr, false, unknown);
+                if (why.empty() && !unknown && pr && !root->permYouOwner()
+                    && pr->sale_type != LLSaleInfo::FS_NOT && buy_rlv_ok)
+                {
+                    why = "the object is for sale; the menu shows Buy instead";
+                }
+                if (why.empty()) why = rlv_refusal(rlvTakeGate(root, false));
+                o["take"] = (unknown && why.empty() && interact.empty()) ? menu_unknown() : entry(why);
+            }
+            // enable_object_take_copy
+            {
+                bool unknown = false;
+                std::string why = takeRefusal(root, pr, true, unknown);
+                if (why.empty()) why = rlv_refusal(rlvTakeGate(root, true));
+                o["take_copy"] = (unknown && why.empty() && interact.empty()) ? menu_unknown() : entry(why);
+            }
+            // enable_buy_object and for_sale_selection
+            if (!pr && interact.empty())
+            {
+                o["buy"] = menu_unknown();
+            }
+            else
+            {
+                std::string why;
+                if (pr)
+                {
+                    if (root->permYouOwner())                 why = "you own the object; the menu shows Take instead";
+                    else if (pr->sale_type == LLSaleInfo::FS_NOT) why = "the object isn't for sale";
+                    else if (!(pr->owner & PERM_TRANSFER)
+                             || (!(pr->owner & PERM_COPY) && pr->sale_type == LLSaleInfo::FS_COPY))
+                        why = "the object is set for sale, but its permissions don't allow the sale";
+                    else if (!root->permAnyOwner())           why = "the object has no owner";
+                    else if (!buy_rlv_ok)                     why = "blocked by RLV restriction @buy";
+                }
+                o["buy"] = entry(why);
+            }
+            // enable_pay_object
+            {
+                std::string why;
+                if (!(prim->flagTakesMoney() || (parent && parent->flagTakesMoney()))) why = "the object doesn't take payments";
+                else if (!buy_rlv_ok)                                                 why = "blocked by RLV restriction @buy";
+                o["pay"] = entry(why);
+            }
+            // LLObjectEnableReturn and can_derez(DRD_RETURN_TO_OWNER)
+            {
+                std::string why = root->isAttachment() ? std::string("worn attachments can't be returned")
+                                                       : rlv_refusal(rlvDeleteOrReturn(root));
+                o["return"] = entry(why);
+            }
+            // Wear (Attach To, default point)
+            {
+                std::string why = worldAttachRefusal(root);
+                if (why.empty()) why = rlv_refusal(rlvWorldAttach(root));
+                o["wear"] = entry(why);
+            }
+            // enable_object_open and LLViewerObject::allowOpen
+            {
+                std::string why;
+                if (root->flagInventoryEmpty())                        why = "the object has no contents";
+                else if (!(root->permYouOwner() || root->permModify())) why = "you don't own the object or have modify permission on it";
+                else if (!root->allowOpen())
+                {
+                    why = rlv_refusal(rlvEdit(root));
+                    if (why.empty()) why = "blocked by RLV edit restrictions";
+                }
+                o["open"] = entry(why);
+            }
+            if (pr)
+            {
+                o["touch_text"] = pr->touch_name.empty() ? std::string("Touch") : pr->touch_name;
+                o["sit_text"]   = pr->sit_name.empty() ? std::string("Sit Here") : pr->sit_name;
+            }
+            else
+            {
+                o["touch_text"] = nullptr;
+                o["sit_text"]   = nullptr;
+                o["incomplete"] = true;
+            }
+            return o;
+        }
+
+        LLUUID mPrimId;
+        LLUUID mRootId;
+        F64    mPropsUntil = 0.0;
+    };
+
+    void run_menu_state(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        Target t;
+        if (!resolve(args, call, t)) return;
+        LLViewerObject* prim = gObjectList.findObject(LLUUID(argStr(args, "object_id")));
+        auto job = std::make_shared<MenuStateJob>(call, prim ? prim : t.root);
         Job::launch(job);
         job->begin();
     }
@@ -1721,6 +1942,23 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
             R"({"type":"object","properties":{"object_id":{"type":"string"},"faces":{"type":"boolean"}},"required":["object_id"],"additionalProperties":false})");
         t.timeout = 25.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_get(args, call); };
+        reg.add(std::move(t));
+    }
+
+    // object.menuState ---------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.menuState";
+        t.description =
+            "Report which pie menu items the viewer would enable for an object, and why each disabled "
+            "one is off, without selecting it. {\"object_id\"}* is the prim you would right-click. Returns "
+            "{object_id, touch, sit, edit, delete, take, take_copy, buy, pay, return, wear, open} as "
+            "{enabled, reason?}, plus touch_text and sit_text, the labels the menu shows. Entries that "
+            "need properties the region didn't send within 10 s have unknown:true, and the labels are null.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
+        t.timeout = 25.0;
+        t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_menu_state(args, call); };
         reg.add(std::move(t));
     }
 

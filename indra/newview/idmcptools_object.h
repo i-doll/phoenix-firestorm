@@ -92,8 +92,9 @@ namespace idmcp_obj
     S32 linkNumberOf(LLViewerObject* prim);   // 1-based; 0 when not found
     // DeRezObject for a single root (llviewermenu.cpp derez_objects).
     void sendDerez(LLViewerObject* root, EDeRezDestination dest, const LLUUID& folder);   // <ID> headless
-    // The RLV checks object.take applies to a root.
-    IDMCPGateResult rlvTakeGate(LLViewerObject* root);   // <ID> headless
+    // The RLV checks object.take applies to a root: the Take menu item's, or
+    // Take Copy's with copy.
+    IDMCPGateResult rlvTakeGate(LLViewerObject* root, bool copy = false);   // <ID> headless
 
     struct Target
     {
@@ -118,6 +119,10 @@ namespace idmcp_obj
     // Why the agent can't wear the rezzed object root, like the Build menu's
     // Attach To; empty when it can. RLV is not checked here.
     std::string worldAttachRefusal(LLViewerObject* root);
+    // The RLV checks for wearing the rezzed object root on its default point.
+    IDMCPGateResult rlvWorldAttach(LLViewerObject* root);
+    // rlvCanDeleteOrReturn, naming the restriction that applies.
+    IDMCPGateResult rlvDeleteOrReturn(const LLViewerObject* root);
 
     // ---- RLV ---------------------------------------------------------------------
     // RlvActions::canEdit (@edit, @editobj, @editattach, @editworld) plus
@@ -154,9 +159,24 @@ namespace idmcp_obj
         U32         next_owner = 0;
         std::string name;
         std::string description;
+        std::string touch_name;
+        std::string sit_name;
+        LLUUID      folder_id;      // the agent folder the object was rezzed from
+        LLUUID      from_task_id;
+        U8          sale_type      = 0;   // LLSaleInfo::EForSale
+        S32         sale_price     = 0;
+        LLUUID      creator_id;
+        LLUUID      group_id;
+        LLUUID      last_owner_id;
+        S32         ownership_cost = 0;
         U64         seq = 0;   // arrival order across all replies
     };
     boost::json::object permsJson(const Props& p);
+    LLPermissions       propsPermissions(const Props& p);
+    // Why the Take menu item (or Take Copy, with copy) would be disabled for
+    // root, RLV aside; empty when allowed. Sets unknown, and returns empty, when
+    // the answer needs p and p is null.
+    std::string takeRefusal(LLViewerObject* root, const Props* p, bool copy, bool& unknown);
     // Chained from idmcp::onObjectProperties (idmcptools_avatars.cpp). Stores
     // replies only while an object job is running.
     void onObjectProperties(LLMessageSystem* msg);
