@@ -1511,6 +1511,7 @@ namespace
             LLViewerObject* root = gObjectList.findObject(mRootId);
             if (!root || root->isDead())
             {
+                if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
                 fail(IDMCP_ERR_NOT_FOUND, "the object is gone");
                 return;
             }
@@ -1520,7 +1521,7 @@ namespace
                 mLastPilot = now;
             }
             LLViewerObject* seat = agent_seat();
-            if (seat && seat->getRootEdit() == root && (!mWantLink || seat->getID() == mPrimId) && moved(seat))
+            if (on_target(seat) && moved(seat))
             {
                 answer(seat);
                 return;
@@ -1530,23 +1531,46 @@ namespace
             if (now >= until)
             {
                 if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
-                answer(seat);
+                if (mWasOnLinkset && seat && seat->getID() == mStartSeatId)
+                {
+                    answer(seat);
+                    return;
+                }
+                boost::json::object data = state(seat);
+                std::string msg;
+                if (!seat)
+                    msg = (isAgentAvatarValid() && gAgentAvatarp->isSitting()) ? "the sit didn't land: you are sitting on the ground"
+                                                                               : "the sit didn't land: you are not sitting";
+                else if (seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId)
+                    msg = llformat("the sit didn't land on link %d: you are on link %d (seat_id %s)",
+                                   idmcp_obj::linkNumberOf(gObjectList.findObject(mPrimId)),
+                                   idmcp_obj::linkNumberOf(seat), seat->getID().asString().c_str());
+                else
+                    msg = "the sit didn't land: you are seated on another object (seat_id " + seat->getID().asString() + ")";
+                fail(IDMCP_ERR_TIMEOUT, msg, std::move(data));
             }
         }
 
         void teardown() override { --g_sits_in_flight; }
 
     private:
+        bool on_target(LLViewerObject* seat) const
+        {
+            return seat && seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId
+                && (!mWantLink || seat->getID() == mPrimId);
+        }
+
         bool moved(LLViewerObject* seat) const
         {
             return !mWasOnLinkset || seat->getID() != mStartSeatId
                 || dist_vec(gAgentAvatarp->getPosition(), mStartLocal) > SIT_MOVED_M;
         }
 
-        void answer(LLViewerObject* seat)
+        boost::json::object state(LLViewerObject* seat) const
         {
             boost::json::object o;
             o["sitting"]   = isAgentAvatarValid() && gAgentAvatarp->isSitting();
+            o["on_target"] = on_target(seat);
             o["object_id"] = mPrimId.asString();
             if (seat)
             {
@@ -1556,7 +1580,12 @@ namespace
             }
             if (mWasOnLinkset) o["moved"] = seat && moved(seat);
             o["walked"] = mWalked;
-            succeed(o);
+            return o;
+        }
+
+        void answer(LLViewerObject* seat)
+        {
+            succeed(state(seat));
         }
 
         F64       mStart;
@@ -1953,8 +1982,9 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             "the prim's own frame or {\"position\"}:[x,y,z] in region metres. Also switches "
             "seats while seated. {\"ground\":true} without an object sits on the ground, "
             "walking to {\"position\"} first when given. Waits up to 5s, or 30s when the "
-            "avatar walks to the seat, and returns {sitting, object_id, seat_id, link, walked}, "
+            "avatar walks to the seat, and returns {sitting, on_target, object_id, seat_id, link, walked}, "
             "plus {moved} when you were already on that object or {ground} for ground sits. "
+            "Errors with where you are when the sit doesn't land on the target. "
             "Blocked by RLV @sit, @unsit, @standtp, @sittp and @fartouch.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer","minimum":1},"offset":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"ground":{"type":"boolean"}},"additionalProperties":false})");
