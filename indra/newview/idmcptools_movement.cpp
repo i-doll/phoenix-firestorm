@@ -982,22 +982,46 @@ namespace
         LLPickInfo pick;
         LLVector3  rlv_offset;   // touched point minus the prim's position (@fartouch)
         bool       surface = false;
+        std::string reason;      // why a requested st/position fell back to a face-only touch
     };
 
-    // The prim object.touch targets: object_id itself, or link N of its linkset.
-    // Null when not found.
-    LLViewerObject* touch_prim(const boost::json::object& args)
+    // The prim object.touch targets: id itself, or link N of its linkset. On
+    // failure returns null and sets code and err.
+    LLViewerObject* touch_prim(const boost::json::object& args, int& code, std::string& err, S32& link)
     {
-        const std::string sid = arg_str(args, "object_id");
-        if (!looks_like_uuid(sid)) return nullptr;
+        link = 0;
+        const std::string sid = arg_str(args, "id");
+        if (!looks_like_uuid(sid))
+        {
+            code = IDMCP_ERR_INVALID_PARAMS;
+            err  = "id must be an object UUID";
+            return nullptr;
+        }
         LLViewerObject* prim = gObjectList.findObject(LLUUID(sid));
-        if (!prim || prim->isDead() || prim->getPCode() != LL_PCODE_VOLUME) return nullptr;
+        if (!prim || prim->isDead() || prim->getPCode() != LL_PCODE_VOLUME)
+        {
+            code = IDMCP_ERR_NOT_FOUND;
+            err  = "object not found or out of range";
+            return nullptr;
+        }
         if (!arg_has(args, "link")) return prim;
         F64 n = 0.0;
-        if (!idmcp_obj::argNum(args, "link", n) || n != std::floor(n)) return nullptr;
+        if (!idmcp_obj::argNum(args, "link", n) || n != std::floor(n))
+        {
+            code = IDMCP_ERR_INVALID_PARAMS;
+            err  = "link must be an integer (1 = the root)";
+            return nullptr;
+        }
         const std::vector<LLViewerObject*> links = idmcp_obj::linksOf(prim->getRootEdit());
-        if (n < 1.0 || n > (F64)links.size()) return nullptr;
-        return links[(size_t)n - 1];
+        if (n < 1.0 || n > (F64)links.size())
+        {
+            code = IDMCP_ERR_INVALID_PARAMS;
+            err  = llformat("link %d is out of range: this object has %d links (see object.get)",
+                            (S32)n, (S32)links.size());
+            return nullptr;
+        }
+        link = (S32)n;
+        return links[(size_t)link - 1];
     }
 
     // Builds the touch on prim from args face / st / position. Returns why the
@@ -1033,7 +1057,11 @@ namespace
         {
             F32 st[2];
             if (!idmcp_obj::argNums(args, "st", 2, st)) return "st must be [s, t]";
-            if (!geometry_ready(prim)) return std::string();
+            if (!geometry_ready(prim))
+            {
+                out.reason = "the object's shape hasn't loaded yet";
+                return std::string();
+            }
             if (!surface_from_st(prim, out.pick.mObjectFace, LLVector2(st[0], st[1]), hit))
             {
                 return llformat("st [%g, %g] isn't on face %d", st[0], st[1], out.pick.mObjectFace);
@@ -1043,7 +1071,11 @@ namespace
         {
             F32 v[3];
             if (!idmcp_obj::argNums(args, "position", 3, v)) return "position must be [x, y, z]";
-            if (!geometry_ready(prim)) return std::string();
+            if (!geometry_ready(prim))
+            {
+                out.reason = "the object's shape hasn't loaded yet";
+                return std::string();
+            }
             if (hud)
             {
                 LLVector4a start, end;
@@ -1054,7 +1086,11 @@ namespace
             else
             {
                 LLViewerRegion* region = prim->getRegion();
-                if (!region) return std::string();
+                if (!region)
+                {
+                    out.reason = "the object's region isn't known";
+                    return std::string();
+                }
                 const LLVector3 target = region->getPosAgentFromRegion(LLVector3(v));
 
                 // From the camera, as a click would be, and inward from outside the
@@ -1147,7 +1183,10 @@ namespace
     IDMCPGateResult gate_touch(const boost::json::object& args, IDMCPGatePhase)
     {
         if (!IDMCPRlvGate::isEnabled()) return IDMCPGateResult();
-        LLViewerObject* prim = touch_prim(args);
+        int code = 0;
+        std::string err;
+        S32 link = 0;
+        LLViewerObject* prim = touch_prim(args, code, err, link);
         if (!prim) return IDMCPGateResult();
         Touch touch;
         build_touch(args, prim, touch);
@@ -1171,6 +1210,7 @@ namespace
         o["object_id"] = prim->getID().asString();
         o["face"]      = touch.pick.mObjectFace;
         o["surface"]   = touch.surface;
+        if (!touch.surface && !touch.reason.empty()) o["reason"] = touch.reason;
         if (touch.surface)
         {
             boost::json::array st, uv;
@@ -1691,17 +1731,18 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             "arrives through notifications.list. Blocked by RLV @touch* restrictions, "
             "@fartouch and @interact.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer","minimum":1},"face":{"type":"integer","minimum":0},"st":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["object_id"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"id":{"type":"string"},"link":{"type":"integer","minimum":1},"face":{"type":"integer","minimum":0},"st":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["id"],"additionalProperties":false})");
         t.gate    = gate_touch;
         t.timeout = TOUCH_MAX_HOLD_MS / 1000.0 + 10.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            idmcp_obj::Target target;
-            if (!idmcp_obj::resolve(args, call, target)) return;
-            LLViewerObject* prim = touch_prim(args);
+            int code = 0;
+            std::string err;
+            S32 link = 0;
+            LLViewerObject* prim = touch_prim(args, code, err, link);
             if (!prim)
             {
-                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object not found or out of range");
+                idmcp_tool_err(call, code, err);
                 return;
             }
 
@@ -1735,7 +1776,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             }
 
             boost::json::object result = touch_result(prim, touch);
-            if (target.link > 0) result["link"] = target.link;
+            if (link > 0) result["link"] = link;
 
             send_ObjectGrab_message(prim, touch.pick, grab_offset(prim));
             if (hold_ms <= 0)
