@@ -19,6 +19,18 @@
 #include "llclassifiedflags.h" // pack_classified_flags_request
 #include "rlvactions.h"
 
+#include "llremoteparcelrequest.h"
+#include "llslurl.h"
+#include "llevents.h"         // LLEventPumps, LLTempBoundListener
+#include "lltimer.h"          // LLTimer::getTotalSeconds
+#include "indra_constants.h"  // REGION_WIDTH_UNITS
+#include "v3dmath.h"
+#include "v3math.h"
+
+#include <memory>
+#include <set>
+#include <vector>
+
 namespace
 {
     std::string arg_str(const boost::json::object& args, const char* key)
@@ -423,6 +435,157 @@ void IDSearchModel::handlePeopleReply(LLMessageSystem* msg)
     idmcp_tool_ok(call, out);
 }
 
+namespace
+{
+    constexpr size_t PLACES_LOOKUP_MAX = 20;
+    constexpr F64    PLACES_LOOKUP_SECS = 5.0;
+
+    struct PlaceRow
+    {
+        boost::json::object json;
+        LLUUID              parcel_id;
+        bool                found = false;
+    };
+
+    struct PlacesWait;
+
+    class IDPlacesParcelObserver : public LLRemoteParcelInfoObserver
+    {
+    public:
+        explicit IDPlacesParcelObserver(PlacesWait* wait) : mWait(wait) {}
+        ~IDPlacesParcelObserver() override { unregisterAll(); }
+
+        void processParcelInfo(const LLParcelData& parcel_data) override;
+        void setParcelID(const LLUUID&) override {}
+        void setErrorStatus(S32, const std::string&) override {}
+
+        void track(const LLUUID& id)
+        {
+            mIds.insert(id);
+            LLRemoteParcelInfoProcessor::getInstance()->addObserver(id, this);
+        }
+
+        void unregisterAll()
+        {
+            if (LLRemoteParcelInfoProcessor::instanceExists())
+            {
+                for (const LLUUID& id : mIds)
+                {
+                    LLRemoteParcelInfoProcessor::getInstance()->removeObserver(id, this);
+                }
+            }
+            mIds.clear();
+        }
+
+        void release(const LLUUID& id)
+        {
+            if (mIds.erase(id) && LLRemoteParcelInfoProcessor::instanceExists())
+            {
+                LLRemoteParcelInfoProcessor::getInstance()->removeObserver(id, this);
+            }
+        }
+
+    private:
+        PlacesWait*      mWait;
+        std::set<LLUUID> mIds;
+    };
+
+    struct PlacesWait
+    {
+        IDMCPCallPtr                            call;
+        LLUUID                                  query_id;
+        std::vector<PlaceRow>                   rows;
+        std::unique_ptr<IDPlacesParcelObserver> obs;
+        F64                                     deadline = 0.0;
+        S32                                     awaiting = 0;
+        bool                                    done = false;
+    };
+    typedef std::shared_ptr<PlacesWait> PlacesWaitPtr;
+
+    std::vector<PlacesWaitPtr> g_places_waits;
+    LLTempBoundListener        g_places_tick;
+    bool                       g_places_tick_on = false;
+
+    void IDPlacesParcelObserver::processParcelInfo(const LLParcelData& d)
+    {
+        release(d.parcel_id);
+        for (PlaceRow& row : mWait->rows)
+        {
+            if (row.parcel_id != d.parcel_id || row.found)
+            {
+                continue;
+            }
+            row.found = true;
+            const S32 lx = ll_round(d.global_x) % REGION_WIDTH_UNITS;
+            const S32 ly = ll_round(d.global_y) % REGION_WIDTH_UNITS;
+            const S32 lz = ll_round(d.global_z);
+            row.json["region"] = d.sim_name;
+            row.json["global_position"] = boost::json::array{d.global_x, d.global_y, d.global_z};
+            row.json["local_position"]  = boost::json::array{lx, ly, lz};
+            row.json["slurl"] = LLSLURL(d.sim_name, LLVector3((F32)lx, (F32)ly, (F32)lz)).getSLURLString();
+        }
+        if (mWait->awaiting > 0)
+        {
+            --mWait->awaiting;
+        }
+    }
+
+    void finish_places(const PlacesWaitPtr& w)
+    {
+        if (w->done)
+        {
+            return;
+        }
+        w->done = true;
+        w->obs->unregisterAll();
+        boost::json::array arr;
+        for (PlaceRow& row : w->rows)
+        {
+            if (!row.found)
+            {
+                row.json["incomplete"] = true;
+            }
+            arr.push_back(std::move(row.json));
+        }
+        boost::json::object out;
+        out["results"]  = std::move(arr);
+        out["query_id"] = w->query_id.asString();
+        idmcp_tool_ok(w->call, out);
+    }
+
+    void places_tick()
+    {
+        const F64 now = LLTimer::getTotalSeconds();
+        for (auto it = g_places_waits.begin(); it != g_places_waits.end(); )
+        {
+            const PlacesWaitPtr& w = *it;
+            if (!w->done && (w->awaiting <= 0 || now >= w->deadline))
+            {
+                finish_places(w);
+            }
+            if (w->done)
+            {
+                it = g_places_waits.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
+    void ensure_places_tick()
+    {
+        if (g_places_tick_on)
+        {
+            return;
+        }
+        g_places_tick = LLEventPumps::instance().obtain("mainloop").listen(
+            "idmcp_search_places", [](const LLSD&) -> bool { places_tick(); return false; });
+        g_places_tick_on = true;
+    }
+}
+
 void IDSearchModel::handlePlacesReply(LLMessageSystem* msg)
 {
     LLUUID qid;
@@ -436,9 +599,11 @@ void IDSearchModel::handlePlacesReply(LLMessageSystem* msg)
     IDMCPCallPtr call = it->second.call;
     mPending.erase(it);
 
-    boost::json::array arr;
-    const S32 rows = msg->getNumberOfBlocks("QueryReplies");
-    for (S32 i = 0; i < rows; ++i)
+    auto w = std::make_shared<PlacesWait>();
+    w->call     = call;
+    w->query_id = qid;
+    const S32 nrows = msg->getNumberOfBlocks("QueryReplies");
+    for (S32 i = 0; i < nrows; ++i)
     {
         LLUUID parcel_id;
         std::string name;
@@ -453,19 +618,43 @@ void IDSearchModel::handlePlacesReply(LLMessageSystem* msg)
         {
             continue;
         }
-        boost::json::object o;
-        o["parcel_id"] = parcel_id.asString();
-        o["name"]      = name;
-        o["for_sale"]  = for_sale;
-        o["auction"]   = auction;
-        o["dwell"]     = dwell;
-        arr.push_back(std::move(o));
+        PlaceRow row;
+        row.parcel_id = parcel_id;
+        row.json["parcel_id"] = parcel_id.asString();
+        row.json["name"]      = name;
+        row.json["for_sale"]  = for_sale;
+        row.json["auction"]   = auction;
+        row.json["dwell"]     = dwell;
+        w->rows.push_back(std::move(row));
     }
 
-    boost::json::object out;
-    out["results"]  = std::move(arr);
-    out["query_id"] = qid.asString();
-    idmcp_tool_ok(call, out);
+    w->obs = std::make_unique<IDPlacesParcelObserver>(w.get());
+    std::set<LLUUID> requested;
+    for (size_t i = 0; i < w->rows.size() && i < PLACES_LOOKUP_MAX; ++i)
+    {
+        const LLUUID& id = w->rows[i].parcel_id;
+        if (requested.insert(id).second)
+        {
+            w->obs->track(id);
+            LLRemoteParcelInfoProcessor::getInstance()->sendParcelInfoRequest(id);
+        }
+    }
+    w->awaiting = (S32)requested.size();
+    w->deadline = LLTimer::getTotalSeconds() + PLACES_LOOKUP_SECS;
+
+    // weak_ptr: the wait holds the call, so a strong capture would be a cycle.
+    std::weak_ptr<PlacesWait> weak = w;
+    call->setCleanup([weak]()
+    {
+        if (auto p = weak.lock())
+        {
+            p->done = true;
+            p->obs->unregisterAll();
+        }
+    });
+
+    g_places_waits.push_back(w);
+    ensure_places_tick();
 }
 
 // ---------------------------------------------------------------------------
@@ -500,7 +689,7 @@ void idmcp_register_search_tools(IDMCPToolRegistry& reg)
         t.name = "search.places";
         t.description =
             "Search the Places directory. {\"query\"} (min 3 chars). Returns "
-            "matching parcels (name, dwell, for-sale). Blocked by RLV @showsearch.";
+            "matching parcels (name, dwell, for-sale, region, position, slurl). Blocked by RLV @showsearch.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false})");
         t.gate = gate_showsearch;
