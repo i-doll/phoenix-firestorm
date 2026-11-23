@@ -2306,37 +2306,50 @@ bool idmcp_obj::notecardToAsset(const boost::json::object& args, const std::stri
         if (current.importStream(iss)) items = current.getItems();
     }
 
+    // As LLEmbeddedItems::removeUnusedChars: items no marker points at are dropped and the rest renumbered.
     const std::string text = argStr(args, "text");
+    std::set<size_t> used;
     std::string out;
-    size_t pos = 0;
-    while (pos < text.size())
+    for (int pass = 0; pass < 2; ++pass)
     {
-        const size_t open = text.find("{{item:", pos);
-        if (open == std::string::npos) break;
-        size_t digits = open + 7, n = 0;
-        while (digits < text.size() && digits < open + 14 && std::isdigit((unsigned char)text[digits]))
+        std::map<size_t, size_t> renumber;
+        size_t next = 0;
+        for (size_t old : used) renumber[old] = next++;
+        out.clear();
+        size_t pos = 0;
+        while (pos < text.size())
         {
-            n = n * 10 + (size_t)(text[digits] - '0');
-            ++digits;
+            const size_t open = text.find("{{item:", pos);
+            if (open == std::string::npos) break;
+            size_t digits = open + 7, n = 0;
+            while (digits < text.size() && digits < open + 14 && std::isdigit((unsigned char)text[digits]))
+            {
+                n = n * 10 + (size_t)(text[digits] - '0');
+                ++digits;
+            }
+            if (digits == open + 7 || text.compare(digits, 2, "}}") != 0)
+            {
+                out.append(text, pos, open + 7 - pos);
+                pos = open + 7;
+                continue;
+            }
+            if (n >= items.size())
+            {
+                code  = IDMCP_ERR_INVALID_PARAMS;
+                error = "{{item:" + std::to_string(n) + "}} has no embedded item; the notecard has " +
+                        std::to_string(items.size());
+                return false;
+            }
+            out.append(text, pos, open - pos);
+            if (pass == 0) used.insert(n);
+            else out += wstring_to_utf8str(LLWString(1, LLTextEditor::FIRST_EMBEDDED_CHAR + (llwchar)renumber[n]));
+            pos = digits + 2;
         }
-        if (digits == open + 7 || text.compare(digits, 2, "}}") != 0)
-        {
-            out.append(text, pos, open + 7 - pos);
-            pos = open + 7;
-            continue;
-        }
-        if (n >= items.size())
-        {
-            code  = IDMCP_ERR_INVALID_PARAMS;
-            error = "{{item:" + std::to_string(n) + "}} has no embedded item; the notecard has " +
-                    std::to_string(items.size());
-            return false;
-        }
-        out.append(text, pos, open - pos);
-        out += wstring_to_utf8str(LLWString(1, LLTextEditor::FIRST_EMBEDDED_CHAR + (llwchar)n));
-        pos = digits + 2;
+        out.append(text, pos, std::string::npos);
     }
-    out.append(text, pos, std::string::npos);
+    std::vector<LLPointer<LLInventoryItem>> kept;
+    for (size_t old : used) kept.push_back(items[old]);
+    items.swap(kept);
 
     LLNotecard nc;
     nc.setItems(items);

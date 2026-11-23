@@ -408,8 +408,14 @@ namespace
             upload(std::string());
             return;
         }
-        idmcp_fetch_raw(item_id, LLAssetType::AT_NOTECARD, [call, upload](bool ok, std::string raw)
+        idmcp_fetch_raw(item_id, LLAssetType::AT_NOTECARD, [call, upload, args](bool ok, std::string raw)
         {
+            const IDMCPGateResult g = gate_viewnote(args, IDMCPGatePhase::Commit);
+            if (!g.allowed)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, idmcp_obj::rlvErrorMessage(g), idmcp_obj::rlvErrorData(g, "commit"));
+                return;
+            }
             if (!ok)
             {
                 idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND,
@@ -668,6 +674,7 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
             "notecard inside an object, {\"object_id\"} and {\"item\"} (its name or item_id), with "
             "{\"link\"} for one prim instead of the root. {\"embedded_item_ids\"} lists your inventory items to "
             "embed (full next-owner permissions); leave it out to keep the notecard's present items. "
+            "Items no {{item:N}} marker refers to are dropped. "
             "The notecard must be modifiable, and so must the object. Blocked by RLV @viewnote; inside an object also by @edit, @editobj, @editworld, "
             "@editattach, @interact or a locked attachment.";
         t.input_schema = boost::json::parse(
