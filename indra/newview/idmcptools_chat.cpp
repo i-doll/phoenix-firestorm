@@ -366,8 +366,9 @@ void idmcp_register_chat_tools(IDMCPToolRegistry& reg)
             "Say a message in-world on a chat channel. By default it goes via the "
             "LSL bridge (reaches scripted objects / RLV relays on any channel, incl. "
             "negative; sent from the bridge object, not your avatar). Set "
-            "{\"as_avatar\":true} to instead speak as YOUR avatar (channel 0 / "
-            "positive channels only) — use this for normal public chat. "
+            "{\"as_avatar\":true} to instead speak as YOUR avatar on any channel "
+            "at whisper/say/shout range; negative channels ignore volume and carry "
+            "at most 254 bytes. "
             "{\"channel\"} (integer), {\"message\"}, optional {\"type\"} "
             "whisper|say(default)|shout (range ~10/20/100m). To get a reply from a "
             "script/relay, chat.listen on the reply channel FIRST (as_avatar is "
@@ -396,24 +397,16 @@ void idmcp_register_chat_tools(IDMCPToolRegistry& reg)
                 idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "type must be whisper, say, or shout");
                 return;
             }
-            if (!bridge_chat_enabled())
-            {
-                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL,
-                               "bridge chat is disabled (set IDMCPBridgeChatEnabled)");
-                return;
-            }
 
             const S32  channel   = arg_int(args, "channel", 0);
             const bool as_avatar = arg_bool(args, "as_avatar", false);
 
             if (as_avatar)
             {
-                // Direct viewer chat — speaks as the avatar. Only channel 0 /
-                // positive (negative channels aren't chat-sendable by the viewer).
-                if (channel < 0)
+                if (channel < 0 && message.size() > 254)
                 {
                     idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
-                                   "as_avatar cannot use a negative channel; those require the bridge");
+                                   "negative-channel chat is limited to 254 bytes");
                     return;
                 }
                 const EChatType ct = (type == "whisper") ? CHAT_TYPE_WHISPER
@@ -424,11 +417,18 @@ void idmcp_register_chat_tools(IDMCPToolRegistry& reg)
                 boost::json::object o;
                 o["sent"]      = true;
                 o["as_avatar"] = true;
+                if (channel < 0) o["volume_applies"] = false;
                 idmcp_tool_ok(call, o);
                 return;
             }
 
             // Bridge path (default): sends from the bridge object, works on any channel.
+            if (!bridge_chat_enabled())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL,
+                               "bridge chat is disabled (set IDMCPBridgeChatEnabled)");
+                return;
+            }
             if (!FSLSLBridge::instance().canUseBridge())
             {
                 idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL,
