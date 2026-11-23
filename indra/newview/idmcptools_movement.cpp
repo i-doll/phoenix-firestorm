@@ -13,8 +13,8 @@
  * LLTempBoundListener sweep, as in idmcptools_avatars.cpp): teleport resolves off
  * LLViewerParcelMgr's finished/failed callbacks (state polling is ambiguous -
  * both success and failure return to TELEPORT_NONE); sit/stand poll isSitting().
- * object.touch is synchronous fire-and-forget (a grab immediately followed by a
- * degrab, per LLAgentListener::requestTouch). agent.getLocation is a pure read.
+ * object.touch is a grab immediately followed by a degrab, or a deferred hold
+ * (idmcp_obj::Job) that degrabs when it ends. agent.getLocation is a pure read.
  * All main-thread only. RLV-gated per the tokens noted on each tool.
  */
 
@@ -24,6 +24,7 @@
 #include "idmcptools.h"
 #include "idmcpserver.h"
 #include "idmcprlvgate.h"
+#include "idmcptools_object.h"
 
 #include "llagent.h"                 // gAgent: teleport*, standUp, getPosition*
 #include "llvoavatarself.h"          // gAgentAvatarp, isAgentAvatarValid
@@ -37,6 +38,13 @@
 #include "llinventorymodel.h"        // gInventory
 #include "llviewerwindow.h"          // LLPickInfo
 #include "lltoolgrab.h"              // send_ObjectGrab_message / send_ObjectDeGrab_message
+#include "llagentcamera.h"           // mHUDCurZoom
+#include "llviewercamera.h"
+#include "lldrawable.h"
+#include "llface.h"                  // surfaceToTexture
+#include "llvovolume.h"              // volumePositionToAgent
+#include "llvolume.h"                // LLVolumeFace
+#include "llviewerjointattachment.h"
 
 #include "rlvactions.h"
 #include "rlvhandler.h"              // gRlvHandler, RLV_BHVR_*
@@ -817,16 +825,449 @@ namespace
         return IDMCPGateResult();
     }
 
+    // ---- touching a point on a prim ------------------------------------------
+
+    constexpr S32 TOUCH_MAX_HOLD_MS = 60000;
+    constexpr F32 HUD_RAY_DEPTH     = 1024.f;
+
+    // HUD drawables only intersect while the HUD render type is on, which the
+    // pipeline enables only for its HUD pass (as lineSegmentIntersectInHUD does).
+    struct HudRenderScope
+    {
+        explicit HudRenderScope(bool hud)
+        {
+            if (hud && !gPipeline.hasRenderType(LLPipeline::RENDER_TYPE_HUD))
+            {
+                LLPipeline::toggleRenderType(LLPipeline::RENDER_TYPE_HUD);
+                mToggled = true;
+            }
+        }
+        ~HudRenderScope()
+        {
+            if (mToggled) LLPipeline::toggleRenderType(LLPipeline::RENDER_TYPE_HUD);
+        }
+        HudRenderScope(const HudRenderScope&) = delete;
+        HudRenderScope& operator=(const HudRenderScope&) = delete;
+
+    private:
+        bool mToggled = false;
+    };
+
+    struct SurfaceHit
+    {
+        LLViewerObject* prim = nullptr;
+        S32             face = -1;
+        LLVector2       st;
+        LLVector4a      pos;       // agent frame; HUD frame for a HUD prim
+        LLVector4a      normal;
+        LLVector4a      tangent;   // w = handedness
+    };
+
+    bool ray_hit(LLViewerObject* prim, const LLVector4a& start, const LLVector4a& end, S32 face, SurfaceHit& out)
+    {
+        if (!prim || prim->isDead()) return false;
+        HudRenderScope hud(prim->isHUDAttachment());
+        SurfaceHit h;
+        h.pos.clear();
+        h.normal.clear();
+        h.tangent.clear();
+        if (!prim->lineSegmentIntersect(start, end, face, true, true, true,
+                                        &h.face, &h.pos, &h.st, &h.normal, &h.tangent))
+        {
+            return false;
+        }
+        h.prim = prim;
+        out = h;
+        return true;
+    }
+
+    // False while the prim's shape is unknown (no drawable yet, or a mesh whose
+    // asset hasn't arrived).
+    bool geometry_ready(LLViewerObject* prim)
+    {
+        LLVolume* volume = prim ? prim->getVolume() : nullptr;
+        if (!volume || prim->mDrawable.isNull() || volume->getNumVolumeFaces() <= 0) return false;
+        return !prim->isMesh() || volume->isMeshAssetLoaded();
+    }
+
+    LLVector4a barycentric(const LLVector4a& p0, const LLVector4a& p1, const LLVector4a& p2, F32 a, F32 b)
+    {
+        LLVector4a r = p0;
+        r.mul(1.f - a - b);
+        LLVector4a t = p1;
+        t.mul(a);
+        r.add(t);
+        t = p2;
+        t.mul(b);
+        r.add(t);
+        return r;
+    }
+
+    // The point of face `face` whose texture coordinate is st, found in the
+    // face's triangles in texture space. Needs geometry_ready(prim).
+    bool surface_from_st(LLViewerObject* prim, S32 face, const LLVector2& st, SurfaceHit& out)
+    {
+        LLVOVolume* vobj = dynamic_cast<LLVOVolume*>(prim);
+        LLVolume* volume = prim->getVolume();
+        if (!vobj || !volume || face < 0 || face >= volume->getNumVolumeFaces()) return false;
+        volume->genTangents(face);
+        const LLVolumeFace& vf = volume->getVolumeFace(face);
+        if (!vf.mPositions || !vf.mNormals || !vf.mTangents || !vf.mTexCoords || !vf.mIndices) return false;
+
+        constexpr F32 EPS = 1e-5f;
+        for (S32 i = 0; i + 2 < vf.mNumIndices; i += 3)
+        {
+            const U16 i0 = vf.mIndices[i], i1 = vf.mIndices[i + 1], i2 = vf.mIndices[i + 2];
+            const LLVector2 e1 = vf.mTexCoords[i1] - vf.mTexCoords[i0];
+            const LLVector2 e2 = vf.mTexCoords[i2] - vf.mTexCoords[i0];
+            const LLVector2 d  = st - vf.mTexCoords[i0];
+            const F32 det = e1.mV[VX] * e2.mV[VY] - e2.mV[VX] * e1.mV[VY];
+            if (std::fabs(det) < 1e-12f) continue;
+            const F32 a = (d.mV[VX] * e2.mV[VY] - e2.mV[VX] * d.mV[VY]) / det;
+            const F32 b = (e1.mV[VX] * d.mV[VY] - d.mV[VX] * e1.mV[VY]) / det;
+            if (a < -EPS || b < -EPS || a + b > 1.f + EPS) continue;
+
+            const LLVector4a p = barycentric(vf.mPositions[i0], vf.mPositions[i1], vf.mPositions[i2], a, b);
+            const LLVector4a n = barycentric(vf.mNormals[i0], vf.mNormals[i1], vf.mNormals[i2], a, b);
+            const LLVector4a t = barycentric(vf.mTangents[i0], vf.mTangents[i1], vf.mTangents[i2], a, b);
+
+            out.prim = prim;
+            out.face = face;
+            out.st   = st;
+            out.pos.load3(vobj->volumePositionToAgent(LLVector3(p.getF32ptr())).mV);
+            out.normal.load3(vobj->volumeDirectionToAgent(LLVector3(n.getF32ptr())).mV);
+            out.normal.normalize3fast();
+            LLVector3 tdir = vobj->volumeDirectionToAgent(LLVector3(t.getF32ptr()));
+            tdir.normVec();
+            out.tangent.set(tdir.mV[VX], tdir.mV[VY], tdir.mV[VZ], t.getF32ptr()[3] < 0.f ? -1.f : 1.f);
+            return true;
+        }
+        return false;
+    }
+
+    // LLPickInfo::getSurfaceInfo, from a hit we already have.
+    void fill_surface(LLPickInfo& pick, const SurfaceHit& h)
+    {
+        pick.mObjectFace = h.face;
+        pick.mSTCoords   = h.st;
+        pick.mUVCoords   = h.st;
+        LLDrawable* drawable = h.prim->mDrawable.get();
+        if (drawable && h.face >= 0 && h.face < drawable->getNumFaces())
+        {
+            if (LLFace* facep = drawable->getFace(h.face))
+            {
+                pick.mUVCoords = facep->surfaceToTexture(h.st, h.pos, h.normal);
+            }
+        }
+        pick.mIntersection.set(h.pos.getF32ptr());
+        pick.mNormal.set(h.normal.getF32ptr());
+        pick.mTangent.set(h.tangent.getF32ptr());
+
+        LLVector4a binormal;
+        binormal.setCross3(h.normal, h.tangent);
+        binormal.mul(h.tangent.getF32ptr()[3]);
+        pick.mBinormal.set(binormal.getF32ptr());
+
+        pick.mBinormal.normalize();
+        pick.mNormal.normalize();
+        pick.mTangent.normalize();
+        if (!h.prim->isHUDAttachment())
+        {
+            pick.mPosGlobal = gAgent.getPosGlobalFromAgent(pick.mIntersection);
+        }
+    }
+
+    struct Touch
+    {
+        LLPickInfo pick;
+        LLVector3  rlv_offset;   // touched point minus the prim's position (@fartouch)
+        bool       surface = false;
+    };
+
+    // The prim object.touch targets: object_id itself, or link N of its linkset.
+    // Null when not found.
+    LLViewerObject* touch_prim(const boost::json::object& args)
+    {
+        const std::string sid = arg_str(args, "object_id");
+        if (!looks_like_uuid(sid)) return nullptr;
+        LLViewerObject* prim = gObjectList.findObject(LLUUID(sid));
+        if (!prim || prim->isDead() || prim->getPCode() != LL_PCODE_VOLUME) return nullptr;
+        if (!arg_has(args, "link")) return prim;
+        F64 n = 0.0;
+        if (!idmcp_obj::argNum(args, "link", n) || n != std::floor(n)) return nullptr;
+        const std::vector<LLViewerObject*> links = idmcp_obj::linksOf(prim->getRootEdit());
+        if (n < 1.0 || n > (F64)links.size()) return nullptr;
+        return links[(size_t)n - 1];
+    }
+
+    // Builds the touch on prim from args face / st / position. Returns why the
+    // arguments don't work, or empty.
+    std::string build_touch(const boost::json::object& args, LLViewerObject* prim, Touch& out)
+    {
+        out = Touch();
+        out.pick.mPickType = LLPickInfo::PICK_OBJECT;
+        out.pick.mObjectID = prim->getID();
+        out.pick.mPickHUD  = prim->isHUDAttachment();
+        out.pick.mPosGlobal = prim->getPositionGlobal();
+
+        const bool has_st  = arg_has(args, "st");
+        const bool has_pos = arg_has(args, "position");
+        if (has_st && has_pos) return "give st or position, not both";
+
+        S32 face = -1;
+        if (arg_has(args, "face"))
+        {
+            F64 f = 0.0;
+            const S32 num_tes = prim->getNumTEs();
+            if (!idmcp_obj::argNum(args, "face", f) || f != std::floor(f) || f < 0.0 || f >= (F64)num_tes)
+            {
+                return llformat("face must be an integer from 0 to %d", num_tes - 1);
+            }
+            face = (S32)f;
+        }
+        out.pick.mObjectFace = (face >= 0) ? face : 0;
+
+        const bool hud = prim->isHUDAttachment();
+        SurfaceHit hit;
+        if (has_st)
+        {
+            F32 st[2];
+            if (!idmcp_obj::argNums(args, "st", 2, st)) return "st must be [s, t]";
+            if (!geometry_ready(prim)) return std::string();
+            if (!surface_from_st(prim, out.pick.mObjectFace, LLVector2(st[0], st[1]), hit))
+            {
+                return llformat("st [%g, %g] isn't on face %d", st[0], st[1], out.pick.mObjectFace);
+            }
+        }
+        else if (has_pos)
+        {
+            F32 v[3];
+            if (!idmcp_obj::argNums(args, "position", 3, v)) return "position must be [x, y, z]";
+            if (!geometry_ready(prim)) return std::string();
+            if (hud)
+            {
+                LLVector4a start, end;
+                start.set(-HUD_RAY_DEPTH, v[1], v[2]);
+                end.set(HUD_RAY_DEPTH, v[1], v[2]);
+                if (!ray_hit(prim, start, end, face, hit)) return "position isn't on the object";
+            }
+            else
+            {
+                LLViewerRegion* region = prim->getRegion();
+                if (!region) return std::string();
+                const LLVector3 target = region->getPosAgentFromRegion(LLVector3(v));
+
+                // From the camera, as a click would be, and inward from outside the
+                // prim, for a point the camera can't see; the hit nearer the target wins.
+                SurfaceHit candidates[2];
+                bool found[2] = { false, false };
+                const LLVector3 cam = LLViewerCamera::getInstance()->getOrigin();
+                LLVector3 dir = target - cam;
+                const F32 dist = dir.normVec();
+                if (dist > 0.001f)
+                {
+                    LLVector4a start, end;
+                    start.load3(cam.mV);
+                    end.load3((target + dir * 2.f).mV);
+                    found[0] = ray_hit(prim, start, end, face, candidates[0]);
+                }
+                const LLVector3 center = prim->getRenderPosition();
+                LLVector3 out_dir = target - center;
+                if (out_dir.normVec() > 0.001f)
+                {
+                    LLVector4a start, end;
+                    start.load3((target + out_dir * (prim->getScale().length() + 1.f)).mV);
+                    end.load3(center.mV);
+                    found[1] = ray_hit(prim, start, end, face, candidates[1]);
+                }
+                F32 best = F32_MAX;
+                for (int i = 0; i < 2; ++i)
+                {
+                    if (!found[i]) continue;
+                    const F32 d = dist_vec_squared(LLVector3(candidates[i].pos.getF32ptr()), target);
+                    if (d < best)
+                    {
+                        best = d;
+                        hit  = candidates[i];
+                    }
+                }
+                if (!hit.prim) return "position isn't on the object";
+            }
+        }
+        else
+        {
+            return std::string();
+        }
+
+        fill_surface(out.pick, hit);
+        out.surface = true;
+        if (!hud)
+        {
+            out.rlv_offset = LLVector3(gAgent.getPosGlobalFromAgent(out.pick.mIntersection) - prim->getPositionGlobal());
+        }
+        return std::string();
+    }
+
+    // The viewer's touch gates (LLToolPie / LLToolGrab): RlvActions::canTouch
+    // and canInteract, both measuring @fartouch from the touched point.
+    IDMCPGateResult rlv_touch(const LLViewerObject* prim, const LLVector3& offset)
+    {
+        if (!IDMCPRlvGate::isEnabled() || !prim) return IDMCPGateResult();
+        if (!RlvActions::canInteract(prim, offset))
+        {
+            if (!prim->isHUDAttachment() && RlvActions::hasBehaviour(RLV_BHVR_INTERACT))
+                return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
+            return IDMCPRlvGate::deny(RLV_BHVR_FARTOUCH, "fartouch");
+        }
+        if (!RlvActions::canTouch(prim, offset))
+        {
+            const bool hud = prim->isHUDAttachment();
+            if (hud && RlvActions::hasBehaviour(RLV_BHVR_TOUCHHUD))
+                return IDMCPRlvGate::deny(RLV_BHVR_TOUCHHUD, "touchhud");
+            if (!hud && RlvActions::hasBehaviour(RLV_BHVR_TOUCHALL))
+                return IDMCPRlvGate::deny(RLV_BHVR_TOUCHALL, "touchall");
+            if (!prim->isAttachment() && RlvActions::hasBehaviour(RLV_BHVR_TOUCHWORLD))
+                return IDMCPRlvGate::deny(RLV_BHVR_TOUCHWORLD, "touchworld");
+            if (prim->isAttachment() && !hud)
+            {
+                if (RlvActions::hasBehaviour(RLV_BHVR_TOUCHATTACH))
+                    return IDMCPRlvGate::deny(RLV_BHVR_TOUCHATTACH, "touchattach");
+                if (prim->permYouOwner() && RlvActions::hasBehaviour(RLV_BHVR_TOUCHATTACHSELF))
+                    return IDMCPRlvGate::deny(RLV_BHVR_TOUCHATTACHSELF, "touchattachself");
+                if (!prim->permYouOwner() && RlvActions::hasBehaviour(RLV_BHVR_TOUCHATTACHOTHER))
+                    return IDMCPRlvGate::deny(RLV_BHVR_TOUCHATTACHOTHER, "touchattachother");
+            }
+            if (RlvActions::hasBehaviour(RLV_BHVR_FARTOUCH) && !hud)
+                return IDMCPRlvGate::deny(RLV_BHVR_FARTOUCH, "fartouch");
+            return IDMCPRlvGate::deny(RLV_BHVR_TOUCHTHIS, "touchthis");
+        }
+        return IDMCPGateResult();
+    }
+
     IDMCPGateResult gate_touch(const boost::json::object& args, IDMCPGatePhase)
     {
         if (!IDMCPRlvGate::isEnabled()) return IDMCPGateResult();
-        const std::string spec = arg_str(args, "id");
-        if (looks_like_uuid(spec))
+        LLViewerObject* prim = touch_prim(args);
+        if (!prim) return IDMCPGateResult();
+        Touch touch;
+        build_touch(args, prim, touch);
+        return rlv_touch(prim, touch.rlv_offset);
+    }
+
+    // LLToolGrab::startGrab: the root's offset from the touched prim, in the root's frame.
+    LLVector3 grab_offset(LLViewerObject* prim)
+    {
+        LLViewerObject* root = (LLViewerObject*)prim->getRoot();
+        const LLVector3 offset(root->getPositionGlobal() - prim->getPositionGlobal());
+        LLQuaternion rotation = root->getRotation();
+        rotation.conjQuat();
+        return offset * rotation;
+    }
+
+    boost::json::object touch_result(LLViewerObject* prim, const Touch& touch)
+    {
+        boost::json::object o;
+        o["touched"]   = true;
+        o["object_id"] = prim->getID().asString();
+        o["face"]      = touch.pick.mObjectFace;
+        o["surface"]   = touch.surface;
+        if (touch.surface)
         {
-            LLViewerObject* vo = gObjectList.findObject(LLUUID(spec));
-            if (vo && !RlvActions::canTouch(vo)) return deny("touch");
+            boost::json::array st, uv;
+            st.push_back(idmcp_obj::round5(touch.pick.mSTCoords.mV[VX]));
+            st.push_back(idmcp_obj::round5(touch.pick.mSTCoords.mV[VY]));
+            uv.push_back(idmcp_obj::round5(touch.pick.mUVCoords.mV[VX]));
+            uv.push_back(idmcp_obj::round5(touch.pick.mUVCoords.mV[VY]));
+            o["st"] = std::move(st);
+            o["uv"] = std::move(uv);
+            LLVector3 pos = touch.pick.mIntersection;
+            if (!prim->isHUDAttachment() && prim->getRegion())
+            {
+                pos = prim->getRegion()->getPosRegionFromAgent(pos);
+            }
+            o["position"] = idmcp_obj::vecJson(pos);
+            o["normal"]   = idmcp_obj::vecJson(touch.pick.mNormal);
+            o["binormal"] = idmcp_obj::vecJson(touch.pick.mBinormal);
         }
-        return IDMCPGateResult();
+        return o;
+    }
+
+    // A touch held for a while: ObjectGrab now, ObjectDeGrab when the hold ends,
+    // the call ends early, or it times out.
+    class TouchHoldJob : public idmcp_obj::Job
+    {
+    public:
+        TouchHoldJob(const IDMCPCallPtr& call, LLViewerObject* prim, const LLPickInfo& pick,
+                     S32 hold_ms, boost::json::object result)
+            : Job(call, hold_ms / 1000.0 + 5.0),
+              mPrimId(prim->getID()),
+              mPick(pick),
+              mReleaseAt(LLTimer::getTotalSeconds() + hold_ms / 1000.0),
+              mResult(std::move(result))
+        {
+            mResult["held_ms"] = hold_ms;
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            if (!prim || prim->isDead())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object went away during the hold");
+                return;
+            }
+            if (now >= mReleaseAt)
+            {
+                succeed(mResult);
+            }
+        }
+
+        void teardown() override
+        {
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            if (prim && !prim->isDead())
+            {
+                send_ObjectDeGrab_message(prim, mPick);
+            }
+        }
+
+    private:
+        LLUUID              mPrimId;
+        LLPickInfo          mPick;
+        F64                 mReleaseAt;
+        boost::json::object mResult;
+    };
+
+    // Worn HUD prims hit by the ray, nearest first wins.
+    bool hud_hit(const LLVector4a& start, const LLVector4a& end, SurfaceHit& out)
+    {
+        if (!isAgentAvatarValid()) return false;
+        bool found = false;
+        F32 best = F32_MAX;
+        for (const auto& kv : gAgentAvatarp->mAttachmentPoints)
+        {
+            LLViewerJointAttachment* pt = kv.second;
+            if (!pt || !pt->getIsHUDAttachment()) continue;
+            for (const LLPointer<LLViewerObject>& att : pt->mAttachedObjects)
+            {
+                for (LLViewerObject* prim : idmcp_obj::linksOf(att.get()))
+                {
+                    SurfaceHit h;
+                    if (!ray_hit(prim, start, end, -1, h)) continue;
+                    LLVector4a delta;
+                    delta.setSub(h.pos, start);
+                    const F32 d = delta.dot3(delta).getF32();
+                    if (d < best)
+                    {
+                        best  = d;
+                        out   = h;
+                        found = true;
+                    }
+                }
+            }
+        }
+        return found;
     }
 }
 
@@ -1243,41 +1684,67 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "object.touch";
         t.description =
-            "Touch/click an in-world object ({\"id\"} UUID, optional {\"face\"} "
-            "integer, default 0) - this operates vendors, doors, and RLV "
-            "furniture. The object must be loaded in range. Fire-and-forget: any "
-            "resulting blue-menu (llDialog) arrives asynchronously as a "
-            "notification - read/answer it with notifications.list / "
-            "notifications.respond, not this tool's result. Blocked by RLV "
-            "@touchall / @touchworld / @touchthis / @interact.";
+            "Touch an in-world object or one of your HUDs, which operates vendors, doors, "
+            "and RLV furniture. Aim at a spot with {\"face\", \"st\":[s,t]} or "
+            "{\"position\":[x,y,z]} (region coordinates; HUD coordinates for a HUD), and "
+            "hold the touch with {\"hold_ms\"} up to 60000. Any dialog the object opens "
+            "arrives through notifications.list. Blocked by RLV @touch* restrictions, "
+            "@fartouch and @interact.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"id":{"type":"string"},"face":{"type":"integer"}},"required":["id"],"additionalProperties":false})");
-        t.gate = gate_touch;
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer","minimum":1},"face":{"type":"integer","minimum":0},"st":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"hold_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["object_id"],"additionalProperties":false})");
+        t.gate    = gate_touch;
+        t.timeout = TOUCH_MAX_HOLD_MS / 1000.0 + 10.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            const std::string spec = arg_str(args, "id");
-            if (!looks_like_uuid(spec))
+            idmcp_obj::Target target;
+            if (!idmcp_obj::resolve(args, call, target)) return;
+            LLViewerObject* prim = touch_prim(args);
+            if (!prim)
             {
-                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "id must be a UUID");
-                return;
-            }
-            LLViewerObject* obj = gObjectList.findObject(LLUUID(spec));
-            if (!obj || obj->getPCode() != LL_PCODE_VOLUME)
-            {
-                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object not found / not in range");
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object not found or out of range");
                 return;
             }
 
-            LLPickInfo pick;
-            pick.mObjectFace = arg_int(args, "face", 0);
-            // A touch is grab-then-immediately-degrab (per LLAgentListener::requestTouch).
-            send_ObjectGrab_message(obj, pick, LLVector3::zero);
-            send_ObjectDeGrab_message(obj, pick);
+            S32 hold_ms = 0;
+            if (arg_has(args, "hold_ms"))
+            {
+                F64 h = 0.0;
+                if (!idmcp_obj::argNum(args, "hold_ms", h) || h != std::floor(h) || h < 0.0 || h > TOUCH_MAX_HOLD_MS)
+                {
+                    idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                                   llformat("hold_ms must be an integer from 0 to %d", TOUCH_MAX_HOLD_MS));
+                    return;
+                }
+                hold_ms = (S32)h;
+            }
 
-            boost::json::object o;
-            o["touched"] = true;
-            o["id"]      = spec;
-            idmcp_tool_ok(call, o);
+            Touch touch;
+            const std::string bad = build_touch(args, prim, touch);
+            if (!bad.empty())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, bad);
+                return;
+            }
+
+            const IDMCPGateResult g = rlv_touch(prim, touch.rlv_offset);
+            if (!g.allowed)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, idmcp_obj::rlvErrorMessage(g),
+                               idmcp_obj::rlvErrorData(g, "commit"));
+                return;
+            }
+
+            boost::json::object result = touch_result(prim, touch);
+            if (target.link > 0) result["link"] = target.link;
+
+            send_ObjectGrab_message(prim, touch.pick, grab_offset(prim));
+            if (hold_ms <= 0)
+            {
+                send_ObjectDeGrab_message(prim, touch.pick);
+                idmcp_tool_ok(call, result);
+                return;
+            }
+            idmcp_obj::Job::launch(std::make_shared<TouchHoldJob>(call, prim, touch.pick, hold_ms, std::move(result)));
         };
         reg.add(std::move(t));
     }
@@ -1292,7 +1759,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             "read a screenshot - take one with vision.snapshot {show_hud:true} to see "
             "where the HUD buttons are, then aim here. Only registers a hit on a HUD "
             "(not the world - use object.touch for in-world objects). Returns "
-            "{clicked, object_id, face}. Blocked by RLV @touchhud.";
+            "{clicked, object_id, face, st, uv}. Blocked by RLV @touchhud.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"probe":{"type":"boolean"}},"required":["x","y"],"additionalProperties":false})");
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
@@ -1315,40 +1782,38 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                 return;
             }
 
-            // Map the normalized coordinate through the SCALED world-view rect.
-            // vision.snapshot (hide_ui) captures the world-view rect, so a normalized
-            // snapshot coord is a normalized world-view coord. pickImmediate works in
-            // SCALED/GL pixels (the mouse-coordinate space), NOT raw device pixels -
-            // on a HiDPI display (raw = scale x scaled) using the raw rect overshoots
-            // every click by the display scale. Use getWorldViewRectScaled().
-            const LLRect wr  = gViewerWindow->getWorldViewRectRaw();      // reported for reference
-            const LLRect wrs = gViewerWindow->getWorldViewRectScaled();   // pick space
-            const S32 gx = wrs.mLeft   + (S32)(nx * wrs.getWidth());
-            const S32 gy = wrs.mBottom + (S32)((1.0 - ny) * wrs.getHeight());   // y-from-bottom
+            // LLViewerWindow::mousePointHUD for the point at (x, y) of the world view.
+            const LLRect wrs  = gViewerWindow->getWorldViewRectScaled();
+            const F32    zoom = gAgentCamera.mHUDCurZoom;
+            if (wrs.getHeight() <= 0 || zoom <= 0.f)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL, "the HUD has no size right now");
+                return;
+            }
+            const F32 aspect = (F32)wrs.getWidth() / (F32)wrs.getHeight();
+            const F32 hud_y  = -(F32)(nx - 0.5) * aspect / zoom;
+            const F32 hud_z  = (F32)(0.5 - ny) / zoom;
+            LLVector4a start, end;
+            start.set(-HUD_RAY_DEPTH, hud_y, hud_z);
+            end.set(HUD_RAY_DEPTH, hud_y, hud_z);
 
-            LLPickInfo pick = gViewerWindow->pickImmediate(gx, gy, /*pick_transparent*/ true, /*pick_rigged*/ true);
-            LLViewerObject* obj = pick.getObject();
+            SurfaceHit hit;
+            const bool found = hud_hit(start, end, hit);
+            LLViewerObject* obj = found ? hit.prim : nullptr;
 
-            // probe:true reports the mapping geometry + what the pick hit, WITHOUT
-            // clicking — for calibrating aim. Normal clicks return a clean result.
+            // probe:true reports the mapping and what the ray hit, WITHOUT clicking.
             if (bl("probe"))
             {
-                auto rect_arr = [](const LLRect& r) {
-                    boost::json::array a;
-                    a.push_back(r.mLeft); a.push_back(r.mBottom); a.push_back(r.getWidth()); a.push_back(r.getHeight());
-                    return a;
-                };
-                boost::json::array win;  win.push_back(gViewerWindow->getWindowWidthRaw());    win.push_back(gViewerWindow->getWindowHeightRaw());
-                boost::json::array wins; wins.push_back(gViewerWindow->getWindowWidthScaled()); wins.push_back(gViewerWindow->getWindowHeightScaled());
-                boost::json::array px;   px.push_back(gx); px.push_back(gy);
+                boost::json::array view;
+                view.push_back(wrs.mLeft); view.push_back(wrs.mBottom); view.push_back(wrs.getWidth()); view.push_back(wrs.getHeight());
+                boost::json::array hud_pt;
+                hud_pt.push_back(idmcp_obj::round5(hud_y)); hud_pt.push_back(idmcp_obj::round5(hud_z));
                 boost::json::object dbg;
-                dbg["window_raw"]        = std::move(win);
-                dbg["window_scaled"]     = std::move(wins);
-                dbg["world_view_raw"]    = rect_arr(wr);
-                dbg["world_view_scaled"] = rect_arr(wrs);
-                dbg["picked_px"]         = std::move(px);
-                dbg["hit_is_hud"]        = (obj && obj->isHUDAttachment());
+                dbg["world_view_scaled"] = std::move(view);
+                dbg["hud_zoom"]          = idmcp_obj::round5(zoom);
+                dbg["hud_point"]         = std::move(hud_pt);
                 dbg["hit_object"]        = obj ? obj->getID().asString() : std::string();
+                dbg["hit_face"]          = found ? hit.face : -1;
                 boost::json::object o;
                 o["probe"] = true;
                 o["debug"] = std::move(dbg);
@@ -1356,25 +1821,40 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                 return;
             }
 
-            if (!obj || !obj->isHUDAttachment())
+            if (!obj)
             {
                 idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND,
                                "no HUD at that coordinate (screenshot with vision.snapshot show_hud:true to aim)");
                 return;
             }
-            if (IDMCPRlvGate::isEnabled() && !RlvActions::canTouch(obj))
+            const IDMCPGateResult g = rlv_touch(obj, LLVector3::zero);
+            if (!g.allowed)
             {
-                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, "blocked by RLV @touchhud");
+                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, idmcp_obj::rlvErrorMessage(g),
+                               idmcp_obj::rlvErrorData(g, "commit"));
                 return;
             }
 
-            send_ObjectGrab_message(obj, pick, LLVector3::zero);
+            LLPickInfo pick;
+            pick.mPickType = LLPickInfo::PICK_OBJECT;
+            pick.mObjectID = obj->getID();
+            pick.mPickHUD  = true;
+            fill_surface(pick, hit);
+
+            send_ObjectGrab_message(obj, pick, grab_offset(obj));
             send_ObjectDeGrab_message(obj, pick);
 
             boost::json::object o;
             o["clicked"]   = true;
             o["object_id"] = obj->getID().asString();
             o["face"]      = pick.mObjectFace;
+            boost::json::array st, uv;
+            st.push_back(idmcp_obj::round5(pick.mSTCoords.mV[VX]));
+            st.push_back(idmcp_obj::round5(pick.mSTCoords.mV[VY]));
+            uv.push_back(idmcp_obj::round5(pick.mUVCoords.mV[VX]));
+            uv.push_back(idmcp_obj::round5(pick.mUVCoords.mV[VY]));
+            o["st"] = std::move(st);
+            o["uv"] = std::move(uv);
             idmcp_tool_ok(call, o);
         };
         reg.add(std::move(t));
