@@ -926,6 +926,7 @@ void idmcp_register_profile_tools(IDMCPToolRegistry& reg)
             "Refused for yourself and for people already on your friends list.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"avatar_id":{"type":"string"},"message":{"type":"string"}},"required":["avatar_id"],"additionalProperties":false})");
+        t.gate = idmcp_gate_target_shownames;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
             const std::string spec = arg_str(args, "avatar_id");
@@ -943,11 +944,6 @@ void idmcp_register_profile_tools(IDMCPToolRegistry& reg)
             if (LLAvatarActions::isFriend(id))
             {
                 idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "already a friend");
-                return;
-            }
-            if (IDMCPRlvGate::isEnabled() && !RlvActions::canShowName(RlvActions::SNC_DEFAULT, id))
-            {
-                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, "blocked by RLV @shownames");
                 return;
             }
 

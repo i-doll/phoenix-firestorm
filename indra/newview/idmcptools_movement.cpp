@@ -1202,6 +1202,7 @@ namespace
         boost::json::object o;
         o["touched"]   = true;
         o["object_id"] = prim->getID().asString();
+        o["id"]        = prim->getID().asString();
         o["face"]      = touch.pick.mObjectFace;
         o["surface"]   = touch.surface;
         if (!touch.surface && !touch.reason.empty()) o["reason"] = touch.reason;
@@ -1368,6 +1369,7 @@ namespace
               mHold(set.hold),
               mUp(set.up),
               mReleaseAt(LLTimer::getTotalSeconds() + hold_ms / 1000.0),
+              mStartFrame(LLFrameTimer::getFrameCount()),
               mEnteredMouselook(entered_mouselook),
               mResult(std::move(result))
         {
@@ -1377,7 +1379,7 @@ namespace
     protected:
         void tick(F64 now) override
         {
-            if (now >= mReleaseAt)
+            if (now >= mReleaseAt && (!mUp || LLFrameTimer::getFrameCount() >= mStartFrame + 2))
             {
                 succeed(mResult);
                 return;
@@ -1404,6 +1406,7 @@ namespace
         U32                 mHold;
         U32                 mUp;
         F64                 mReleaseAt;
+        U32                 mStartFrame;
         bool                mEnteredMouselook;
         boost::json::object mResult;
     };
@@ -1511,7 +1514,7 @@ namespace
             LLViewerObject* root = gObjectList.findObject(mRootId);
             if (!root || root->isDead())
             {
-                if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
+                if (sit_autopilot_on()) gAgent.stopAutoPilot(false);
                 fail(IDMCP_ERR_NOT_FOUND, "the object is gone");
                 return;
             }
@@ -1530,7 +1533,7 @@ namespace
                                       : mStart + SIT_WAIT_SECS;
             if (now >= until)
             {
-                if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
+                if (sit_autopilot_on()) gAgent.stopAutoPilot(false);
                 if (mWasOnLinkset && seat && seat->getID() == mStartSeatId)
                 {
                     answer(seat);
@@ -1551,7 +1554,11 @@ namespace
             }
         }
 
-        void teardown() override { --g_sits_in_flight; }
+        void teardown() override
+        {
+            --g_sits_in_flight;
+            if (sit_autopilot_on()) gAgent.stopAutoPilot(false);
+        }
 
     private:
         bool on_target(LLViewerObject* seat) const
@@ -1655,7 +1662,7 @@ namespace
                 if (g_ground_arrival == 0)
                 {
                     if (now - mPhaseStart < SIT_WALK_WAIT_SECS) return;
-                    if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
+                    if (sit_autopilot_on()) gAgent.stopAutoPilot(false);
                 }
                 if (g_ground_arrival != 1)
                 {
@@ -1678,7 +1685,11 @@ namespace
             }
         }
 
-        void teardown() override { --g_sits_in_flight; }
+        void teardown() override
+        {
+            --g_sits_in_flight;
+            if (sit_autopilot_on()) gAgent.stopAutoPilot(false);
+        }
 
     private:
         void answer()

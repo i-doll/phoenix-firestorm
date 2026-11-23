@@ -192,8 +192,8 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
             "{\"id\"} (from notifications.list) and {\"button\"} (a button NAME "
             "from that notification's buttons, e.g. \"Keep\"/\"Discard\" for an "
             "item offer, \"Accept\"/\"Decline\" for offers, or a blue-menu label). "
-            "For a script text box (type script_textbox) pass {\"text\"} instead of a "
-            "button; text over 254 bytes is cut and the result has truncated:true. "
+            "For a script text box (type script_textbox) pass {\"text\"} to reply, or a "
+            "button (Ignore, Block) to press it; text over 254 bytes is cut and the result has truncated:true. "
             "Returns {responded, button}. For script dialogs, RLV @sendchat / "
             "@sendchannel on the dialog's channel are enforced.";
         t.input_schema = boost::json::parse(
@@ -215,6 +215,7 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
             }
 
             const bool textbox = has_textbox(n);
+            const bool use_text = textbox && (button.empty() || args.contains("text"));
             if (!textbox && button.empty())
             {
                 idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "button is required");
@@ -228,8 +229,8 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
 
             // Validate the button is a real form element.
             LLNotificationFormPtr form = n->getForm();
-            bool found = textbox;
-            if (form && !textbox)
+            bool found = use_text;
+            if (form && !use_text)
             {
                 for (S32 i = 0, c = form->getNumElements(); i < c && !found; ++i)
                 {
@@ -269,7 +270,7 @@ void idmcp_register_notifications_tools(IDMCPToolRegistry& reg)
 
             LLSD response = n->getResponseTemplate();
             boost::json::object o;
-            if (textbox)
+            if (use_text)
             {
                 std::string text = arg_str(args, "text");
                 if (clamp_textbox_reply(text))

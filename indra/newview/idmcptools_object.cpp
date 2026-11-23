@@ -12,6 +12,7 @@
 
 #include "llviewerprecompiledheaders.h"
 
+#include <cstring>
 #include "idmcptools_object.h"
 #include "idmcp.h"                  // hook declarations defined here
 #include "idmcptools.h"
@@ -1287,9 +1288,7 @@ namespace
             }
             // Edit
             {
-                std::string why = rlv_refusal(rlvEdit(root));
-                if (why.empty() && !root->permModify()) why = "you don't have modify permission on this object";
-                o["edit"] = entry(why);
+                o["edit"] = entry(rlv_refusal(rlvEdit(root)));
             }
             // LLSelectMgr::canDoDelete and LLObjectSelection::getFirstDeleteableObject
             {
@@ -2337,13 +2336,12 @@ void idmcp::onPayPriceReply(LLMessageSystem* msg)
 void idmcp::onObjectSound(const LLUUID& object_id, const LLUUID& sound_id, const LLUUID& owner_id,
                           F32 gain, F32 radius, U8 flags, const char* via)
 {
-    const std::string from = via ? via : "";
     auto it = g_sounds.find(object_id);
     SoundEvent e;
     e.object_id = object_id;
     e.gain      = gain;
 
-    if (from == "gain")
+    if (via && !strcmp(via, "gain"))
     {
         if (it != g_sounds.end())
         {
@@ -2359,7 +2357,7 @@ void idmcp::onObjectSound(const LLUUID& object_id, const LLUUID& sound_id, const
     }
 
     // ObjectUpdate repeats the sound fields on every full update; only changes count.
-    const bool update = (from == "update");
+    const bool update = via && !strcmp(via, "update");
     if (radius < 0.f)
     {
         LLViewerObject* o = gObjectList.findObject(object_id);
