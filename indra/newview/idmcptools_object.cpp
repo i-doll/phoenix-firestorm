@@ -100,6 +100,7 @@ namespace
 
     std::map<LLUUID, ObjectSound> g_sounds;         // latest attached sound per object
     std::map<LLUUID, LLTextureAnim> g_avatar_tex_anims;   // avatars aren't volumes, so the viewer drops theirs
+    std::map<LLUUID, LLPartSysData> g_avatar_particles;   // as sent, even after the local source expires
     std::deque<SoundEvent>        g_sound_events;
     U64                           g_sound_seq = 0;
 
@@ -1004,14 +1005,10 @@ namespace
         return ta;
     }
 
-    boost::json::value particles_json(LLViewerObject* p)
+    // Fields read directly: LLPartSysData::asLLSD() leaves out accel, glow and blend.
+    boost::json::object part_sys_json(const LLPartSysData& s)
     {
-        if (!p->isParticleSource()) return nullptr;
-        LLViewerPartSourceScript* src = p->getPartSourceScript();
-        if (!src) return nullptr;
-        // Fields read directly: LLPartSysData::asLLSD() leaves out accel, glow and blend.
-        const LLPartSysData& s = src->mPartSysData;
-        const LLPartData&    d = s.mPartData;
+        const LLPartData& d = s.mPartData;
         boost::json::object o;
         o["texture"]         = s.mPartImageID.asString();
         o["target_id"]       = s.mTargetUUID.asString();
@@ -1040,6 +1037,14 @@ namespace
         o["blend_source"]    = (S32)d.mBlendFuncSource;
         o["blend_dest"]      = (S32)d.mBlendFuncDest;
         return o;
+    }
+
+    boost::json::value particles_json(LLViewerObject* p)
+    {
+        if (!p->isParticleSource()) return nullptr;
+        LLViewerPartSourceScript* src = p->getPartSourceScript();
+        if (!src) return nullptr;
+        return part_sys_json(src->mPartSysData);
     }
 
     void add_details(boost::json::object& l, LLViewerObject* p, const Props* pr)
@@ -2473,6 +2478,24 @@ void idmcp::onAvatarUpdate(LLMessageSystem* msg, unsigned int block_num, const L
     {
         g_avatar_tex_anims.erase(avatar_id);
     }
+
+    // LLPartSysData reads the current message, which is msg.
+    LLPartSysData ps;
+    if (!LLPartSysData::isNullPS(block_num) && ps.unpackBlock(block_num))
+    {
+        if (g_avatar_particles.size() >= SOUND_MAP_PRUNE)
+        {
+            for (auto it = g_avatar_particles.begin(); it != g_avatar_particles.end();)
+            {
+                it = gObjectList.findObject(it->first) ? std::next(it) : g_avatar_particles.erase(it);
+            }
+        }
+        g_avatar_particles[avatar_id] = ps;
+    }
+    else
+    {
+        g_avatar_particles.erase(avatar_id);
+    }
 }
 
 void idmcp::onSoundTrigger(const LLUUID& sound_id, const LLUUID& owner_id, const LLUUID& object_id,
@@ -2568,8 +2591,8 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
         t.description =
             "Read the texture animation and particle system a script has set on a nearby avatar "
             "({\"avatar_id\"}), for example through a seated avatar's link number. Returns "
-            "{avatar_id, texture_anim, particles}, each null when none is set; same fields as "
-            "object.get details.";
+            "{avatar_id, texture_anim, particles} as the region last sent them, each null when none is "
+            "set; same fields as object.get details.";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"avatar_id":{"type":"string"}},"required":["avatar_id"],"additionalProperties":false})");
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
@@ -2590,7 +2613,9 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
             boost::json::object out;
             out["avatar_id"]    = av->getID().asString();
             out["texture_anim"] = texture_anim_json(ta != g_avatar_tex_anims.end() ? &ta->second : nullptr);
-            out["particles"]    = particles_json(av);
+            auto ps = g_avatar_particles.find(av->getID());
+            out["particles"]    = ps != g_avatar_particles.end() ? boost::json::value(part_sys_json(ps->second))
+                                                                 : particles_json(av);
             idmcp_tool_ok(call, std::move(out));
         };
         reg.add(std::move(t));
