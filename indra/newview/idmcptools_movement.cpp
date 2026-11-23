@@ -170,6 +170,8 @@ namespace
         IDMCPCallPtr                  call;
         F64                           deadline = 0.0;
         bool                          done = false;
+        bool                          has_target = false;
+        LLVector3d                    target;
         boost::signals2::connection   finished;
         boost::signals2::connection   failed;
     };
@@ -249,7 +251,9 @@ namespace
         return false;
     }
 
-    void tp_finish(const std::shared_ptr<TpWait>& w, const char* status)
+    // pos: where the region says the avatar landed. A teleport within the region reports it
+    // before the avatar's own position catches up, so the agent's position would be stale.
+    void tp_finish(const std::shared_ptr<TpWait>& w, const char* status, const LLVector3d* pos = nullptr)
     {
         if (w->done) return;
         w->done = true;
@@ -261,10 +265,11 @@ namespace
         {
             o["region"] = r->getName();
         }
-        const LLVector3d p = gAgent.getPositionGlobal();
+        const LLVector3d p = pos ? *pos : gAgent.getPositionGlobal();
         boost::json::array pa;
         pa.push_back(p.mdV[0]); pa.push_back(p.mdV[1]); pa.push_back(p.mdV[2]);
         o["global_position"] = std::move(pa);
+        if (w->has_target) o["distance"] = (p - w->target).length();
         idmcp_tool_ok(w->call, o);
     }
 
@@ -333,15 +338,20 @@ namespace
         g_tick_on = true;
     }
 
-    void start_tp_wait(const IDMCPCallPtr& call)
+    void start_tp_wait(const IDMCPCallPtr& call, const LLVector3d* target = nullptr)
     {
         auto w = std::make_shared<TpWait>();
         w->call     = call;
+        if (target)
+        {
+            w->has_target = true;
+            w->target     = *target;
+        }
         w->deadline = LLTimer::getTotalSeconds() + 60.0;   // teleports are slow
         std::weak_ptr<TpWait> weak = w;
         LLViewerParcelMgr* pm = LLViewerParcelMgr::getInstance();
         w->finished = pm->setTeleportFinishedCallback(
-            [weak](const LLVector3d&, const bool&) { if (auto s = weak.lock()) tp_finish(s, "arrived"); });
+            [weak](const LLVector3d& pos, const bool&) { if (auto s = weak.lock()) tp_finish(s, "arrived", &pos); });
         w->failed = pm->setTeleportFailedCallback(
             [weak]() { if (auto s = weak.lock()) tp_finish(s, "failed"); });
         g_tp_waits.push_back(w);
@@ -1938,7 +1948,9 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             "maps.secondlife.com/secondlife/Region/x/y/z, secondlife://Region/x/y/z, "
             "or an app/teleport SLURL; its region name is resolved automatically). "
             "Teleport is slow; this waits up to 60s and returns "
-            "{status:\"arrived\"|\"failed\"|\"timeout\", region, global_position}. "
+            "{status:\"arrived\"|\"failed\"|\"timeout\", region, global_position} where the region "
+            "put you, plus distance from the requested spot for a position or SLURL (a landing point "
+            "can move you; a large distance after \"arrived\" means the region kept you in place). "
             "Blocked by RLV @tplm (landmark) or @tploc/@tplocal (location/slurl).";
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"landmark_item_id":{"type":"string"},"global_position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"avatar_id":{"type":"string"},"slurl":{"type":"string"}},"additionalProperties":false})");
@@ -1951,6 +1963,8 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                                "a movement is already in progress; wait for it to finish before the next move");
                 return;
             }
+            LLVector3d target;
+            bool       has_target = false;
             switch (tp_form(args))
             {
             case TP_LANDMARK:
@@ -1977,7 +1991,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
             }
             case TP_LOCATION:
             {
-                LLVector3d pos;
+                LLVector3d& pos = target;
                 if (!tp_location(args, pos))
                 {
                     idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND,
@@ -1985,6 +1999,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                     return;
                 }
                 gAgent.teleportViaLocation(pos);
+                has_target = true;
                 break;
             }
             case TP_SLURL:
@@ -2021,7 +2036,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                                            "teleport did not start (blocked by RLV, or not fully logged in)");
                             return;
                         }
-                        start_tp_wait(call);
+                        start_tp_wait(call, &global_pos);
                     },
                     slurl.getSLURLString(),
                     /*teleport*/ true);
@@ -2042,7 +2057,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                                "teleport did not start (blocked by RLV, or not fully logged in)");
                 return;
             }
-            start_tp_wait(call);
+            start_tp_wait(call, has_target ? &target : nullptr);
         };
         reg.add(std::move(t));
     }
