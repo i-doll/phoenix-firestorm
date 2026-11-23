@@ -29,6 +29,7 @@
 #include "llviewerobjectlist.h" // gObjectList
 #include "llviewerobject.h"
 #include "llagent.h"            // gAgent: global <-> agent frame
+#include "llagentcamera.h"      // gAgentCamera: the user's camera
 #include "llvoavatarself.h"     // gAgentAvatarp, isAgentAvatarValid
 #include "llrender.h"           // get/set_current_projection/modelview
 #include "pipeline.h"           // LLPipeline::sUseOcclusion
@@ -45,6 +46,8 @@
 
 #include "llevents.h"           // LLEventPumps, LLTempBoundListener
 #include "llpointer.h"
+#include "lltimer.h"
+#include "llframetimer.h"
 #include "idheadless.h"        // <ID> headless
 #include "llviewerdisplay.h"   // <ID> headless: gWindowResized
 
@@ -128,6 +131,7 @@ namespace
     };
 
     AgentCam g_cam;
+    bool     g_cam_moved_view = false;   // camera.set {agent:true} moved the user's camera
 
     LLVector3d head_global()
     {
@@ -237,7 +241,16 @@ namespace
         bool         agent_cam = false;
     };
 
+    struct CamReadWait
+    {
+        IDMCPCallPtr        call;
+        boost::json::object result;
+        F64                 deadline = 0.0;
+        U32                 frame = 0;   // read back only after this frame has passed
+    };
+
     std::vector<std::shared_ptr<VisionWait>> g_waits;
+    std::vector<std::shared_ptr<CamReadWait>> g_cam_waits;
     bool                                     g_tick_on = false;
     LLTempBoundListener                      g_tick;
     constexpr S32 HEADLESS_SNAPSHOT_PASSES = 4;   // <ID> headless
@@ -356,8 +369,36 @@ namespace
         idmcp_tool_ok(w->call, out);
     }
 
+    void cam_read_finish(const std::shared_ptr<CamReadWait>& w)
+    {
+        const LLVector3d at = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
+        w->result["camera_position"] = vec_json(at);
+        w->result["animating"]       = gAgentCamera.getCameraAnimating();
+        idmcp_tool_ok(w->call, w->result);
+    }
+
     void vision_tick()
     {
+        if (!g_cam_waits.empty())
+        {
+            const F64 now = LLTimer::getTotalSeconds();
+            for (auto it = g_cam_waits.begin(); it != g_cam_waits.end(); )
+            {
+                if (LLFrameTimer::getFrameCount() == (*it)->frame)
+                {
+                    ++it;
+                }
+                else if (!gAgentCamera.getCameraAnimating() || now >= (*it)->deadline || !(*it)->call->connected())
+                {
+                    cam_read_finish(*it);
+                    it = g_cam_waits.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        }
         if (g_waits.empty()) return;
         // Capture pending snapshots (one heavy re-render each) at this frame boundary.
         auto pending = std::move(g_waits);
@@ -424,13 +465,18 @@ void idmcp_register_vision_tools(IDMCPToolRegistry& reg)
         "in front of you when the target is you), {\"pitch_deg\"} (above the "
         "target, default 15). Optional {\"fov_deg\"} (vertical, default the user's). "
         "RLV camera distance limits are measured from your head; @setcam_unlock "
-        "keeps the camera on your avatar. Returns the pose {eye, target, distance, "
-        "yaw_deg, pitch_deg, fov_deg}. The pose stays until camera.set or camera.clear.";
+        "keeps the camera on your avatar. With {\"agent\":true} the viewer's own camera "
+        "moves there too, so the region and scripts see it; refused under @setcam_unlock. "
+        "Returns the pose {eye, target, distance, yaw_deg, pitch_deg, fov_deg}, plus "
+        "{camera_position} as the viewer's camera ended up with agent:true. The pose stays "
+        "until camera.set or camera.clear.";
     set.input_schema = boost::json::parse(
-        R"({"type":"object","properties":{"object_id":{"type":"string"},"avatar_id":{"type":"string"},"global_position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"eye":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"distance":{"type":"number"},"yaw_deg":{"type":"number"},"pitch_deg":{"type":"number"},"fov_deg":{"type":"number"}},"additionalProperties":false})");
+        R"({"type":"object","properties":{"object_id":{"type":"string"},"avatar_id":{"type":"string"},"global_position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"eye":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"distance":{"type":"number"},"yaw_deg":{"type":"number"},"pitch_deg":{"type":"number"},"fov_deg":{"type":"number"},"agent":{"type":"boolean"}},"additionalProperties":false})");
     set.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
     {
+        const bool move_view = arg_bool(args, "agent", false);
         LLVector3d target;
+        LLUUID     focus_id;
         F32        radius = 1.f;
         if (!arg_vec3d(args, "global_position", target))
         {
@@ -445,6 +491,7 @@ void idmcp_register_vision_tools(IDMCPToolRegistry& reg)
                 return;
             }
             object_bounds(vo, target, radius);
+            focus_id = vo->getID();
         }
 
         AgentCam cam;
@@ -479,8 +526,38 @@ void idmcp_register_vision_tools(IDMCPToolRegistry& reg)
         const IDMCPGateResult g = check_rlv_pose(cam, limit);
         if (!g.allowed) { respond_rlv(call, g, limit); return; }
 
+        if (move_view)
+        {
+            if (IDMCPRlvGate::isEnabled() && gRlvHandler.hasBehaviour(RLV_BHVR_SETCAM_UNLOCK))
+            {
+                respond_rlv(call, IDMCPRlvGate::deny(RLV_BHVR_SETCAM_UNLOCK, "setcam_unlock"), -1.f);
+                return;
+            }
+            if (gAgentCamera.cameraMouselook())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL, "the viewer's camera is in mouselook");
+                return;
+            }
+        }
+
         g_cam = cam;
-        idmcp_tool_ok(call, pose_json(g_cam));
+        if (!move_view)
+        {
+            idmcp_tool_ok(call, pose_json(g_cam));
+            return;
+        }
+
+        gAgentCamera.setFocusOnAvatar(false, ANIMATE);
+        gAgentCamera.setCameraPosAndFocusGlobal(cam.eye, cam.target, focus_id);
+        g_cam_moved_view = true;
+
+        auto w = std::make_shared<CamReadWait>();
+        w->call     = call;
+        w->result   = pose_json(g_cam);
+        w->deadline = LLTimer::getTotalSeconds() + 2.0;
+        w->frame    = LLFrameTimer::getFrameCount();
+        g_cam_waits.push_back(w);
+        ensure_tick();
     };
     reg.add(std::move(set));
 
@@ -498,11 +575,17 @@ void idmcp_register_vision_tools(IDMCPToolRegistry& reg)
 
     IDMCPTool clear;
     clear.name = "camera.clear";
-    clear.description = "Remove your own camera. Returns {set:false}.";
+    clear.description = "Remove your own camera, and put the viewer's camera back on your avatar "
+                        "if camera.set {agent:true} moved it. Returns {set:false}.";
     clear.input_schema = boost::json::parse(R"({"type":"object","properties":{},"additionalProperties":false})");
     clear.invoke = [](const boost::json::object&, const IDMCPCallPtr& call)
     {
         g_cam = AgentCam();
+        if (g_cam_moved_view)
+        {
+            g_cam_moved_view = false;
+            gAgentCamera.setFocusOnAvatar(true, ANIMATE);
+        }
         idmcp_tool_ok(call, pose_json(g_cam));
     };
     reg.add(std::move(clear));

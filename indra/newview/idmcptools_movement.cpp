@@ -12,7 +12,8 @@
  * lands later. We use the shared deferred pattern (a wait struct + a "mainloop"
  * LLTempBoundListener sweep, as in idmcptools_avatars.cpp): teleport resolves off
  * LLViewerParcelMgr's finished/failed callbacks (state polling is ambiguous -
- * both success and failure return to TELEPORT_NONE); sit/stand poll isSitting().
+ * both success and failure return to TELEPORT_NONE); stand polls isSitting(), and
+ * sit is an idmcp_obj::Job that watches which prim the avatar ends up on.
  * object.touch is a grab immediately followed by a degrab, or a deferred hold
  * (idmcp_obj::Job) that degrabs when it ends. agent.getLocation is a pure read.
  * All main-thread only. RLV-gated per the tokens noted on each tool.
@@ -237,6 +238,7 @@ namespace
     LLTempBoundListener                    g_tick;
     bool                                   g_slurl_resolving = false;  // SLURL teleport awaiting region resolution
     int                                    g_controls_held = 0;        // agent.control holds in flight
+    int                                    g_sits_in_flight = 0;       // movement.sit jobs in flight
 
     void path_tick();   // defined further down; driven from movement_tick
 
@@ -248,6 +250,7 @@ namespace
     {
         if (g_slurl_resolving) return true;
         if (g_controls_held > 0) return true;
+        if (g_sits_in_flight > 0) return true;
         for (const auto& w : g_tp_waits)   if (w && !w->done) return true;
         for (const auto& w : g_poll_waits) if (w && !w->done) return true;
         for (const auto& w : g_walk_waits) if (w && !w->done) return true;
@@ -809,18 +812,6 @@ namespace
         }
     }
 
-    IDMCPGateResult gate_sit(const boost::json::object& args, IDMCPGatePhase)
-    {
-        if (!IDMCPRlvGate::isEnabled()) return IDMCPGateResult();
-        const std::string spec = arg_str(args, "object_id");
-        if (looks_like_uuid(spec))
-        {
-            LLViewerObject* vo = gObjectList.findObject(LLUUID(spec));
-            if (vo && !RlvActions::canSit(vo)) return deny("sit");
-        }
-        return IDMCPGateResult();
-    }
-
     IDMCPGateResult gate_stand(const boost::json::object&, IDMCPGatePhase)
     {
         if (IDMCPRlvGate::isEnabled() && !RlvActions::canStand()) return deny("unsit");
@@ -987,16 +978,17 @@ namespace
         std::string reason;      // why a requested st/position fell back to a face-only touch
     };
 
-    // The prim object.touch targets: id itself, or link N of its linkset. On
-    // failure returns null and sets code and err.
-    LLViewerObject* touch_prim(const boost::json::object& args, int& code, std::string& err, S32& link)
+    // The prim object.touch and movement.sit target: args[key] itself, or link N
+    // of its linkset. On failure returns null and sets code and err.
+    LLViewerObject* touch_prim(const boost::json::object& args, int& code, std::string& err, S32& link,
+                               const char* key = "id")
     {
         link = 0;
-        const std::string sid = arg_str(args, "id");
+        const std::string sid = arg_str(args, key);
         if (!looks_like_uuid(sid))
         {
             code = IDMCP_ERR_INVALID_PARAMS;
-            err  = "id must be an object UUID";
+            err  = llformat("%s must be an object UUID", key);
             return nullptr;
         }
         LLViewerObject* prim = gObjectList.findObject(LLUUID(sid));
@@ -1416,6 +1408,269 @@ namespace
         boost::json::object mResult;
     };
 
+    // ---- sitting ---------------------------------------------------------------
+
+    constexpr F64 SIT_WAIT_SECS      = 5.0;
+    constexpr F64 SIT_WALK_WAIT_SECS = 30.0;
+    constexpr F32 SIT_MOVED_M        = 0.05f;
+
+    // The offset AgentRequestSit carries, in prim's own frame: args offset as
+    // given, or args position (region metres) turned into that frame the way the
+    // pie menu's Sit Here does. Returns why the arguments don't work, or empty.
+    std::string sit_offset(const boost::json::object& args, LLViewerObject* prim, LLVector3& offset)
+    {
+        offset = LLVector3::zero;
+        const bool has_offset = arg_has(args, "offset");
+        const bool has_pos    = arg_has(args, "position");
+        if (has_offset && has_pos) return "give offset or position, not both";
+        if (has_offset && !idmcp_obj::argNums(args, "offset", 3, offset.mV))
+            return "offset must be [x, y, z] in metres";
+        if (has_pos)
+        {
+            LLVector3 pos_region;
+            if (!idmcp_obj::argNums(args, "position", 3, pos_region.mV))
+                return "position must be [x, y, z] in region metres";
+            if (!prim->getRegion()) return "the object has no region";
+            const LLVector3 pos_agent = prim->getRegion()->getPosAgentFromRegion(pos_region);
+            offset = (pos_agent - prim->getRenderPosition()) * ~prim->getRenderRotation();
+        }
+        return std::string();
+    }
+
+    // RlvActions::canSit or canGroundSit said no: name the restriction.
+    IDMCPGateResult sit_denial()
+    {
+        const bool sitting = isAgentAvatarValid() && gAgentAvatarp->isSitting();
+        if (gRlvHandler.hasBehaviour(RLV_BHVR_SIT))                return IDMCPRlvGate::deny(RLV_BHVR_SIT, "sit");
+        if (sitting && gRlvHandler.hasBehaviour(RLV_BHVR_UNSIT))   return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
+        if (sitting && gRlvHandler.hasBehaviour(RLV_BHVR_STANDTP)) return IDMCPRlvGate::deny(RLV_BHVR_STANDTP, "standtp");
+        if (gRlvHandler.hasBehaviour(RLV_BHVR_SITTP))              return IDMCPRlvGate::deny(RLV_BHVR_SITTP, "sittp");
+        return IDMCPRlvGate::deny(RLV_BHVR_FARTOUCH, "fartouch");
+    }
+
+    IDMCPGateResult rlv_ground_sit()
+    {
+        if (!IDMCPRlvGate::isEnabled() || RlvActions::canGroundSit()) return IDMCPGateResult();
+        return sit_denial();
+    }
+
+    IDMCPGateResult rlv_sit(const boost::json::object& args)
+    {
+        if (!IDMCPRlvGate::isEnabled()) return IDMCPGateResult();
+        if (idmcp_obj::argBool(args, "ground", false)) return rlv_ground_sit();
+        int code = 0;
+        std::string err;
+        S32 link = 0;
+        LLViewerObject* prim = touch_prim(args, code, err, link, "object_id");
+        if (!prim) return IDMCPGateResult();   // invoke reports it
+        LLVector3 offset;
+        if (!sit_offset(args, prim, offset).empty()) return IDMCPGateResult();
+        return RlvActions::canSit(prim, offset) ? IDMCPGateResult() : sit_denial();
+    }
+
+    IDMCPGateResult gate_sit(const boost::json::object& args, IDMCPGatePhase)
+    {
+        return rlv_sit(args);
+    }
+
+    LLViewerObject* agent_seat()
+    {
+        if (!isAgentAvatarValid() || !gAgentAvatarp->isSitting()) return nullptr;
+        return dynamic_cast<LLViewerObject*>(gAgentAvatarp->getParent());
+    }
+
+    bool sit_autopilot_on()
+    {
+        return gAgent.getAutoPilot() && gAgent.getAutoPilotBehaviorName() == "Sit";
+    }
+
+    // Done when the avatar sits on the target linkset (on the requested link, if
+    // one was given). Starting on that linkset, the seat or the spot must change.
+    class SitJob : public idmcp_obj::Job
+    {
+    public:
+        SitJob(const IDMCPCallPtr& call, LLViewerObject* prim, bool want_link)
+            : Job(call, SIT_WALK_WAIT_SECS + 5.0),
+              mStart(LLTimer::getTotalSeconds()),
+              mRootId(prim->getRootEdit()->getID()),
+              mPrimId(prim->getID()),
+              mWantLink(want_link)
+        {
+            ++g_sits_in_flight;
+            if (LLViewerObject* seat = agent_seat())
+            {
+                mWasOnLinkset = seat->getRootEdit() == prim->getRootEdit();
+                mStartSeatId  = seat->getID();
+                mStartLocal   = gAgentAvatarp->getPosition();
+            }
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            LLViewerObject* root = gObjectList.findObject(mRootId);
+            if (!root || root->isDead())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone");
+                return;
+            }
+            if (sit_autopilot_on())
+            {
+                mWalked    = true;
+                mLastPilot = now;
+            }
+            LLViewerObject* seat = agent_seat();
+            if (seat && seat->getRootEdit() == root && (!mWantLink || seat->getID() == mPrimId) && moved(seat))
+            {
+                answer(seat);
+                return;
+            }
+            const F64 until = mWalked ? llmin(mStart + SIT_WALK_WAIT_SECS, mLastPilot + SIT_WAIT_SECS)
+                                      : mStart + SIT_WAIT_SECS;
+            if (now >= until)
+            {
+                if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
+                answer(seat);
+            }
+        }
+
+        void teardown() override { --g_sits_in_flight; }
+
+    private:
+        bool moved(LLViewerObject* seat) const
+        {
+            return !mWasOnLinkset || seat->getID() != mStartSeatId
+                || dist_vec(gAgentAvatarp->getPosition(), mStartLocal) > SIT_MOVED_M;
+        }
+
+        void answer(LLViewerObject* seat)
+        {
+            boost::json::object o;
+            o["sitting"]   = isAgentAvatarValid() && gAgentAvatarp->isSitting();
+            o["object_id"] = mPrimId.asString();
+            if (seat)
+            {
+                o["seat_id"] = seat->getID().asString();
+                if (seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId)
+                    o["link"] = idmcp_obj::linkNumberOf(seat);
+            }
+            if (mWasOnLinkset) o["moved"] = seat && moved(seat);
+            o["walked"] = mWalked;
+            succeed(o);
+        }
+
+        F64       mStart;
+        F64       mLastPilot = 0.0;
+        LLUUID    mRootId;
+        LLUUID    mPrimId;
+        bool      mWantLink;
+        bool      mWasOnLinkset = false;
+        LLUUID    mStartSeatId;
+        LLVector3 mStartLocal;
+        bool      mWalked = false;
+    };
+
+    int g_ground_arrival = 0;   // 0 walking, 1 arrived, -1 gave up
+
+    void ground_sit_arrived(bool success, void*)
+    {
+        g_ground_arrival = success ? 1 : -1;
+    }
+
+    // The Sit On Ground menu: stand up first if seated, walk to the spot when
+    // one was given, then sit where the avatar stands.
+    class GroundSitJob : public idmcp_obj::Job
+    {
+    public:
+        GroundSitJob(const IDMCPCallPtr& call, bool stand_first, bool has_target, const LLVector3d& target)
+            : Job(call, SIT_WALK_WAIT_SECS + SIT_WAIT_SECS * 2 + 5.0),
+              mPhase(stand_first ? STAND : (has_target ? WALK : SIT)),
+              mPhaseStart(LLTimer::getTotalSeconds()),
+              mHasTarget(has_target),
+              mTarget(target)
+        {
+            ++g_sits_in_flight;
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            const bool sitting = isAgentAvatarValid() && gAgentAvatarp->isSitting();
+            switch (mPhase)
+            {
+            case STAND:
+                if (sitting)
+                {
+                    if (now - mPhaseStart >= SIT_WAIT_SECS) answer();
+                    return;
+                }
+                mPhase      = mHasTarget ? WALK : SIT;
+                mPhaseStart = now;
+                return;
+            case WALK:
+                if (!mWalkStarted)
+                {
+                    if (!isAgentAvatarValid())
+                    {
+                        fail(IDMCP_ERR_CAP_UNAVAIL, "your avatar isn't loaded");
+                        return;
+                    }
+                    g_ground_arrival = 0;
+                    mWalkStarted = true;
+                    mWalked = (gAgent.getPositionGlobal() - mTarget).magVec() > 0.7;
+                    const LLQuaternion rot = gAgentAvatarp->getRotation();
+                    gAgent.startAutoPilotGlobal(mTarget, "Sit", &rot, ground_sit_arrived, nullptr, 0.7f);
+                    if (!gAgent.getAutoPilot()) g_ground_arrival = -1;
+                    return;
+                }
+                if (g_ground_arrival == 0)
+                {
+                    if (now - mPhaseStart < SIT_WALK_WAIT_SECS) return;
+                    if (sit_autopilot_on()) gAgent.stopAutoPilot(true);
+                }
+                if (g_ground_arrival != 1)
+                {
+                    answer();
+                    return;
+                }
+                mPhase = SIT;
+                [[fallthrough]];
+            case SIT:
+                if (failIfDenied(rlv_ground_sit())) return;
+                gAgent.setFlying(false);
+                gAgent.clearControlFlags(AGENT_CONTROL_STAND_UP);
+                gAgent.setControlFlags(AGENT_CONTROL_SIT_ON_GROUND);
+                mPhase      = WAIT;
+                mPhaseStart = now;
+                return;
+            case WAIT:
+                if ((sitting && !agent_seat()) || now - mPhaseStart >= SIT_WAIT_SECS) answer();
+                return;
+            }
+        }
+
+        void teardown() override { --g_sits_in_flight; }
+
+    private:
+        void answer()
+        {
+            const bool sitting = isAgentAvatarValid() && gAgentAvatarp->isSitting();
+            boost::json::object o;
+            o["sitting"] = sitting;
+            o["ground"]  = sitting && !agent_seat();
+            o["walked"]  = mWalked;
+            succeed(o);
+        }
+
+        enum Phase { STAND, WALK, SIT, WAIT };
+        Phase      mPhase;
+        F64        mPhaseStart;
+        bool       mHasTarget;
+        LLVector3d mTarget;
+        bool       mWalkStarted = false;
+        bool       mWalked      = false;
+    };
+
     struct GameAxis
     {
         U8  index;
@@ -1693,12 +1948,18 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "movement.sit";
         t.description =
-            "Sit your avatar on an in-world object ({\"object_id\"} UUID; the "
-            "object must be loaded in range). Waits up to 5s and returns "
-            "{sitting, object_id}. Blocked by RLV @sit.";
+            "Sit your avatar on an in-world object ({\"object_id\"} UUID, loaded in range), "
+            "optionally on {\"link\"} N of its linkset and at a spot: {\"offset\"}:[x,y,z] in "
+            "the prim's own frame or {\"position\"}:[x,y,z] in region metres. Also switches "
+            "seats while seated. {\"ground\":true} without an object sits on the ground, "
+            "walking to {\"position\"} first when given. Waits up to 5s, or 30s when the "
+            "avatar walks to the seat, and returns {sitting, object_id, seat_id, link, walked}, "
+            "plus {moved} when you were already on that object or {ground} for ground sits. "
+            "Blocked by RLV @sit, @unsit, @standtp, @sittp and @fartouch.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"object_id":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
-        t.gate = gate_sit;
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer","minimum":1},"offset":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"ground":{"type":"boolean"}},"additionalProperties":false})");
+        t.gate    = gate_sit;
+        t.timeout = SIT_WALK_WAIT_SECS + SIT_WAIT_SECS * 2 + 10.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
             if (movement_busy())
@@ -1707,30 +1968,110 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                                "a movement is already in progress; wait for it to finish before the next move");
                 return;
             }
-            const std::string spec = arg_str(args, "object_id");
-            if (!looks_like_uuid(spec))
+            if (!isAgentAvatarValid())
             {
-                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "object_id must be a UUID");
+                idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL, "your avatar isn't loaded");
                 return;
             }
-            LLUUID id(spec);
-            LLViewerObject* obj = gObjectList.findObject(id);
-            if (!obj || obj->getPCode() != LL_PCODE_VOLUME)
+
+            if (idmcp_obj::argBool(args, "ground", false))
             {
-                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object not found / not in range");
+                if (arg_has(args, "object_id") || arg_has(args, "link") || arg_has(args, "offset"))
+                {
+                    idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                                   "a ground sit takes no object_id, link or offset");
+                    return;
+                }
+                const bool has_target = arg_has(args, "position");
+                LLVector3d target;
+                if (has_target)
+                {
+                    LLVector3 pos_region;
+                    if (!idmcp_obj::argNums(args, "position", 3, pos_region.mV))
+                    {
+                        idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "position must be [x, y, z] in region metres");
+                        return;
+                    }
+                    LLViewerRegion* region = gAgent.getRegion();
+                    if (!region)
+                    {
+                        idmcp_tool_err(call, IDMCP_ERR_CAP_UNAVAIL, "not in a region");
+                        return;
+                    }
+                    target = region->getPosGlobalFromRegion(pos_region);
+                }
+                const IDMCPGateResult g = rlv_ground_sit();
+                if (!g.allowed)
+                {
+                    idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, idmcp_obj::rlvErrorMessage(g),
+                                   idmcp_obj::rlvErrorData(g, "commit"));
+                    return;
+                }
+                const bool sitting = gAgentAvatarp->isSitting();
+                if (sitting && !has_target && !agent_seat())
+                {
+                    boost::json::object o;
+                    o["sitting"] = true;
+                    o["ground"]  = true;
+                    o["walked"]  = false;
+                    idmcp_tool_ok(call, o);
+                    return;
+                }
+                if (sitting) gAgent.standUp();
+                idmcp_obj::Job::launch(std::make_shared<GroundSitJob>(call, sitting, has_target, target));
                 return;
             }
+
+            if (!arg_has(args, "object_id"))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "give object_id, or ground:true");
+                return;
+            }
+            int code = 0;
+            std::string err;
+            S32 link = 0;
+            LLViewerObject* prim = touch_prim(args, code, err, link, "object_id");
+            if (!prim)
+            {
+                idmcp_tool_err(call, code, err);
+                return;
+            }
+            LLVector3 offset;
+            const std::string bad = sit_offset(args, prim, offset);
+            if (!bad.empty())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, bad);
+                return;
+            }
+            if (!prim->getRegion())
+            {
+                idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "object not found or out of range");
+                return;
+            }
+            const IDMCPGateResult g = rlv_sit(args);
+            if (!g.allowed)
+            {
+                idmcp_tool_err(call, IDMCP_ERR_RLV_RESTRICTED, idmcp_obj::rlvErrorMessage(g),
+                               idmcp_obj::rlvErrorData(g, "commit"));
+                return;
+            }
+            if (gRlvHandler.hasBehaviour(RLV_BHVR_STANDTP) && !gAgentAvatarp->isSitting())
+            {
+                gRlvHandler.setSitSource(gAgent.getPositionGlobal());
+            }
+
+            auto job = std::make_shared<SitJob>(call, prim, link > 0);
 
             gMessageSystem->newMessageFast(_PREHASH_AgentRequestSit);
             gMessageSystem->nextBlockFast(_PREHASH_AgentData);
             gMessageSystem->addUUIDFast(_PREHASH_AgentID, gAgent.getID());
             gMessageSystem->addUUIDFast(_PREHASH_SessionID, gAgent.getSessionID());
             gMessageSystem->nextBlockFast(_PREHASH_TargetObject);
-            gMessageSystem->addUUIDFast(_PREHASH_TargetID, obj->mID);
-            gMessageSystem->addVector3Fast(_PREHASH_Offset, LLVector3(0, 0, 0));
-            obj->getRegion()->sendReliableMessage();
+            gMessageSystem->addUUIDFast(_PREHASH_TargetID, prim->getID());
+            gMessageSystem->addVector3Fast(_PREHASH_Offset, offset);
+            prim->getRegion()->sendReliableMessage();
 
-            start_poll_wait(call, /*want_sitting*/ true, id);
+            idmcp_obj::Job::launch(job);
         };
         reg.add(std::move(t));
     }
