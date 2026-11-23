@@ -43,6 +43,7 @@
 #include "rlvactions.h"
 #include "rlvcommon.h"              // rlvPredCanWearItem
 #include "rlvdefines.h"
+#include "rlvhandler.h"             // gRlvHandler
 #include "rlvlocks.h"               // gRlvAttachmentLocks
 
 #include <set>
@@ -1377,7 +1378,11 @@ IDMCPGateResult idmcp_obj::rlvTakeGate(LLViewerObject* root, bool copy)   // <ID
 
 IDMCPGateResult idmcp_obj::rlvDeleteOrReturn(const LLViewerObject* root)
 {
-    if (IDMCPRlvGate::isEnabled() && root && !rlvCanDeleteOrReturn(root))
+    // The menus call the selection-wide rlvCanDeleteOrReturn() (rlvcommon.cpp), which only runs
+    // the per-object check under these restrictions; @editworld alone leaves Take enabled.
+    const bool checked = RlvActions::hasBehaviour(RLV_BHVR_EDIT) || RlvActions::hasBehaviour(RLV_BHVR_REZ) ||
+                         RlvActions::hasBehaviour(RLV_BHVR_UNSIT) || gRlvHandler.hasException(RLV_BHVR_EDITOBJ);
+    if (IDMCPRlvGate::isEnabled() && root && checked && !rlvCanDeleteOrReturn(root))
     {
         const IDMCPGateResult g = rlvEdit(root);
         if (!g.allowed) return g;
