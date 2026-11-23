@@ -1,7 +1,8 @@
 /**
  * @file idmcptools_contents.cpp
- * @brief <ID> MCP server: object.contents, addContents, copyContents, removeContents, setScriptExperience,
- *        resetScripts, setScriptsRunning and getScriptsRunning (task inventory), and experience.list.
+ * @brief <ID> MCP server: object.contents, addContents, copyContents, removeContents, renameContents,
+ *        setScriptExperience, resetScripts, setScriptsRunning and getScriptsRunning (task inventory),
+ *        experience.list, and the in-object halves of notecard.read/write and script.read/write.
  *
  * Part of Five's custom Firestorm fork. Custom code carries an `ID` prefix.
  *
@@ -29,6 +30,7 @@
 #include "llfilesystem.h"
 #include "llinventorydefines.h"     // TASK_INVENTORY_ITEM_KEY
 #include "llinventorymodel.h"       // gInventory
+#include "llnotecard.h"
 #include "llinventoryobserver.h"
 #include "lltimer.h"                // time_corrected
 #include "lltooldraganddrop.h"      // isInventoryDropAcceptable (public static)
@@ -48,6 +50,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <vector>
 
 using namespace idmcp_obj;
@@ -1324,9 +1327,9 @@ namespace
     constexpr F64 STATE_LIMIT    = 8.0;
     constexpr F64 READBACK_DELAY = 1.0;
 
-    // As the script editor's Reset and Running controls: edit rights, and no
-    // changes to scripts in a locked attachment.
-    IDMCPGateResult rlv_script_control(const LLViewerObject* root)
+    // As the script editor's Reset and Running controls and the Contents tab's
+    // Rename: edit rights, and no changes to the contents of a locked attachment.
+    IDMCPGateResult rlv_edit_unlocked(const LLViewerObject* root)
     {
         IDMCPGateResult g = rlvEdit(root);
         if (!g.allowed) return g;
@@ -1337,9 +1340,9 @@ namespace
         return g;
     }
 
-    IDMCPGateResult gate_script_control(const boost::json::object& args, IDMCPGatePhase)
+    IDMCPGateResult gate_edit_unlocked(const boost::json::object& args, IDMCPGatePhase)
     {
-        return rlv_script_control(findRoot(args));
+        return rlv_edit_unlocked(findRoot(args));
     }
 
     enum class ScriptAction { Reset, SetRunning, Query };
@@ -1487,7 +1490,7 @@ namespace
         void act()
         {
             // Commit point: a restriction may have arrived while the contents downloaded.
-            if (failIfDenied(rlv_script_control(gObjectList.findObject(mRootId)))) return;
+            if (failIfDenied(rlv_edit_unlocked(gObjectList.findObject(mRootId)))) return;
             LLMessageSystem* msg = gMessageSystem;
             for (const Entry& e : mEntries)
             {
@@ -1592,6 +1595,579 @@ namespace
         Job::launch(job);
         job->begin(job);
     }
+
+    // ---- items inside a prim: notecard.* and script.* with object_id, object.renameContents ----
+
+    constexpr F64 ASSET_LIMIT   = 45.0;
+    constexpr F64 RENAME_LIMIT  = 25.0;
+    constexpr F64 RENAME_VERIFY = 5.0;
+
+    std::string strip_nulls(std::string s)
+    {
+        while (!s.empty() && s.back() == '\0') s.pop_back();
+        return s;
+    }
+
+    std::string read_cached_asset(const LLUUID& asset_id, LLAssetType::EType type)
+    {
+        LLFileSystem file(asset_id, type, LLFileSystem::READ);
+        std::string raw(file.getSize(), '\0');
+        if (!raw.empty()) file.read((U8*)raw.data(), (S32)raw.size());
+        return raw;
+    }
+
+    // As the Contents tab's Open (llpanelobjectinventory.cpp:600-613), plus edit rights.
+    IDMCPGateResult rlv_prim_asset(const LLViewerObject* root, bool script)
+    {
+        IDMCPGateResult g = rlv_edit_unlocked(root);
+        if (!g.allowed) return g;
+        return script ? IDMCPRlvGate::checkBehaviour(RLV_BHVR_VIEWSCRIPT, "viewscript")
+                      : IDMCPRlvGate::checkBehaviour(RLV_BHVR_VIEWNOTE, "viewnote");
+    }
+
+    // An item by id or, failing that, by exact name.
+    const LLViewerInventoryItem* find_item_spec(const std::vector<LLPointer<LLViewerInventoryItem>>& items,
+                                                const std::string& spec)
+    {
+        if (isUuid(spec))
+        {
+            if (const LLViewerInventoryItem* item = find_item(items, LLUUID(spec))) return item;
+        }
+        for (const LLPointer<LLViewerInventoryItem>& item : items)
+        {
+            if (item->getName() == spec) return item.get();
+        }
+        return nullptr;
+    }
+
+    // Reads or writes a notecard or script inside a prim, as the notecard and
+    // script editors do when opened from the Contents tab. A script write keeps
+    // the script's running state and experience, and its compiler unless given one.
+    class PrimAssetJob : public Job
+    {
+    public:
+        PrimAssetJob(const IDMCPCallPtr& call, const Target& t, PrimAsset kind, const std::string& item,
+                     const std::string& text, const std::string& target)
+            : Job(call, ASSET_LIMIT), mRootId(t.root->getID()), mPrimId(t.prim->getID()), mLink(t.link),
+              mKind(kind), mItem(item), mText(text), mTarget(target)
+        {
+        }
+
+        void begin(const std::weak_ptr<PrimAssetJob>& self)
+        {
+            mSelf = self;
+            if (LLViewerObject* p = gObjectList.findObject(mPrimId)) mFetch.start(p);
+        }
+
+    protected:
+        void tick(F64) override
+        {
+            if (mStep == Step::Downloading || mStep == Step::Uploading) return;   // the callbacks finish the job
+
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            if (!prim || prim->isDead() || !prim->getRegion())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            if (mStep == Step::Listing)
+            {
+                list(prim);
+                return;
+            }
+            if (!mStatePending && !mExperiencePending) uploadScript(prim);
+        }
+
+        void teardown() override { mFetch.stop(); }
+
+        std::string timeoutMessage() const override
+        {
+            switch (mStep)
+            {
+            case Step::Listing:     return "the object's contents didn't arrive in time; try again";
+            case Step::Settings:    return "the region didn't report the script's state and experience in time; try again";
+            case Step::Downloading: return "the item didn't download in time; try again";
+            default:                return "the item was sent but the region didn't answer in time; read it back to check";
+            }
+        }
+
+    private:
+        enum class Step { Listing, Settings, Downloading, Uploading };
+
+        bool isScript() const { return mKind == PrimAsset::ReadScript || mKind == PrimAsset::WriteScript; }
+        bool isWrite() const { return mKind == PrimAsset::WriteNotecard || mKind == PrimAsset::WriteScript; }
+
+        void list(LLViewerObject* prim)
+        {
+            if (!mFetch.done()) return;
+            if (mFetch.failed())
+            {
+                fail(IDMCP_ERR_CAP_UNAVAIL, "the region couldn't send the object's contents; try again");
+                return;
+            }
+            const LLViewerInventoryItem* item = find_item_spec(mFetch.items(), mItem);
+            if (!item)
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "no item by that name or id in the object's contents");
+                return;
+            }
+            const bool script = isScript();
+            if (item->getType() != (script ? LLAssetType::AT_LSL_TEXT : LLAssetType::AT_NOTECARD))
+            {
+                fail(IDMCP_ERR_INVALID_PARAMS, script ? "that item isn't a script" : "that item isn't a notecard");
+                return;
+            }
+            // As LLLiveLSLEditor::loadAsset, LLPreviewNotecard::loadAsset and LLPreview::canModify.
+            const LLPermissions& perm = item->getPermissions();
+            const bool can_copy   = gAgent.allowOperation(PERM_COPY, perm, GP_OBJECT_MANIPULATE);
+            const bool can_modify = gAgent.allowOperation(PERM_MODIFY, perm, GP_OBJECT_MANIPULATE);
+            if (script && !(can_copy && can_modify))
+            {
+                fail(IDMCP_ERR_PERMISSION, "you need copy and modify permission on the script");
+                return;
+            }
+            if (!script && !isWrite() && !can_copy)
+            {
+                fail(IDMCP_ERR_PERMISSION, "you need copy permission on the notecard");
+                return;
+            }
+            if (isWrite() && !(prim->permModify() && can_modify))
+            {
+                fail(IDMCP_ERR_PERMISSION, script ? "you need modify permission on the object and the script"
+                                                  : "you need modify permission on the object and the notecard");
+                return;
+            }
+            mItemId  = item->getUUID();
+            mName    = item->getName();
+            mOwnerId = perm.getOwner();
+            mAssetId = item->getAssetUUID();
+            mFetch.stop();
+            // Commit point: a restriction may have arrived while the contents loaded.
+            if (failIfDenied(rlv_prim_asset(prim->getRootEdit(), script))) return;
+
+            switch (mKind)
+            {
+            case PrimAsset::ReadNotecard:
+            case PrimAsset::ReadScript:    download(prim); break;
+            case PrimAsset::WriteNotecard: uploadNotecard(prim); break;
+            case PrimAsset::WriteScript:   readScriptSettings(prim); break;
+            }
+        }
+
+        void download(LLViewerObject* prim)
+        {
+            if (!isScript() && mAssetId.isNull())
+            {
+                finishRead(std::string());   // a notecard that was never saved, as the notecard editor shows it
+                return;
+            }
+            mStep = Step::Downloading;
+            std::weak_ptr<PrimAssetJob> self = mSelf;
+            gAssetStorage->getInvItemAsset(
+                prim->getRegion()->getHost(), gAgentID, gAgentSessionID, mOwnerId, mPrimId, mItemId, mAssetId,
+                isScript() ? LLAssetType::AT_LSL_TEXT : LLAssetType::AT_NOTECARD,
+                [self](const LLUUID& asset_uuid, LLAssetType::EType type, void*, S32 status, LLExtStat)
+                {
+                    std::shared_ptr<PrimAssetJob> job = self.lock();
+                    if (!job || job->finished()) return;
+                    if (status != 0)
+                    {
+                        job->fail(IDMCP_ERR_NOT_FOUND, "couldn't download the item");
+                        return;
+                    }
+                    job->finishRead(read_cached_asset(asset_uuid, type));
+                },
+                nullptr, true);
+        }
+
+        void finishRead(const std::string& raw)
+        {
+            boost::json::object o;
+            if (isScript()) o["text"] = strip_nulls(raw);
+            else            o = notecardFromAsset(raw);
+            addIds(o);
+            succeed(std::move(o));
+        }
+
+        void uploadNotecard(LLViewerObject* prim)
+        {
+            const std::string url = prim->getRegion()->getCapability("UpdateNotecardTaskInventory");
+            if (url.empty())
+            {
+                fail(IDMCP_ERR_CAP_UNAVAIL, "UpdateNotecardTaskInventory capability unavailable");
+                return;
+            }
+            mStep = Step::Uploading;
+            std::weak_ptr<PrimAssetJob> self = mSelf;
+            LLResourceUploadInfo::ptr_t info = std::make_shared<LLBufferedAssetUploadInfo>(
+                mPrimId, mItemId, LLAssetType::AT_NOTECARD, notecardToAsset(mText),
+                [self](LLUUID, LLUUID, LLUUID new_asset_id, LLSD response)
+                {
+                    if (std::shared_ptr<PrimAssetJob> job = self.lock()) job->finishWrite(new_asset_id, response);
+                },
+                [self](LLUUID, LLUUID, LLSD, std::string reason) -> bool
+                {
+                    std::shared_ptr<PrimAssetJob> job = self.lock();
+                    if (job) job->fail(IDMCP_ERR_PERMISSION, "notecard upload failed: " + reason);
+                    return false;
+                });
+            LLViewerAssetUpload::EnqueueInventoryUpload(url, info);
+        }
+
+        // The running state and compiler from GetScriptRunning, and the experience
+        // from the request LLExperienceCache::fetchAssociatedExperience makes. That
+        // call drops its callback when the region reports a null experience, so it isn't used.
+        void readScriptSettings(LLViewerObject* prim)
+        {
+            mStep = Step::Settings;
+            mStatePending = request_script_state(mSelf, prim, mItemId, [this](const ScriptState& s)
+            {
+                mStatePending = false;
+                mRunning      = s.running;
+                if (mTarget.empty()) mTarget = s.target;
+            });
+            if (!mStatePending)
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            const std::string url = prim->getRegion()->getCapability("GetMetadata");
+            if (url.empty()) return;   // the region has no experiences
+
+            LLSD fields = LLSD::emptyArray();
+            fields.append("experience");
+            LLSD body;
+            body["object-id"] = mPrimId;
+            body["item-id"]   = mItemId;
+            body["fields"]    = fields;
+            mExperiencePending = true;
+            std::weak_ptr<PrimAssetJob> self = mSelf;
+            LLCoreHttpUtil::HttpCoroutineAdapter::callbackHttpPost(url, body,
+                [self](const LLSD& result)
+                {
+                    std::shared_ptr<PrimAssetJob> job = self.lock();
+                    if (!job || job->finished()) return;
+                    job->mExperienceId      = result["experience"].asUUID();
+                    job->mExperiencePending = false;
+                },
+                [self](const LLSD&)
+                {
+                    std::shared_ptr<PrimAssetJob> job = self.lock();
+                    if (job) job->fail(IDMCP_ERR_CAP_UNAVAIL, "couldn't read the script's experience; try again");
+                });
+        }
+
+        void uploadScript(LLViewerObject* prim)
+        {
+            // Commit point: a restriction may have arrived while the script's settings loaded.
+            if (failIfDenied(rlv_prim_asset(prim->getRootEdit(), true))) return;
+            const std::string url = prim->getRegion()->getCapability("UpdateScriptTask");
+            if (url.empty())
+            {
+                fail(IDMCP_ERR_CAP_UNAVAIL, "UpdateScriptTask capability unavailable");
+                return;
+            }
+            mStep = Step::Uploading;
+            std::weak_ptr<PrimAssetJob> self = mSelf;
+            LLResourceUploadInfo::ptr_t info = std::make_shared<LLScriptAssetUpload>(
+                mPrimId, mItemId, mTarget, mRunning, mExperienceId, mText,
+                [self](LLUUID, LLUUID, LLUUID new_asset_id, LLSD response)
+                {
+                    if (std::shared_ptr<PrimAssetJob> job = self.lock()) job->finishWrite(new_asset_id, response);
+                },
+                [self](LLUUID, LLUUID, LLSD, std::string reason) -> bool
+                {
+                    std::shared_ptr<PrimAssetJob> job = self.lock();
+                    if (job) job->fail(IDMCP_ERR_PERMISSION, "script upload failed: " + reason);
+                    return false;
+                });
+            LLViewerAssetUpload::EnqueueInventoryUpload(url, info);
+        }
+
+        void finishWrite(const LLUUID& new_asset_id, const LLSD& response)
+        {
+            // A task upload leaves the prim's copy of the item on the old asset.
+            if (LLViewerObject* prim = gObjectList.findObject(mPrimId)) prim->dirtyInventory();
+            boost::json::object o;
+            o["accepted"]     = true;
+            o["new_asset_id"] = new_asset_id.asString();
+            if (isScript())
+            {
+                o["running"] = mRunning;
+                o["target"]  = mTarget;
+                if (mExperienceId.notNull()) o["experience_id"] = mExperienceId.asString();
+                else                         o["experience_id"] = nullptr;
+                if (response.has("compiled")) o["compiled"] = response["compiled"].asBoolean();
+                if (response.has("errors") && response["errors"].isArray())
+                {
+                    boost::json::array errs;
+                    for (const LLSD& e : llsd::inArray(response["errors"]))
+                    {
+                        boost::json::value ev;
+                        ev = e.asString();
+                        errs.push_back(std::move(ev));
+                    }
+                    o["errors"] = std::move(errs);
+                }
+            }
+            addIds(o);
+            succeed(std::move(o));
+        }
+
+        void addIds(boost::json::object& o) const
+        {
+            o["object_id"] = mRootId.asString();
+            if (mLink) o["link"] = mLink;
+            o["item_id"] = mItemId.asString();
+            o["name"]    = mName;
+        }
+
+        std::weak_ptr<PrimAssetJob> mSelf;
+        LLUUID        mRootId;
+        LLUUID        mPrimId;
+        S32           mLink = 0;
+        PrimAsset     mKind;
+        std::string   mItem;
+        std::string   mText;
+        std::string   mTarget;   // script writes: empty keeps the script's own
+        Step          mStep = Step::Listing;
+        LLUUID        mItemId;
+        std::string   mName;
+        LLUUID        mOwnerId;
+        LLUUID        mAssetId;
+        bool          mRunning           = false;
+        LLUUID        mExperienceId;
+        bool          mStatePending      = false;
+        bool          mExperiencePending = false;
+        ContentsFetch mFetch;
+    };
+
+    class RenameJob : public Job
+    {
+    public:
+        RenameJob(const IDMCPCallPtr& call, const Target& t, const std::string& item, const std::string& new_name)
+            : Job(call, RENAME_LIMIT), mRootId(t.root->getID()), mPrimId(t.prim->getID()), mLink(t.link),
+              mItem(item), mName(new_name)
+        {
+        }
+
+        void begin()
+        {
+            if (LLViewerObject* p = gObjectList.findObject(mPrimId)) mFetch.start(p);
+        }
+
+    protected:
+        void tick(F64 now) override
+        {
+            LLViewerObject* prim = gObjectList.findObject(mPrimId);
+            if (!prim || prim->isDead() || !prim->getRegion())
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            if (mStep == Step::Listing)
+            {
+                list(prim, now);
+                return;
+            }
+            if (mFetch.done() && !mFetch.failed() && confirm(mFetch.items()))
+            {
+                succeed(result());
+                return;
+            }
+            if (now >= mVerifyUntil)
+            {
+                boost::json::object data = result();
+                data.erase("item_id_changed");
+                data["item_id"] = mOldId.asString();
+                fail(IDMCP_ERR_TIMEOUT, "the rename was sent but the region didn't confirm it within 5 s; check object.contents",
+                     std::move(data));
+                return;
+            }
+            if (mFetch.done() && now - mFetchedAt >= REFETCH_GAP)
+            {
+                mFetchedAt = now;
+                mFetch.start(prim);
+            }
+        }
+
+        void teardown() override { mFetch.stop(); }
+
+        std::string timeoutMessage() const override
+        {
+            if (mStep == Step::Listing) return "the object's contents didn't arrive in time; try again";
+            return "the rename was sent but the region didn't confirm it in time; check object.contents";
+        }
+
+    private:
+        enum class Step { Listing, Verifying };
+
+        // LLTaskInvFVBridge::renameItem (llpanelobjectinventory.cpp:324-347).
+        void list(LLViewerObject* prim, F64 now)
+        {
+            if (!mFetch.done()) return;
+            if (mFetch.failed())
+            {
+                fail(IDMCP_ERR_CAP_UNAVAIL, "the region couldn't send the object's contents; try again");
+                return;
+            }
+            const LLViewerInventoryItem* item = find_item_spec(mFetch.items(), mItem);
+            if (!item)
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "no item by that name or id in the object's contents");
+                return;
+            }
+            if (!prim->permModify() ||
+                !gAgent.allowOperation(PERM_MODIFY, item->getPermissions(), GP_OBJECT_MANIPULATE))
+            {
+                fail(IDMCP_ERR_PERMISSION, "you need modify permission on the object and the item");
+                return;
+            }
+            // Commit point: a restriction may have arrived while the contents loaded.
+            if (failIfDenied(rlv_edit_unlocked(prim->getRootEdit()))) return;
+
+            LLPointer<LLViewerInventoryItem> copy = new LLViewerInventoryItem(item);
+            copy->rename(mName);
+            mOldId   = item->getUUID();
+            mOldName = item->getName();
+            mType    = item->getType();
+            mName    = copy->getName();   // as the region will store it
+            mFetch.stop();
+            prim->updateInventory(copy.get(), TASK_INVENTORY_ITEM_KEY, false);
+
+            mStep        = Step::Verifying;
+            mVerifyUntil = std::min(now + RENAME_VERIFY, mDeadline - 0.5);
+            mFetchedAt   = now;
+            mFetch.start(prim);
+        }
+
+        // The region may give a renamed item a new id, so a new item of the same
+        // type and the new name counts once the old id is gone.
+        bool confirm(const std::vector<LLPointer<LLViewerInventoryItem>>& items)
+        {
+            if (const LLViewerInventoryItem* same = find_item(items, mOldId))
+            {
+                if (same->getName() != mName) return false;
+                mNewId = mOldId;
+                return true;
+            }
+            for (const LLPointer<LLViewerInventoryItem>& item : items)
+            {
+                if (item->getType() == mType && item->getName() == mName)
+                {
+                    mNewId = item->getUUID();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boost::json::object result() const
+        {
+            boost::json::object o;
+            o["object_id"] = mRootId.asString();
+            if (mLink) o["link"] = mLink;
+            o["item_id"]         = mNewId.asString();
+            o["old_name"]        = mOldName;
+            o["name"]            = mName;
+            o["item_id_changed"] = mNewId != mOldId;
+            return o;
+        }
+
+        LLUUID             mRootId;
+        LLUUID             mPrimId;
+        S32                mLink = 0;
+        std::string        mItem;
+        std::string        mName;
+        Step               mStep = Step::Listing;
+        LLUUID             mOldId;
+        LLUUID             mNewId;
+        std::string        mOldName;
+        LLAssetType::EType mType        = LLAssetType::AT_NONE;
+        F64                mVerifyUntil = 0.0;
+        F64                mFetchedAt   = 0.0;
+        ContentsFetch      mFetch;
+    };
+
+    void run_rename_contents(const boost::json::object& args, const IDMCPCallPtr& call)
+    {
+        const std::string item     = argStr(args, "item");
+        const std::string new_name = argStr(args, "new_name");
+        if (item.empty())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "item (a name or item_id from object.contents) is required");
+            return;
+        }
+        if (new_name.empty())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "new_name must not be empty");
+            return;
+        }
+        Target t;
+        if (!resolve(args, call, t)) return;
+        if (!requireModify(t, call)) return;
+        auto job = std::make_shared<RenameJob>(call, t, item, new_name);
+        Job::launch(job);
+        job->begin();
+    }
+}
+
+IDMCPGateResult idmcp_obj::gatePrimAsset(const boost::json::object& args, bool script)
+{
+    return rlv_prim_asset(findRoot(args), script);
+}
+
+void idmcp_obj::runPrimAsset(const boost::json::object& args, const IDMCPCallPtr& call, PrimAsset kind)
+{
+    if (args.contains("item_id"))
+    {
+        idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "pass item_id, or object_id with item, not both");
+        return;
+    }
+    const std::string item = argStr(args, "item");
+    if (item.empty())
+    {
+        idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "item (a name or item_id from object.contents) is required with object_id");
+        return;
+    }
+    const std::string target = kind == PrimAsset::WriteScript ? argStr(args, "target") : std::string();
+    if (!target.empty() && target != "lsl2" && target != "mono" && target != "luau" && target != "lsl-luau")
+    {
+        idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "target must be lsl2, mono, luau, or lsl-luau");
+        return;
+    }
+    Target t;
+    if (!resolve(args, call, t)) return;
+    auto job = std::make_shared<PrimAssetJob>(call, t, kind, item, argStr(args, "text"), target);
+    Job::launch(job);
+    job->begin(job);
+}
+
+boost::json::object idmcp_obj::notecardFromAsset(const std::string& raw)
+{
+    boost::json::object o;
+    LLNotecard nc;
+    std::istringstream iss(raw);
+    if (nc.importStream(iss))
+    {
+        o["text"]               = strip_nulls(nc.getText());
+        o["has_embedded_items"] = !nc.getItems().empty();
+    }
+    else
+    {
+        o["text"]               = strip_nulls(raw);
+        o["has_embedded_items"] = false;
+    }
+    return o;
+}
+
+std::string idmcp_obj::notecardToAsset(const std::string& text)
+{
+    LLNotecard nc;
+    nc.setText(text);
+    std::ostringstream out;
+    nc.exportStream(out);
+    return out.str();
 }
 
 void idmcp::onScriptRunningReply(LLMessageSystem* msg)
@@ -1712,6 +2288,27 @@ void idmcp_register_contents_tools(IDMCPToolRegistry& reg)
         reg.add(std::move(t));
     }
 
+    // object.renameContents --------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.renameContents";
+        t.description =
+            "Rename an item inside an object, as Rename in its Contents tab does. {\"object_id\"}*, "
+            "{\"item\"}* (the item's name or item_id from object.contents), {\"new_name\"}*, {\"link\"} "
+            "for one prim instead of the root. Needs modify permission on the object and the item. "
+            "Returns {object_id, item_id, old_name, name, item_id_changed}; item_id_changed says whether "
+            "the region gave the item a new id. Blocked by RLV @edit, @editobj, @editworld, @editattach, "
+            "@interact or a locked attachment.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
+            R"("item":{"type":"string"},"new_name":{"type":"string"}},)"
+            R"("required":["object_id","item","new_name"],"additionalProperties":false})");
+        t.gate    = gate_edit_unlocked;
+        t.timeout = 40.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_rename_contents(args, call); };
+        reg.add(std::move(t));
+    }
+
     // experience.list ----------------------------------------------------------------
     {
         IDMCPTool t;
@@ -1762,7 +2359,7 @@ void idmcp_register_contents_tools(IDMCPToolRegistry& reg)
         t.input_schema = boost::json::parse(
             R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
             R"("script":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
-        t.gate    = gate_script_control;
+        t.gate    = gate_edit_unlocked;
         t.timeout = 75.0;
         t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call)
         { run_scripts(args, call, ScriptAction::Reset); };
@@ -1784,7 +2381,7 @@ void idmcp_register_contents_tools(IDMCPToolRegistry& reg)
             R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
             R"("script":{"type":"string"},"running":{"type":"boolean"}},)"
             R"("required":["object_id","running"],"additionalProperties":false})");
-        t.gate    = gate_script_control;
+        t.gate    = gate_edit_unlocked;
         t.timeout = 75.0;
         t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call)
         { run_scripts(args, call, ScriptAction::SetRunning); };

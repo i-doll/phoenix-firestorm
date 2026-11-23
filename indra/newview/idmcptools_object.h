@@ -4,10 +4,11 @@
  *
  * Part of Five's custom Firestorm fork. Custom code carries an `ID` prefix.
  *
- * Used by idmcptools_object.cpp, idmcptools_faces.cpp, idmcptools_contents.cpp
- * and idmcptools_rez.cpp. Everything is in namespace idmcp_obj, so nothing here
- * clashes with the anonymous-namespace arg_str/looks_like_uuid copies in the
- * other idmcptools_*.cpp files. Main thread only.
+ * Used by idmcptools_object.cpp, idmcptools_faces.cpp, idmcptools_contents.cpp,
+ * idmcptools_rez.cpp and idmcptools_inventory.cpp. Everything is in namespace
+ * idmcp_obj, so nothing here clashes with the anonymous-namespace
+ * arg_str/looks_like_uuid copies in the other idmcptools_*.cpp files. Main
+ * thread only.
  *
  * Selection-free: nothing here calls LLSelectMgr's select, deselect or send
  * APIs. Properties come from a raw ObjectSelect that a Job pairs with an
@@ -171,6 +172,20 @@ namespace idmcp_obj
         bool   mFailed     = false;
         std::vector<LLPointer<LLViewerInventoryItem>> mItems;
     };
+
+    // ---- notecards and scripts inside a prim -----------------------------------------
+    enum class PrimAsset { ReadNotecard, WriteNotecard, ReadScript, WriteScript };
+    // Request gate for notecard.* and script.* calls that pass object_id.
+    IDMCPGateResult gatePrimAsset(const boost::json::object& args, bool script);
+    // Reads or writes args "item" (a name or item id) in the prim that args
+    // "object_id" and "link" name. Answers `call` itself.
+    void runPrimAsset(const boost::json::object& args, const IDMCPCallPtr& call, PrimAsset kind);
+
+    // ---- notecard text ---------------------------------------------------------------
+    // A downloaded notecard asset as {text, has_embedded_items}.
+    boost::json::object notecardFromAsset(const std::string& raw);
+    // The notecard asset to upload for text.
+    std::string notecardToAsset(const std::string& text);
 
     // ---- deferred jobs -------------------------------------------------------------
     // Base for every deferred object tool. The idle driver owns jobs by

@@ -12,6 +12,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "idmcptools.h"
+#include "idmcptools_object.h"   // idmcp_obj::runPrimAsset, notecardFromAsset/ToAsset
 #include "idmcpserver.h"
 #include "idmcprlvgate.h"
 #include "idheadless.h"
@@ -28,7 +29,6 @@
 #include "llassetstorage.h"      // gAssetStorage, getInvItemAsset
 #include "llhost.h"              // LLHost
 #include "llfilesystem.h"        // LLFileSystem
-#include "llnotecard.h"
 #include "llviewerassetupload.h" // LLBufferedAssetUploadInfo, LLScriptAssetUpload
 
 #include "llassettype.h"
@@ -40,7 +40,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <sstream>
 #include <vector>
 
 namespace
@@ -197,6 +196,24 @@ namespace
         return IDMCPRlvGate::checkBehaviour(RLV_BHVR_VIEWSCRIPT, "viewscript");
     }
 
+    constexpr const char* ITEM_ARG_ERROR = "item_id must be a UUID, or pass object_id and item for an item inside an object";
+
+    // An item inside an object (object_id) instead of one in your inventory (item_id).
+    bool in_prim(const boost::json::object& args)
+    {
+        return args.contains("object_id");
+    }
+
+    IDMCPGateResult gate_notecard(const boost::json::object& args, IDMCPGatePhase phase)
+    {
+        return in_prim(args) ? idmcp_obj::gatePrimAsset(args, false) : gate_viewnote(args, phase);
+    }
+
+    IDMCPGateResult gate_script(const boost::json::object& args, IDMCPGatePhase phase)
+    {
+        return in_prim(args) ? idmcp_obj::gatePrimAsset(args, true) : gate_viewscript(args, phase);
+    }
+
     std::string strip_trailing_nulls(std::string s)
     {
         while (!s.empty() && s.back() == '\0') s.pop_back();
@@ -244,18 +261,7 @@ namespace
                 boost::json::object o;
                 if (is_notecard)
                 {
-                    LLNotecard nc;
-                    std::istringstream iss(std::string(buffer.data(), len));
-                    if (nc.importStream(iss))
-                    {
-                        o["text"]               = strip_trailing_nulls(nc.getText());
-                        o["has_embedded_items"] = !nc.getItems().empty();
-                    }
-                    else
-                    {
-                        o["text"]               = strip_trailing_nulls(std::string(buffer.data(), len));
-                        o["has_embedded_items"] = false;
-                    }
+                    o = idmcp_obj::notecardFromAsset(std::string(buffer.data(), len));
                 }
                 else
                 {
@@ -298,7 +304,7 @@ namespace
         const std::string spec = arg_str(args, "item_id");
         if (!looks_like_uuid(spec))
         {
-            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "item_id must be a UUID");
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, ITEM_ARG_ERROR);
             return;
         }
         LLUUID item_id(spec);
@@ -338,7 +344,7 @@ namespace
         const std::string spec = arg_str(args, "item_id");
         if (!looks_like_uuid(spec))
         {
-            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "item_id must be a UUID");
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, ITEM_ARG_ERROR);
             return;
         }
         LLUUID item_id(spec);
@@ -356,13 +362,8 @@ namespace
             return;
         }
 
-        LLNotecard nc;
-        nc.setText(arg_str(args, "text"));
-        std::ostringstream out;
-        nc.exportStream(out);
-
         LLResourceUploadInfo::ptr_t info = std::make_shared<LLBufferedAssetUploadInfo>(
-            item_id, LLAssetType::AT_NOTECARD, out.str(),
+            item_id, LLAssetType::AT_NOTECARD, idmcp_obj::notecardToAsset(arg_str(args, "text")),
             [call](LLUUID itemId, LLUUID newAssetId, LLUUID, LLSD)
             {
                 idmcp_set_item_asset(itemId, newAssetId);
@@ -384,7 +385,7 @@ namespace
         const std::string spec = arg_str(args, "item_id");
         if (!looks_like_uuid(spec))
         {
-            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "item_id must be a UUID");
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, ITEM_ARG_ERROR);
             return;
         }
         LLUUID item_id(spec);
@@ -591,14 +592,20 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "notecard.read";
         t.description =
-            "Read a notecard's text by {\"item_id\"} (UUID). Returns {text, "
-            "has_embedded_items}. Blocked by RLV @viewnote.";
+            "Read a notecard's text by {\"item_id\"} (UUID), or one inside an object by "
+            "{\"object_id\"} and {\"item\"} (its name or item_id from object.contents), with "
+            "{\"link\"} for one prim instead of the root. Returns {text, has_embedded_items}. "
+            "Blocked by RLV @viewnote; inside an object also by @edit, @editobj, @editworld, "
+            "@editattach, @interact or a locked attachment.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"item_id":{"type":"string"}},"required":["item_id"],"additionalProperties":false})");
-        t.gate = gate_viewnote;
+            R"({"type":"object","properties":{"item_id":{"type":"string"},"object_id":{"type":"string"},)"
+            R"("link":{"type":"integer"},"item":{"type":"string"}},"additionalProperties":false})");
+        t.gate    = gate_notecard;
+        t.timeout = 60.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            idmcp_read_asset(/*is_notecard*/ true, args, call);
+            if (in_prim(args)) idmcp_obj::runPrimAsset(args, call, idmcp_obj::PrimAsset::ReadNotecard);
+            else               idmcp_read_asset(/*is_notecard*/ true, args, call);
         };
         reg.add(std::move(t));
     }
@@ -608,14 +615,21 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "notecard.write";
         t.description =
-            "Replace a notecard's text. {\"item_id\"} (UUID) and {\"text\"}. The "
-            "notecard must be modifiable. Blocked by RLV @viewnote.";
+            "Replace a notecard's text. {\"text\"}* and either {\"item_id\"} (UUID) or, for a "
+            "notecard inside an object, {\"object_id\"} and {\"item\"} (its name or item_id), with "
+            "{\"link\"} for one prim instead of the root. The notecard must be modifiable, and so must "
+            "the object. Blocked by RLV @viewnote; inside an object also by @edit, @editobj, @editworld, "
+            "@editattach, @interact or a locked attachment.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"item_id":{"type":"string"},"text":{"type":"string"}},"required":["item_id","text"],"additionalProperties":false})");
-        t.gate = gate_viewnote;
+            R"({"type":"object","properties":{"item_id":{"type":"string"},"object_id":{"type":"string"},)"
+            R"("link":{"type":"integer"},"item":{"type":"string"},"text":{"type":"string"}},)"
+            R"("required":["text"],"additionalProperties":false})");
+        t.gate    = gate_notecard;
+        t.timeout = 60.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            idmcp_write_notecard(args, call);
+            if (in_prim(args)) idmcp_obj::runPrimAsset(args, call, idmcp_obj::PrimAsset::WriteNotecard);
+            else               idmcp_write_notecard(args, call);
         };
         reg.add(std::move(t));
     }
@@ -625,14 +639,20 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "script.read";
         t.description =
-            "Read an LSL script's source by {\"item_id\"} (UUID). Returns {text}. "
-            "Blocked by RLV @viewscript.";
+            "Read a script's source by {\"item_id\"} (UUID), or one inside an object by "
+            "{\"object_id\"} and {\"item\"} (its name or item_id from object.contents), with "
+            "{\"link\"} for one prim instead of the root. Returns {text}. Needs copy and modify "
+            "permission on a script inside an object. Blocked by RLV @viewscript; inside an object "
+            "also by @edit, @editobj, @editworld, @editattach, @interact or a locked attachment.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"item_id":{"type":"string"}},"required":["item_id"],"additionalProperties":false})");
-        t.gate = gate_viewscript;
+            R"({"type":"object","properties":{"item_id":{"type":"string"},"object_id":{"type":"string"},)"
+            R"("link":{"type":"integer"},"item":{"type":"string"}},"additionalProperties":false})");
+        t.gate    = gate_script;
+        t.timeout = 60.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            idmcp_read_asset(/*is_notecard*/ false, args, call);
+            if (in_prim(args)) idmcp_obj::runPrimAsset(args, call, idmcp_obj::PrimAsset::ReadScript);
+            else               idmcp_read_asset(/*is_notecard*/ false, args, call);
         };
         reg.add(std::move(t));
     }
@@ -642,17 +662,26 @@ void idmcp_register_inventory_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "script.write";
         t.description =
-            "Replace a script's source and recompile. {\"item_id\"} (UUID), "
-            "{\"text\"}, and optional {\"target\"} compiler: \"mono\" (default) and "
-            "\"lsl2\" take LSL source; \"lsl-luau\" takes LSL source and compiles "
-            "it to Luau; \"luau\" takes Luau source. lsl-luau/luau require region "
-            "Luau support. Returns {compiled, errors?}. Blocked by RLV @viewscript.";
+            "Replace a script's source and recompile. {\"text\"}* and either {\"item_id\"} "
+            "(UUID) or, for a script inside an object, {\"object_id\"} and {\"item\"} (its name or "
+            "item_id), with {\"link\"} for one prim instead of the root. Optional {\"target\"} "
+            "compiler: \"mono\" and \"lsl2\" take LSL source; \"lsl-luau\" takes LSL source and "
+            "compiles it to Luau; \"luau\" takes Luau source. lsl-luau/luau require region Luau support. "
+            "In your inventory the default is mono; inside an object the script keeps its compiler, "
+            "running state and experience. Returns {compiled, errors?}. Blocked by RLV @viewscript; "
+            "inside an object also by @edit, @editobj, @editworld, @editattach, @interact or a locked "
+            "attachment.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"item_id":{"type":"string"},"text":{"type":"string"},"target":{"type":"string","enum":["mono","lsl2","luau","lsl-luau"]}},"required":["item_id","text"],"additionalProperties":false})");
-        t.gate = gate_viewscript;
+            R"({"type":"object","properties":{"item_id":{"type":"string"},"object_id":{"type":"string"},)"
+            R"("link":{"type":"integer"},"item":{"type":"string"},"text":{"type":"string"},)"
+            R"("target":{"type":"string","enum":["mono","lsl2","luau","lsl-luau"]}},)"
+            R"("required":["text"],"additionalProperties":false})");
+        t.gate    = gate_script;
+        t.timeout = 60.0;
         t.invoke = [](const boost::json::object& args, const IDMCPCallPtr& call)
         {
-            idmcp_write_script(args, call);
+            if (in_prim(args)) idmcp_obj::runPrimAsset(args, call, idmcp_obj::PrimAsset::WriteScript);
+            else               idmcp_write_script(args, call);
         };
         reg.add(std::move(t));
     }
