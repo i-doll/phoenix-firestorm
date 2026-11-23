@@ -311,7 +311,7 @@ void idmcp::onBridgeChat(int channel, const LLUUID& from, const std::string& nam
     }
 }
 
-void idmcp::onNearbyChat(const LLChat& chat, const LLUUID& owner_id)
+void idmcp::onNearbyChat(const LLChat& chat, const LLUUID& owner_id, const std::string& text)
 {
     IdChatLine l;
     l.seq         = ++g_history_seq;
@@ -319,7 +319,7 @@ void idmcp::onNearbyChat(const LLChat& chat, const LLUUID& owner_id)
     l.source_name = chat.mFromName;
     l.source_id   = chat.mFromID;
     l.owner_id    = owner_id;
-    l.text        = chat.mText;
+    l.text        = text;
 
     if (chat.mSourceType == CHAT_SOURCE_SYSTEM)
     {
