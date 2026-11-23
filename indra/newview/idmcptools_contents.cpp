@@ -1,6 +1,7 @@
 /**
  * @file idmcptools_contents.cpp
- * @brief <ID> MCP server: object.contents, addContents, copyContents, removeContents and setScriptExperience (task inventory), and experience.list.
+ * @brief <ID> MCP server: object.contents, addContents, copyContents, removeContents, setScriptExperience,
+ *        resetScripts, setScriptsRunning and getScriptsRunning (task inventory), and experience.list.
  *
  * Part of Five's custom Firestorm fork. Custom code carries an `ID` prefix.
  *
@@ -1020,8 +1021,47 @@ namespace
         return rlv_script_experience(findRoot(args));
     }
 
-    class ExperienceJob;
-    std::vector<std::weak_ptr<ExperienceJob>> g_script_state_waiters;
+    struct ScriptState
+    {
+        bool        running = false;
+        bool        mono    = false;
+        std::string target;   // lsl2, mono, luau or lsl-luau
+    };
+
+    struct ScriptStateWaiter
+    {
+        std::weak_ptr<Job>                      owner;
+        LLUUID                                  object_id;
+        LLUUID                                  item_id;
+        std::function<void(const ScriptState&)> on_reply;
+    };
+    std::vector<ScriptStateWaiter> g_script_state_waiters;
+
+    // Sends GetScriptRunning for the script item_id in prim. on_reply runs once, for
+    // the first reply about that script, and only while owner is alive and
+    // unfinished. Returns false when there is no region to ask.
+    bool request_script_state(const std::weak_ptr<Job>& owner, LLViewerObject* prim, const LLUUID& item_id,
+                              std::function<void(const ScriptState&)> on_reply)
+    {
+        if (!prim || !prim->getRegion()) return false;
+        g_script_state_waiters.erase(
+            std::remove_if(g_script_state_waiters.begin(), g_script_state_waiters.end(),
+                           [](const ScriptStateWaiter& w)
+                           {
+                               std::shared_ptr<Job> j = w.owner.lock();
+                               return !j || j->finished();
+                           }),
+            g_script_state_waiters.end());
+        g_script_state_waiters.push_back({ owner, prim->getID(), item_id, std::move(on_reply) });
+
+        LLMessageSystem* msg = gMessageSystem;
+        msg->newMessageFast(_PREHASH_GetScriptRunning);
+        msg->nextBlockFast(_PREHASH_Script);
+        msg->addUUIDFast(_PREHASH_ObjectID, prim->getID());
+        msg->addUUIDFast(_PREHASH_ItemID, item_id);
+        msg->sendReliable(prim->getRegion()->getHost());
+        return true;
+    }
 
     // The experience is only set when a script compiles, so this downloads the
     // script's source and recompiles it with the new experience, as saving it
@@ -1043,16 +1083,10 @@ namespace
             mSelf = self;
             LLViewerObject* prim = gObjectList.findObject(mPrimId);
             if (prim) mFetch.start(prim);
-            if ((mTarget.empty() || !mRunning.has_value()) && prim && prim->getRegion())
+            if (mTarget.empty() || !mRunning.has_value())
             {
-                mStatePending = true;
-                g_script_state_waiters.push_back(self);
-                LLMessageSystem* msg = gMessageSystem;
-                msg->newMessageFast(_PREHASH_GetScriptRunning);
-                msg->nextBlockFast(_PREHASH_Script);
-                msg->addUUIDFast(_PREHASH_ObjectID, mPrimId);
-                msg->addUUIDFast(_PREHASH_ItemID, mItemId);
-                msg->sendReliable(prim->getRegion()->getHost());
+                mStatePending = request_script_state(self, prim, mItemId,
+                                                     [this](const ScriptState& s) { onScriptState(s); });
             }
             if (mExperienceId.isNull()) return;
 
@@ -1065,16 +1099,6 @@ namespace
                 job->mAllowed            = ids;
             });
             mExperiencesFailed = !mExperiencesPending;
-        }
-
-        bool waitingForState() const { return mStatePending; }
-
-        void onScriptState(const LLUUID& object_id, const LLUUID& item_id, bool running, const std::string& target)
-        {
-            if (!mStatePending || object_id != mPrimId || item_id != mItemId) return;
-            mStatePending = false;
-            if (mTarget.empty()) mTarget = target;
-            if (!mRunning.has_value()) mRunning = running;
         }
 
     protected:
@@ -1176,6 +1200,13 @@ namespace
 
     private:
         enum class Step { Listing, Downloading, Uploading };
+
+        void onScriptState(const ScriptState& s)
+        {
+            mStatePending = false;
+            if (mTarget.empty()) mTarget = s.target;
+            if (!mRunning.has_value()) mRunning = s.running;
+        }
 
         void upload(const std::string& source)
         {
@@ -1286,6 +1317,281 @@ namespace
         Job::launch(job);
         job->begin(job);
     }
+
+    // ---- object.resetScripts, setScriptsRunning, getScriptsRunning -------------------
+
+    constexpr F64 SCRIPTS_LIMIT  = 60.0;
+    constexpr F64 STATE_LIMIT    = 8.0;
+    constexpr F64 READBACK_DELAY = 1.0;
+
+    // As the script editor's Reset and Running controls: edit rights, and no
+    // changes to scripts in a locked attachment.
+    IDMCPGateResult rlv_script_control(const LLViewerObject* root)
+    {
+        IDMCPGateResult g = rlvEdit(root);
+        if (!g.allowed) return g;
+        if (IDMCPRlvGate::isEnabled() && root && gRlvAttachmentLocks.isLockedAttachment(root))
+        {
+            return IDMCPRlvGate::deny(RLV_BHVR_DETACH, "detach");
+        }
+        return g;
+    }
+
+    IDMCPGateResult gate_script_control(const boost::json::object& args, IDMCPGatePhase)
+    {
+        return rlv_script_control(findRoot(args));
+    }
+
+    enum class ScriptAction { Reset, SetRunning, Query };
+
+    class ScriptJob : public Job
+    {
+    public:
+        ScriptJob(const IDMCPCallPtr& call, const Target& t, ScriptAction action, bool running, const std::string& script)
+            : Job(call, SCRIPTS_LIMIT), mAction(action), mRunning(running), mScript(script), mRootId(t.root->getID()),
+              mLink(t.link)
+        {
+            if (t.link)
+            {
+                if (t.prim->flagScripted()) mPrims.push_back({ t.prim->getID(), t.link });
+                return;
+            }
+            const std::vector<LLViewerObject*> links = linksOf(t.root);
+            for (size_t i = 0; i < links.size(); ++i)
+            {
+                if (links[i]->flagScripted()) mPrims.push_back({ links[i]->getID(), (S32)i + 1 });
+            }
+        }
+
+        void begin(const std::weak_ptr<ScriptJob>& self) { mSelf = self; }
+
+    protected:
+        void tick(F64 now) override
+        {
+            if (!gObjectList.findObject(mRootId))
+            {
+                fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                return;
+            }
+            switch (mStep)
+            {
+            case Step::Listing: list(); break;
+            case Step::Settling:
+                if (now >= mActedAt + READBACK_DELAY) readBack(now);
+                break;
+            case Step::Reading:
+                if (mPending == 0 || now >= mStateDeadline) succeed(result());
+                break;
+            }
+        }
+
+        void teardown() override { mFetch.stop(); }
+
+        std::string timeoutMessage() const override
+        {
+            return mStep == Step::Listing ? "the object's contents didn't arrive in time; try again"
+                                          : "the region didn't report the scripts' state in time; try again";
+        }
+
+    private:
+        enum class Step { Listing, Settling, Reading };
+
+        struct Prim
+        {
+            LLUUID id;
+            S32    link = 0;
+        };
+
+        struct Entry
+        {
+            S32                        link = 0;
+            LLUUID                     prim_id;
+            LLUUID                     item_id;
+            std::string                name;
+            std::optional<ScriptState> state;
+        };
+
+        bool matches(const LLViewerInventoryItem* item) const
+        {
+            if (item->getType() != LLAssetType::AT_LSL_TEXT) return false;
+            if (mScript.empty()) return true;
+            return item->getName() == mScript || (isUuid(mScript) && item->getUUID() == LLUUID(mScript));
+        }
+
+        void list()
+        {
+            if (mNext < mPrims.size())
+            {
+                const Prim& p = mPrims[mNext];
+                LLViewerObject* prim = gObjectList.findObject(p.id);
+                if (!prim || prim->isDead())
+                {
+                    fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                    return;
+                }
+                if (!mFetching)
+                {
+                    mFetching = true;
+                    mFetch.start(prim);
+                    return;
+                }
+                if (!mFetch.done()) return;
+                if (mFetch.failed())
+                {
+                    fail(IDMCP_ERR_CAP_UNAVAIL, "the region couldn't send the object's contents; try again");
+                    return;
+                }
+                for (const LLPointer<LLViewerInventoryItem>& item : mFetch.items())
+                {
+                    if (!matches(item.get())) continue;
+                    if (mAction != ScriptAction::Query &&
+                        !gAgent.allowOperation(PERM_MODIFY, item->getPermissions(), GP_OBJECT_MANIPULATE))
+                    {
+                        boost::json::object s;
+                        s["name"]   = item->getName();
+                        s["reason"] = "no modify";
+                        mSkipped.push_back(std::move(s));
+                        continue;
+                    }
+                    mEntries.push_back({ p.link, p.id, item->getUUID(), item->getName(), std::nullopt });
+                }
+                mFetch.stop();
+                mFetching = false;
+                ++mNext;
+                return;
+            }
+
+            if (mEntries.empty())
+            {
+                if (!mSkipped.empty())
+                {
+                    boost::json::object data;
+                    data["skipped"] = mSkipped;
+                    fail(IDMCP_ERR_PERMISSION, "you can't modify any of the matching scripts", std::move(data));
+                }
+                else
+                {
+                    fail(IDMCP_ERR_NOT_FOUND, mScript.empty() ? "the object has no scripts"
+                                                              : "no script by that name or id in the object");
+                }
+                return;
+            }
+            if (mAction == ScriptAction::Query)
+            {
+                readBack(LLTimer::getTotalSeconds());
+                return;
+            }
+            act();
+        }
+
+        void act()
+        {
+            // Commit point: a restriction may have arrived while the contents downloaded.
+            if (failIfDenied(rlv_script_control(gObjectList.findObject(mRootId)))) return;
+            LLMessageSystem* msg = gMessageSystem;
+            for (const Entry& e : mEntries)
+            {
+                LLViewerObject* prim = gObjectList.findObject(e.prim_id);
+                if (!prim || prim->isDead() || !prim->getRegion())
+                {
+                    fail(IDMCP_ERR_NOT_FOUND, "the object is gone (deleted, taken or out of range)");
+                    return;
+                }
+                msg->newMessageFast(mAction == ScriptAction::Reset ? _PREHASH_ScriptReset : _PREHASH_SetScriptRunning);
+                msg->nextBlockFast(_PREHASH_AgentData);
+                msg->addUUIDFast(_PREHASH_AgentID, gAgent.getID());
+                msg->addUUIDFast(_PREHASH_SessionID, gAgent.getSessionID());
+                msg->nextBlockFast(_PREHASH_Script);
+                msg->addUUIDFast(_PREHASH_ObjectID, e.prim_id);
+                msg->addUUIDFast(_PREHASH_ItemID, e.item_id);
+                if (mAction == ScriptAction::SetRunning) msg->addBOOLFast(_PREHASH_Running, mRunning);
+                msg->sendReliable(prim->getRegion()->getHost());
+            }
+            mActedAt = LLTimer::getTotalSeconds();
+            mStep    = Step::Settling;
+        }
+
+        void readBack(F64 now)
+        {
+            mStep          = Step::Reading;
+            mStateDeadline = now + STATE_LIMIT;
+            mDeadline      = std::max(mDeadline, mStateDeadline + 1.0);
+            for (size_t i = 0; i < mEntries.size(); ++i)
+            {
+                LLViewerObject* prim = gObjectList.findObject(mEntries[i].prim_id);
+                if (request_script_state(mSelf, prim, mEntries[i].item_id,
+                                         [this, i](const ScriptState& s)
+                                         {
+                                             mEntries[i].state = s;
+                                             --mPending;
+                                         }))
+                {
+                    ++mPending;
+                }
+            }
+        }
+
+        boost::json::object result() const
+        {
+            boost::json::array scripts;
+            for (const Entry& e : mEntries)
+            {
+                boost::json::object s;
+                s["link"]      = e.link;
+                s["object_id"] = e.prim_id.asString();
+                s["item_id"]   = e.item_id.asString();
+                s["name"]      = e.name;
+                if (e.state)
+                {
+                    s["running"] = e.state->running;
+                    s["mono"]    = e.state->mono;
+                }
+                else
+                {
+                    s["running"] = nullptr;
+                }
+                scripts.push_back(std::move(s));
+            }
+            boost::json::object out;
+            out["object_id"] = mRootId.asString();
+            if (mLink) out["link"] = mLink;
+            out["scripts"] = std::move(scripts);
+            if (mAction == ScriptAction::Reset) out["reset"] = (S64)mEntries.size();
+            if (!mSkipped.empty()) out["skipped"] = mSkipped;
+            return out;
+        }
+
+        std::weak_ptr<ScriptJob> mSelf;
+        ScriptAction             mAction;
+        bool                     mRunning = false;
+        std::string              mScript;
+        LLUUID                   mRootId;
+        S32                      mLink = 0;
+        std::vector<Prim>        mPrims;
+        size_t                   mNext     = 0;
+        bool                     mFetching = false;
+        ContentsFetch            mFetch;
+        std::vector<Entry>       mEntries;
+        boost::json::array       mSkipped;
+        Step                     mStep          = Step::Listing;
+        F64                      mActedAt       = 0.0;
+        F64                      mStateDeadline = 0.0;
+        S32                      mPending       = 0;
+    };
+
+    void run_scripts(const boost::json::object& args, const IDMCPCallPtr& call, ScriptAction action)
+    {
+        Target t;
+        if (!resolve(args, call, t)) return;
+        if (action == ScriptAction::SetRunning && !(args.contains("running") && args.at("running").is_bool()))
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "running must be true or false");
+            return;
+        }
+        auto job = std::make_shared<ScriptJob>(call, t, action, argBool(args, "running", false), argStr(args, "script"));
+        Job::launch(job);
+        job->begin(job);
+    }
 }
 
 void idmcp::onScriptRunningReply(LLMessageSystem* msg)
@@ -1299,17 +1605,21 @@ void idmcp::onScriptRunningReply(LLMessageSystem* msg)
     msg->getBOOLFast(_PREHASH_Script, "Mono", mono);
     msg->getBOOLFast(_PREHASH_Script, "Luau", luau);
     msg->getBOOLFast(_PREHASH_Script, "LuauLanguage", luau_language);
+    ScriptState state;
+    state.running = running;
+    state.mono    = mono;
     // Same mapping as LLLiveLSLEditor::processScriptRunningReply.
-    const std::string target = luau ? (luau_language ? "luau" : "lsl-luau") : (mono ? "mono" : "lsl2");
+    state.target = luau ? (luau_language ? "luau" : "lsl-luau") : (mono ? "mono" : "lsl2");
 
-    std::vector<std::weak_ptr<ExperienceJob>> waiters;
+    // Swapped out first: a callback may finish its job or ask again.
+    std::vector<ScriptStateWaiter> waiters;
     waiters.swap(g_script_state_waiters);
-    for (const std::weak_ptr<ExperienceJob>& w : waiters)
+    for (ScriptStateWaiter& w : waiters)
     {
-        std::shared_ptr<ExperienceJob> job = w.lock();
+        std::shared_ptr<Job> job = w.owner.lock();
         if (!job || job->finished()) continue;
-        job->onScriptState(object_id, item_id, running, target);
-        if (!job->finished() && job->waitingForState()) g_script_state_waiters.push_back(w);
+        if (w.object_id == object_id && w.item_id == item_id) w.on_reply(state);
+        else g_script_state_waiters.push_back(std::move(w));
     }
 }
 
@@ -1436,6 +1746,68 @@ void idmcp_register_contents_tools(IDMCPToolRegistry& reg)
         t.gate    = gate_script_experience;
         t.timeout = 60.0;
         t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call) { run_set_script_experience(args, call); };
+        reg.add(std::move(t));
+    }
+    // object.resetScripts ----------------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.resetScripts";
+        t.description =
+            "Reset the scripts in an object, as the script editor's Reset button does. {\"object_id\"}*; "
+            "{\"link\"} for one prim instead of the whole linkset; {\"script\"} (a script's name or "
+            "item_id) for one script instead of all. The region doesn't acknowledge a reset; `running` is "
+            "read back afterwards. Returns {object_id, scripts:[{link, object_id, item_id, name, running, "
+            "mono}], reset, skipped?}; scripts you can't modify are listed in skipped. Blocked by RLV "
+            "@edit, @editobj, @editworld, @editattach, @interact or a locked attachment.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
+            R"("script":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
+        t.gate    = gate_script_control;
+        t.timeout = 75.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        { run_scripts(args, call, ScriptAction::Reset); };
+        reg.add(std::move(t));
+    }
+
+    // object.setScriptsRunning -----------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.setScriptsRunning";
+        t.description =
+            "Start or stop the scripts in an object, as the script editor's Running checkbox does. "
+            "{\"object_id\"}*, {\"running\"}*; {\"link\"} for one prim instead of the whole linkset; "
+            "{\"script\"} (a script's name or item_id) for one script instead of all. Returns {object_id, "
+            "scripts:[{link, object_id, item_id, name, running, mono}], skipped?}; scripts you can't modify "
+            "are listed in skipped. Blocked by RLV @edit, @editobj, @editworld, @editattach, @interact or a "
+            "locked attachment.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
+            R"("script":{"type":"string"},"running":{"type":"boolean"}},)"
+            R"("required":["object_id","running"],"additionalProperties":false})");
+        t.gate    = gate_script_control;
+        t.timeout = 75.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        { run_scripts(args, call, ScriptAction::SetRunning); };
+        reg.add(std::move(t));
+    }
+
+    // object.getScriptsRunning -----------------------------------------------------
+    {
+        IDMCPTool t;
+        t.name = "object.getScriptsRunning";
+        t.description =
+            "Report whether the scripts in an object are running. {\"object_id\"}*; {\"link\"} for one "
+            "prim instead of the whole linkset; {\"script\"} (a script's name or item_id) for one script "
+            "instead of all. Returns {object_id, scripts:[{link, object_id, item_id, name, running, mono}]}; "
+            "running is null when the region didn't answer. Blocked by RLV @edit, @editobj, @editworld, "
+            "@editattach or @interact.";
+        t.input_schema = boost::json::parse(
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
+            R"("script":{"type":"string"}},"required":["object_id"],"additionalProperties":false})");
+        t.gate    = gateEdit;
+        t.timeout = 75.0;
+        t.invoke  = [](const boost::json::object& args, const IDMCPCallPtr& call)
+        { run_scripts(args, call, ScriptAction::Query); };
         reg.add(std::move(t));
     }
 }
