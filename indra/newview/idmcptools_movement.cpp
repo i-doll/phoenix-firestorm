@@ -89,15 +89,6 @@ namespace
                    ? std::string(it->value().as_string().c_str()) : std::string();
     }
 
-    S32 arg_int(const boost::json::object& args, const char* key, S32 dflt)
-    {
-        auto it = args.find(key);
-        if (it == args.end()) return dflt;
-        if (it->value().is_int64())  return (S32)it->value().as_int64();
-        if (it->value().is_double()) return (S32)it->value().as_double();
-        return dflt;
-    }
-
     bool arg_has(const boost::json::object& args, const char* key)
     {
         return args.find(key) != args.end();
