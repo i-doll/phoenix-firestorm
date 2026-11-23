@@ -643,7 +643,8 @@ namespace
 
     // The Build menu's Attach To RLVa checks (llviewermenu.cpp:9809-9820) for a
     // rezzed object, plus editing it. No point means its default point.
-    IDMCPGateResult rlv_attach_world(const LLViewerObject* root, const LLViewerJointAttachment* pt, bool replace)
+    IDMCPGateResult rlv_attach_world(const LLViewerObject* root, const LLViewerJointAttachment* pt, bool replace,
+                                     bool reach = true)
     {
         if (IDMCPRlvGate::isEnabled())
         {
@@ -656,7 +657,7 @@ namespace
         }
         IDMCPGateResult g = IDMCPRlvGate::checkBehaviour(RLV_BHVR_REZ, "rez");
         if (!g.allowed) return g;
-        return rlvEdit(root);
+        return rlvEdit(root, reach);
     }
 
     IDMCPGateResult gate_attach(const boost::json::object& args, IDMCPGatePhase)
@@ -882,11 +883,14 @@ namespace
 
     // The pie menu can't open on an object @interact blocks (llviewerwindow.cpp
     // pick filter), so both items also check it.
-    IDMCPGateResult rlv_take(LLViewerObject* root, bool copy)
+    IDMCPGateResult rlv_take(LLViewerObject* root, bool copy, bool reach = true)
     {
         if (!IDMCPRlvGate::isEnabled() || !root) return IDMCPGateResult();
-        const IDMCPGateResult reach = rlvInteract(root);
-        if (!reach.allowed) return reach;
+        if (reach)
+        {
+            const IDMCPGateResult g = rlvInteract(root);
+            if (!g.allowed) return g;
+        }
         if (!copy) return rlvDeleteOrReturn(root);
         // handle_take_copy: no copying the object you sit on while you can't stand.
         if (agentSittingOn(root) && !RlvActions::canStand()) return IDMCPRlvGate::deny(RLV_BHVR_UNSIT, "unsit");
@@ -1238,8 +1242,14 @@ namespace
         return rlv_rez();
     }
 
+    // Duplicating needs the object selected, so the click that selects it must be in reach.
     IDMCPGateResult gate_duplicate(const boost::json::object& args, IDMCPGatePhase)
     {
+        LLViewerObject* prim = clickedPrim(args);
+        LLVector3d point;
+        const bool has_point = clickedPoint(args, prim, point);
+        const IDMCPGateResult g = rlvMenuReach(prim, has_point ? &point : nullptr);
+        if (!g.allowed) return g;
         return rlv_duplicate(findRoot(args));
     }
 
@@ -1339,21 +1349,20 @@ namespace
         Target t;
         if (!resolve(args, call, t)) return;
         LLViewerObject* root = t.root;
-        if (root->isAttachment())
+        const std::string refusal = duplicateRefusal(root);
+        if (!refusal.empty())
         {
-            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "worn attachments can't be duplicated");
+            idmcp_tool_err(call, root->isAttachment() ? IDMCP_ERR_INVALID_PARAMS : IDMCP_ERR_PERMISSION, refusal);
             return;
         }
-        if (!root->permCopy())
+        if (args.contains("position"))
         {
-            idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "the object is no-copy, so it can't be duplicated");
-            return;
-        }
-        if (!root->permYouOwner() && !(root->permGroupOwner() && root->permModify()))
-        {
-            idmcp_tool_err(call, IDMCP_ERR_PERMISSION,
-                           "you can only duplicate objects you own or that your group owns and lets you manipulate");
-            return;
+            LLVector3d point;
+            if (!clickedPoint(args, t.prim, point))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "position must be [x, y, z] in region metres");
+                return;
+            }
         }
         LLVector3 offset;
         if (args.contains("offset") && !argNums(args, "offset", 3, offset.mV))
@@ -1377,9 +1386,23 @@ namespace
     }
 }
 
-IDMCPGateResult idmcp_obj::rlvTakeGate(LLViewerObject* root, bool copy)   // <ID> headless
+IDMCPGateResult idmcp_obj::rlvTakeGate(LLViewerObject* root, bool copy, bool reach)   // <ID> headless
 {
-    return rlv_take(root, copy);
+    return rlv_take(root, copy, reach);
+}
+
+std::string idmcp_obj::duplicateRefusal(LLViewerObject* root)
+{
+    if (root->isAttachment()) return "worn attachments can't be duplicated";
+    if (!root->permCopy())    return "the object is no-copy, so it can't be duplicated";
+    if (!root->permYouOwner() && !(root->permGroupOwner() && root->permModify()))
+        return "you can only duplicate objects you own or that your group owns and lets you manipulate";
+    return std::string();
+}
+
+IDMCPGateResult idmcp_obj::rlvDuplicate(const LLViewerObject* root)
+{
+    return rlv_duplicate(root);
 }
 
 IDMCPGateResult idmcp_obj::rlvDeleteOrReturn(const LLViewerObject* root)
@@ -1402,9 +1425,9 @@ IDMCPGateResult idmcp_obj::rlvDeleteOrReturn(const LLViewerObject* root)
     return IDMCPGateResult();
 }
 
-IDMCPGateResult idmcp_obj::rlvWorldAttach(LLViewerObject* root)
+IDMCPGateResult idmcp_obj::rlvWorldAttach(LLViewerObject* root, bool reach)
 {
-    return rlv_attach_world(root, nullptr, false);
+    return rlv_attach_world(root, nullptr, false, reach);
 }
 
 // enable_take and get_derezzable_objects (llviewermenu.cpp:7260, :6663) for Take;
@@ -1574,14 +1597,18 @@ void idmcp_register_rez_tools(IDMCPToolRegistry& reg)
         t.name = "object.duplicate";
         t.description =
             "Make a copy of a rezzed object you own (or your group's, with manipulate rights) that "
-            "you can copy. {\"object_id\"}*; {\"offset\"} [x,y,z] metres from the original "
+            "you can copy. {\"object_id\"}* is the prim you would click to select it ({\"link\"} picks "
+            "another prim; {\"position\"} [x,y,z] region metres is the clicked point, which decides "
+            "@fartouch reach); {\"offset\"} [x,y,z] metres from the original "
             "(default [0,0,0]); with a zero offset the copy lands where the original is, like a "
             "shift-drag copy. Waits up to 10 s and returns {object_id, original_id, name, position} "
-            "for the copy. Blocked by RLV @rez, @edit and @editobj, by @editworld only while @edit, "
+            "for the copy. Blocked by RLV @interact, by @fartouch when the click is out of reach, by "
+            "@rez, @edit and @editobj, by @editworld only while @edit, "
             "@rez or @unsit is also set (as the viewer's menus), and by @unsit while you sit on the "
             "object.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"object_id":{"type":"string"},)"
+            R"({"type":"object","properties":{"object_id":{"type":"string"},"link":{"type":"integer"},)"
+            R"("position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},)"
             R"("offset":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},)"
             R"("required":["object_id"],"additionalProperties":false})");
         t.gate    = gate_duplicate;

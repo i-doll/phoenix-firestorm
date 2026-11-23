@@ -543,7 +543,7 @@ namespace idmcp_obj
 
     // ---- RLV ---------------------------------------------------------------------
 
-    IDMCPGateResult rlvEdit(const LLViewerObject* obj)
+    IDMCPGateResult rlvEdit(const LLViewerObject* obj, bool reach)
     {
         if (!IDMCPRlvGate::isEnabled() || !obj) return IDMCPGateResult();
         if (!RlvActions::canEdit(obj))
@@ -558,7 +558,50 @@ namespace idmcp_obj
                 return IDMCPRlvGate::deny(RLV_BHVR_EDIT, "edit");
             return IDMCPRlvGate::deny(RLV_BHVR_EDITOBJ, "editobj");
         }
-        return rlvInteract(obj);
+        return reach ? rlvInteract(obj) : IDMCPGateResult();
+    }
+
+    IDMCPGateResult rlvMenuReach(const LLViewerObject* prim, const LLVector3d* point)
+    {
+        if (!IDMCPRlvGate::isEnabled() || !prim) return IDMCPGateResult();
+        if (RlvActions::hasBehaviour(RLV_BHVR_INTERACT) && !prim->isHUDAttachment())
+            return IDMCPRlvGate::deny(RLV_BHVR_INTERACT, "interact");
+        if (RlvActions::hasBehaviour(RLV_BHVR_FARTOUCH) && (!prim->isAttachment() || !prim->permYouOwner()))
+        {
+            static RlvCachedBehaviourModifier<float> s_fartouch(RLV_MODIFIER_FARTOUCHDIST);
+            const F32 reach = s_fartouch;
+            if (dist_vec_squared(gAgent.getPositionAgent(), prim->getPositionAgent()) <= reach * reach)
+                return IDMCPGateResult();
+            if (point && dist_vec_squared(gAgent.getPositionGlobal(), *point) <= 1.5 * 1.5)
+                return IDMCPGateResult();
+            return IDMCPRlvGate::deny(RLV_BHVR_FARTOUCH, "fartouch");
+        }
+        return IDMCPGateResult();
+    }
+
+    LLViewerObject* clickedPrim(const boost::json::object& args)
+    {
+        const std::string sid = argStr(args, "object_id");
+        if (!isUuid(sid)) return nullptr;
+        LLViewerObject* prim = gObjectList.findObject(LLUUID(sid));
+        if (!prim || prim->isDead()) return nullptr;
+        F64 link = 0.0;
+        if (argNum(args, "link", link) && link >= 1.0)
+        {
+            const std::vector<LLViewerObject*> links = linksOf(prim->getRootEdit());
+            if ((size_t)link <= links.size()) return links[(size_t)link - 1];
+        }
+        return prim;
+    }
+
+    bool clickedPoint(const boost::json::object& args, const LLViewerObject* prim, LLVector3d& out)
+    {
+        F32 p[3];
+        if (!prim || !args.contains("position") || !argNums(args, "position", 3, p)) return false;
+        LLViewerRegion* region = prim->getRegion();
+        if (!region) return false;
+        out = region->getPosGlobalFromRegion(LLVector3(p[0], p[1], p[2]));
+        return true;
     }
 
     IDMCPGateResult rlvInteract(const LLViewerObject* obj, const LLVector3& offset)
@@ -1273,7 +1316,7 @@ namespace
         boost::json::object describe(LLViewerObject* prim, LLViewerObject* root, const Props* pr) const
         {
             const bool rlv = IDMCPRlvGate::isEnabled();
-            const std::string interact = rlv ? menu_reach(prim) : std::string();
+            const std::string interact = rlv_refusal(rlvMenuReach(prim, mHasPoint ? &mPoint : nullptr));
             auto entry = [&interact](const std::string& refusal)
             {
                 return menu_entry(!interact.empty() ? interact : refusal);
@@ -1299,7 +1342,7 @@ namespace
             }
             // Edit
             {
-                o["edit"] = entry(rlv_refusal(rlvEdit(root)));
+                o["edit"] = entry(rlv_refusal(rlvEdit(root, false)));
             }
             // LLSelectMgr::canDoDelete and LLObjectSelection::getFirstDeleteableObject
             {
@@ -1311,6 +1354,12 @@ namespace
                 else why = rlv_refusal(rlvDeleteOrReturn(root));
                 o["delete"] = entry(why);
             }
+            // Duplicate (Edit menu, Ctrl+D or shift-drag on the selected object): object.duplicate's checks
+            {
+                std::string why = duplicateRefusal(root);
+                if (why.empty()) why = rlv_refusal(rlvDuplicate(root));
+                o["duplicate"] = entry(why);
+            }
             // visible_take_object: enable_take, and the menu shows Buy instead for an object for sale
             {
                 bool unknown = false;
@@ -1320,14 +1369,14 @@ namespace
                 {
                     why = "the object is for sale; the menu shows Buy instead";
                 }
-                if (why.empty()) why = rlv_refusal(rlvTakeGate(root, false));
+                if (why.empty()) why = rlv_refusal(rlvTakeGate(root, false, false));
                 o["take"] = (unknown && why.empty() && interact.empty()) ? menu_unknown() : entry(why);
             }
             // enable_object_take_copy
             {
                 bool unknown = false;
                 std::string why = takeRefusal(root, pr, true, unknown);
-                if (why.empty()) why = rlv_refusal(rlvTakeGate(root, true));
+                if (why.empty()) why = rlv_refusal(rlvTakeGate(root, true, false));
                 o["take_copy"] = (unknown && why.empty() && interact.empty()) ? menu_unknown() : entry(why);
             }
             // enable_buy_object and for_sale_selection
@@ -1366,7 +1415,7 @@ namespace
             // Wear (Attach To, default point)
             {
                 std::string why = worldAttachRefusal(root);
-                if (why.empty()) why = rlv_refusal(rlvWorldAttach(root));
+                if (why.empty()) why = rlv_refusal(rlvWorldAttach(root, false));
                 o["wear"] = entry(why);
             }
             // enable_object_open and LLViewerObject::allowOpen
@@ -1376,7 +1425,7 @@ namespace
                 else if (!(root->permYouOwner() || root->permModify())) why = "you don't own the object or have modify permission on it";
                 else if (!root->allowOpen())
                 {
-                    why = rlv_refusal(rlvEdit(root));
+                    why = rlv_refusal(rlvEdit(root, false));
                     if (why.empty()) why = "blocked by RLV edit restrictions";
                 }
                 o["open"] = entry(why);
@@ -1398,23 +1447,6 @@ namespace
         // Whether a right-click on the prim opens the pie menu at all. @interact empties the pick
         // (llviewerwindow.cpp). Under @fartouch the click selects the prim when its centre is in
         // range, or when the clicked point is within 1.5 m (LLToolSelect::handleObjectSelection).
-        std::string menu_reach(LLViewerObject* prim) const
-        {
-            if (RlvActions::hasBehaviour(RLV_BHVR_INTERACT) && !prim->isHUDAttachment())
-                return "blocked by RLV restriction @interact";
-            if (RlvActions::hasBehaviour(RLV_BHVR_FARTOUCH) && (!prim->isAttachment() || !prim->permYouOwner()))
-            {
-                static RlvCachedBehaviourModifier<float> s_fartouch(RLV_MODIFIER_FARTOUCHDIST);
-                const F32 reach = s_fartouch;
-                if (dist_vec_squared(gAgent.getPositionAgent(), prim->getPositionAgent()) <= reach * reach)
-                    return std::string();
-                if (mHasPoint && dist_vec_squared(gAgent.getPositionGlobal(), mPoint) <= 1.5 * 1.5)
-                    return std::string();
-                return "blocked by RLV restriction @fartouch";
-            }
-            return std::string();
-        }
-
         LLUUID     mPrimId;
         LLUUID     mRootId;
         bool       mHasPoint = false;
@@ -2557,7 +2589,8 @@ void idmcp_register_object_tools(IDMCPToolRegistry& reg)
             "one is off, without selecting it. {\"object_id\"}* is the prim you would right-click, or "
             "{\"link\"} picks another prim of it; {\"position\"} [x,y,z] (region metres) is the point you "
             "click, which decides @fartouch reach. Returns "
-            "{object_id, touch, sit, edit, delete, take, take_copy, buy, pay, return, wear, open} as "
+            "{object_id, touch, sit, edit, delete, duplicate, take, take_copy, buy, pay, return, wear, "
+            "open} as "
             "{enabled, reason?}, plus touch_text and sit_text, the labels the menu shows. Entries that "
             "need properties the region didn't send within 10 s have unknown:true, and the labels are null.";
         t.input_schema = boost::json::parse(

@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+class LLVector3d;
 class LLMessageSystem;
 class LLViewerObject;
 class LLViewerRegion;
@@ -94,7 +95,7 @@ namespace idmcp_obj
     void sendDerez(LLViewerObject* root, EDeRezDestination dest, const LLUUID& folder);   // <ID> headless
     // The RLV checks object.take applies to a root: the Take menu item's, or
     // Take Copy's with copy.
-    IDMCPGateResult rlvTakeGate(LLViewerObject* root, bool copy = false);   // <ID> headless
+    IDMCPGateResult rlvTakeGate(LLViewerObject* root, bool copy = false, bool reach = true);   // <ID> headless
 
     struct Target
     {
@@ -120,14 +121,27 @@ namespace idmcp_obj
     // Attach To; empty when it can. RLV is not checked here.
     std::string worldAttachRefusal(LLViewerObject* root);
     // The RLV checks for wearing the rezzed object root on its default point.
-    IDMCPGateResult rlvWorldAttach(LLViewerObject* root);
+    IDMCPGateResult rlvWorldAttach(LLViewerObject* root, bool reach = true);
     // rlvCanDeleteOrReturn, naming the restriction that applies.
     IDMCPGateResult rlvDeleteOrReturn(const LLViewerObject* root);
+    // object.duplicate's checks for root: empty when allowed. rlvDuplicate is its RLV gate.
+    std::string     duplicateRefusal(LLViewerObject* root);
+    IDMCPGateResult rlvDuplicate(const LLViewerObject* root);
 
     // ---- RLV ---------------------------------------------------------------------
     // RlvActions::canEdit (@edit, @editobj, @editattach, @editworld) plus
     // RlvActions::canInteract (@interact). Allowed when RLV is off or obj is null.
-    IDMCPGateResult     rlvEdit(const LLViewerObject* obj);
+    // reach=false leaves out the @interact/@fartouch check, for callers that check the
+    // clicked point's reach themselves (rlvMenuReach).
+    IDMCPGateResult     rlvEdit(const LLViewerObject* obj, bool reach = true);
+    // Whether a click on prim opens its menu or selects it: @interact empties the pick
+    // (llviewerwindow.cpp); under @fartouch the prim's centre must be in range, or the clicked
+    // point (global, optional) within 1.5 m (LLToolSelect::handleObjectSelection).
+    IDMCPGateResult     rlvMenuReach(const LLViewerObject* prim, const LLVector3d* point);
+    // The prim args "object_id" + optional "link" name, and args "position" ([x,y,z] region
+    // metres) as a global point. clickedPoint returns false when position is absent or unusable.
+    LLViewerObject*     clickedPrim(const boost::json::object& args);
+    bool                clickedPoint(const boost::json::object& args, const LLViewerObject* prim, LLVector3d& out);
     // RlvActions::canInteract, naming @interact or @fartouch, whichever blocks. offset is the
     // touched point relative to the object's position (zero = its centre).
     IDMCPGateResult     rlvInteract(const LLViewerObject* obj, const LLVector3& offset = LLVector3::zero);
