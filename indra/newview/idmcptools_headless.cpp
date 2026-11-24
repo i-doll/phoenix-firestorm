@@ -22,6 +22,7 @@
 #include "llinventorymodel.h"
 #include "lltimer.h"
 #include "llviewercontrol.h"
+#include "llviewerinventory.h"   // remove_inventory_item
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"
 #include "llviewerregion.h"
@@ -300,7 +301,7 @@ void startWatch()
     });
 }
 
-enum class Stage { Idle, Settle, Classify, WaitDerez };
+enum class Stage { Idle, Settle, Classify, WaitDerez, Purge };
 
 struct Cleanup
 {
@@ -315,6 +316,12 @@ struct Cleanup
     std::set<LLUUID>                   mixed;         // roots left in-world
     std::set<LLUUID>                   mixed_prims;   // every prim of those linksets
     std::set<LLUUID>                   rlv_prims;     // prims of roots RLV would not let us derez
+    // A derez can only send objects to Trash, so the items it creates there are purged after.
+    std::set<LLUUID>                   trash_before;  // Trash's items when the derez was sent
+    time_t                             derez_sent = 0;
+    std::set<LLUUID>                   purging;
+    F64                                purge_deadline = 0.0;
+    S32                                purged_count = 0;
     std::vector<std::function<void()>> done;
     LLBoundListener                    listener;
 };
@@ -357,6 +364,7 @@ void finishCleanup()
     report["phase"]      = c.phase;
     report["derezzed"]   = (int64_t)c.derezzed_count;
     report["gone"]       = (int64_t)c.gone_count;
+    report["purged"]     = (int64_t)c.purged_count;
     report["mixed"]      = mixed;
     report["unresolved"] = unresolved;
     LL_INFOS("Headless") << "Cleanup (" << c.phase << "): derezzed " << c.derezzed_count << ", gone " << c.gone_count
@@ -372,6 +380,8 @@ void finishCleanup()
     c.mixed.clear();
     c.mixed_prims.clear();
     c.rlv_prims.clear();
+    c.trash_before.clear();
+    c.purging.clear();
     for (auto& fn : done)
     {
         if (fn) fn();
@@ -436,6 +446,16 @@ void classify()
         finishCleanup();
         return;
     }
+    {
+        LLInventoryModel::cat_array_t*  cats  = nullptr;
+        LLInventoryModel::item_array_t* items = nullptr;
+        gInventory.getDirectDescendentsOf(trash, cats, items);
+        if (items)
+        {
+            for (const auto& item : *items) c.trash_before.insert(item->getUUID());
+        }
+        c.derez_sent = time_corrected();
+    }
     for (const auto& kv : roots)
     {
         std::set<LLUUID> prims;
@@ -486,6 +506,51 @@ void waitDerez()
     }
     if (c.derezzed.empty() || LLTimer::getTotalSeconds() >= c.derez_deadline)
     {
+        if (c.derezzed_count == 0)
+        {
+            finishCleanup();
+            return;
+        }
+        c.purge_deadline = LLTimer::getTotalSeconds() + WAIT_SECS;
+        c.stage = Stage::Purge;
+    }
+}
+
+// Purges the object items this pass's derez put in Trash: new since the derez was sent and
+// created after it. Done once as many as were derezzed are purged and gone, or at the deadline.
+void purgeDerezzed()
+{
+    Cleanup& c = s_cleanup;
+    const LLUUID trash = gInventory.findCategoryUUIDForType(LLFolderType::FT_TRASH);
+    LLInventoryModel::cat_array_t*  cats  = nullptr;
+    LLInventoryModel::item_array_t* items = nullptr;
+    if (trash.notNull()) gInventory.getDirectDescendentsOf(trash, cats, items);
+    std::vector<LLUUID> to_purge;   // purging can change the array being walked, so collect first
+    if (items)
+    {
+        for (const auto& item : *items)
+        {
+            if ((S32)(c.purging.size() + to_purge.size()) >= c.derezzed_count) break;
+            const LLUUID& id = item->getUUID();
+            if (c.trash_before.count(id) || c.purging.count(id)) continue;
+            if (item->getType() != LLAssetType::AT_OBJECT) continue;
+            if (item->getCreationDate() + 60 < c.derez_sent) continue;   // allow for clock skew
+            to_purge.push_back(id);
+        }
+    }
+    for (const LLUUID& id : to_purge)
+    {
+        c.purging.insert(id);
+        remove_inventory_item(id, nullptr);
+    }
+    S32 gone_now = 0;
+    for (const LLUUID& id : c.purging)
+    {
+        if (!gInventory.getItem(id)) ++gone_now;
+    }
+    c.purged_count = gone_now;
+    if ((gone_now >= c.derezzed_count) || LLTimer::getTotalSeconds() >= c.purge_deadline)
+    {
         finishCleanup();
     }
 }
@@ -525,6 +590,9 @@ void cleanupTick()
     case Stage::WaitDerez:
         waitDerez();
         break;
+    case Stage::Purge:
+        purgeDerezzed();
+        break;
     case Stage::Idle:
         break;
     }
@@ -537,6 +605,9 @@ void startPass(const std::string& phase, F64 settle, std::function<void()> done)
     c.phase = phase;
     c.derezzed_count = 0;
     c.gone_count = 0;
+    c.purged_count = 0;
+    c.trash_before.clear();
+    c.purging.clear();
     c.mixed.clear();
     c.mixed_prims.clear();
     c.rlv_prims.clear();

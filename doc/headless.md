@@ -50,6 +50,7 @@ Cleanup deletes only the objects on the ledger: those rezzed through `object.cre
 
 - `phase`: `start` or `quit`.
 - `derezzed`: objects the viewer deleted.
+- `purged`: how many of those were then purged from Trash. A derez puts objects in Trash, so cleanup purges the items it created there; anything else in Trash is left alone.
 - `gone`: ledger objects that were already gone.
 - `mixed`: ids of rezzed objects that were linked to objects you did not rez. They are left in-world.
 - `unresolved`: `{id, region_name}` for objects that could not be cleaned up, such as ones in a region the avatar is not in. They stay in the ledger for the next launch.
