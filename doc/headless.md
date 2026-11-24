@@ -44,6 +44,8 @@ JSON, rewritten at each step. Default path: `~/.idyll_x64_headless/<port>/headle
 
 `ready` is written once login is done, leftover objects from an earlier crash are cleaned up, and the MCP server is listening.
 
+Cleanup deletes only the objects on the ledger: those rezzed through `object.create`, `object.rez`, `object.duplicate` and `object.drop`. Objects a script rezzes (`llRezObject`, `llRezAtRoot`) are not on the ledger and stay in-world, so have the script rez them temporary or `llDie` them, or take or delete them yourself.
+
 `cleanup` has these fields:
 
 - `phase`: `start` or `quit`.

@@ -533,9 +533,12 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
         IDMCPTool t;
         t.name = "inventory.delete";
         t.description =
-            "Move an item or folder to Trash. Requires {\"id\"} and {\"confirm\": true}.";
+            "Move an item or folder to Trash, as the inventory's Delete does. Requires {\"id\"} and "
+            "{\"confirm\": true}. With {\"purge\": true} it is deleted permanently instead, as Purge in "
+            "Trash does, whether or not it is in Trash. System folders can't be deleted. Returns "
+            "{accepted, purged, trash_id}.";
         t.input_schema = boost::json::parse(
-            R"({"type":"object","properties":{"id":{"type":"string"},"confirm":{"type":"boolean"}},"required":["id","confirm"],"additionalProperties":false})");
+            R"({"type":"object","properties":{"id":{"type":"string"},"confirm":{"type":"boolean"},"purge":{"type":"boolean"}},"required":["id","confirm"],"additionalProperties":false})");
         t.gate = [](const boost::json::object& args, IDMCPGatePhase) -> IDMCPGateResult
         {
             if (!IDMCPRlvGate::isEnabled()) return IDMCPGateResult();
@@ -556,21 +559,38 @@ void idmcp_register_manage_tools(IDMCPToolRegistry& reg)
                 idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS, "delete requires confirm:true");
                 return;
             }
+            auto pit = args.find("purge");
+            const bool purge = (pit != args.end() && pit->value().is_bool() && pit->value().as_bool());
             const LLUUID id = arg_uuid(args, "id");
-            if (gInventory.getItem(id))
-            {
-                remove_inventory_item(id, nullptr);
-            }
-            else if (gInventory.getCategory(id))
-            {
-                remove_inventory_category(id, nullptr);
-            }
-            else
+            const bool is_item = gInventory.getItem(id) != nullptr;
+            if (!is_item && !gInventory.getCategory(id))
             {
                 idmcp_tool_err(call, IDMCP_ERR_NOT_FOUND, "no such item or folder");
                 return;
             }
-            boost::json::object o; o["accepted"] = true;
+            if (!gInventory.isObjectDescendentOf(id, gInventory.getRootFolderID()))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "only items in your own inventory can be deleted");
+                return;
+            }
+            if (!is_item && !get_is_category_removable(&gInventory, id))
+            {
+                idmcp_tool_err(call, IDMCP_ERR_PERMISSION, "that is a system folder, which can't be deleted");
+                return;
+            }
+            if (purge)
+            {
+                if (is_item) remove_inventory_item(id, nullptr);
+                else         remove_inventory_category(id, nullptr);
+            }
+            else
+            {
+                gInventory.removeObject(id);
+            }
+            boost::json::object o;
+            o["accepted"] = true;
+            o["purged"]   = purge;
+            o["trash_id"] = gInventory.findCategoryUUIDForType(LLFolderType::FT_TRASH).asString();
             idmcp_tool_ok(call, o);
         };
         reg.add(std::move(t));
