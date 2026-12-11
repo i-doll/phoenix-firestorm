@@ -10,6 +10,7 @@
 
 uniform sampler3D idCloudNoiseBase;
 uniform sampler3D idCloudNoiseDetail;
+uniform sampler3D idCloudNoiseWisp;
 uniform sampler2D idCloudWeather;
 
 uniform int   id_layer_count;
@@ -23,6 +24,7 @@ uniform vec2  id_layer_wind[4];
 uniform vec2  id_layer_streak[4];
 
 uniform mat4  id_eye_to_world;
+uniform vec3  id_camera_global;
 
 // id_eye_to_world is a pure rotation, so its transpose takes a camera-relative world vector back to eye space.
 vec3 idEyeFromRel(vec3 rel)
@@ -163,9 +165,11 @@ float idCloudHeightCost(int type, float h, float top)
 
 // Normalised cloud density of one layer at world_pos (x, y: global metres wrapped to the weather
 // tile, z: metres above sea level). footprint_m is the size of the sampled area, for mip selection.
-// cheap skips the detail erosion, for light and shadow marches.
-float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
+// cheap skips the detail erosion, for light and shadow marches. profile is the large-scale fill of
+// the cloud before any detail, 1 deep inside and 0 outside.
+float idCloudDensityP(vec3 world_pos, int layer, float footprint_m, bool cheap, out float profile)
 {
+    profile = 0.0;
     float base = id_layer_base[layer];
     float top = id_layer_top[layer];
     float h = (world_pos.z - base) / max(top - base, 1.0);
@@ -224,6 +228,7 @@ float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
         float wisp = smoothstep(0.5, 0.62, fdetail) * (1.0 - smoothstep(surface - 0.1, 1.0, h)) * id_layer_detail[layer];
         float fd = max(body, wisp * 0.3);
 
+        profile = body * fpatch;
         return fd * fpatch * id_layer_density[layer] * idCloudTypeExtinction(type);
     }
 
@@ -255,7 +260,7 @@ float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
     float worley = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
 
     float detail = 0.5;
-    if (!cheap)
+    if (!cheap && feathery)
     {
         float detail_lod = log2(max(footprint_m / (tp.y / 32.0), 1.0));
         vec3 dn = textureLod(idCloudNoiseDetail, vec3(dxy, world_pos.z) / tp.y, detail_lod).rgb;
@@ -282,13 +287,15 @@ float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
             float bundle = smoothstep(0.3, 0.55, n.g);
             float hair = strand * mix(1.0, fibre, 0.7 * id_layer_detail[layer]) * bundle;
             float lo = 0.6 - 0.35 * c;
-            return smoothstep(lo, lo + 0.2, hair) * band * envelope * id_layer_density[layer] * idCloudTypeExtinction(type);
+            profile = smoothstep(lo, lo + 0.2, hair) * band * envelope;
+            return profile * id_layer_density[layer] * idCloudTypeExtinction(type);
         }
         // Stratus: a blanket that thins in soft, mottled patches; the gaps open only where the
         // weather map and the noise are both low.
         float mottle = mix(worley, detail, 0.4 * id_layer_detail[layer]);
         float sheet = x + (mottle - 0.5) * 0.6 - (1.0 - c) * 0.8;
         float d = smoothstep(0.0, 0.5, sheet) * mix(0.5, 1.0, mottle) * envelope;
+        profile = d;
         return d * id_layer_density[layer] * idCloudTypeExtinction(type);
     }
 
@@ -359,6 +366,7 @@ float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
     {
         return 0.0;
     }
+    profile = ch;
 
     float shape = mix(1.0, idRemap(n.r, worley - 1.0, 1.0, 0.0, 1.0), tp.z);
     // Without erosion (storms) the remap below is a step from 0 to 1, a hard surface thinner than a
@@ -371,22 +379,66 @@ float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
 
     if (!cheap)
     {
-        float wisp = mix(detail, 1.0 - detail, clamp(h * 4.0, 0.0, 1.0));
-        d = idRemap(d, wisp * (type == 1 ? 0.0 : 0.45) * id_layer_detail[layer], 1.0, 0.0, 1.0);
+        float dist = length(world_pos - id_camera_global);
+        if (type != 1)
+        {
+            // Detail after Schneider, Nubis Cubed (2023): thin cloud erodes into curly wisps, dense
+            // cloud into billows, and within 150 m a folded high-frequency noise adds fine edges.
+            // Nubis tiles its noise every 100 m; 128 m keeps one texel per metre and divides the wind wrap.
+            float wisp_lod = log2(max(footprint_m, 1.0));
+            vec4 wn = textureLod(idCloudNoiseWisp, vec3(dxy, world_pos.z) / 128.0, wisp_lod);
+            float dense = clamp(d, 0.0, 1.0);
+            float wispy = mix(wn.r, wn.g, ch);
+            float billowy = mix(wn.b, wn.a, pow(ch, 0.25)) * 0.3;
+            float erosion = mix(wispy, billowy, dense);
+            float hf_fade = clamp((dist - 50.0) / 100.0, 0.0, 1.0);
+            if (hf_fade < 1.0)
+            {
+                float hhf = mix(1.0 - pow(abs(abs(wn.g * 2.0 - 1.0) * 2.0 - 1.0), 4.0), pow(abs(abs(wn.a * 2.0 - 1.0) * 2.0 - 1.0), 2.0), dense);
+                erosion = mix(clamp(hhf, 0.0, 1.0), erosion, mix(0.9, 1.0, hf_fade));
+            }
+            erosion *= id_layer_detail[layer];
+            d = clamp((d - erosion) / max(1.0 - erosion, 1e-3), 0.0, 1.0);
+            // Erosion leaves soft, thin edges; raising to a power below one makes them crisp again.
+            d = pow(d, mix(0.3, 0.6, max(pow(clamp(id_layer_density[layer], 0.0, 1.0), 4.0), 1e-4)));
+            if (hf_fade < 1.0)
+            {
+                d = pow(d, mix(0.5, 1.0, hf_fade)) * mix(0.666, 1.0, hf_fade);
+            }
+        }
+        // Thinner close up, so a camera inside the cloud still sees through it and the noise does
+        // not crawl right in front of it.
+        d *= clamp(idRemap(dist, 10.0, 120.0, 0.25, 1.0), 0.25, 1.0);
     }
 
     return clamp(d, 0.0, 1.0) * id_layer_density[layer] * idCloudTypeExtinction(type);
 }
 
-float idCloudDensityAll(vec3 world_pos, float footprint_m, bool cheap)
+float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
+{
+    float profile;
+    return idCloudDensityP(world_pos, layer, footprint_m, cheap, profile);
+}
+
+// profile: the largest fill of any layer at world_pos.
+float idCloudDensityAllP(vec3 world_pos, float footprint_m, bool cheap, out float profile)
 {
     float d = 0.0;
+    profile = 0.0;
     int count = min(id_layer_count, 4);
     for (int i = 0; i < count; ++i)
     {
-        d += idCloudDensity(world_pos, i, footprint_m, cheap);
+        float p;
+        d += idCloudDensityP(world_pos, i, footprint_m, cheap, p);
+        profile = max(profile, p);
     }
     return d;
+}
+
+float idCloudDensityAll(vec3 world_pos, float footprint_m, bool cheap)
+{
+    float profile;
+    return idCloudDensityAllP(world_pos, footprint_m, cheap, profile);
 }
 
 float idCloudSigma(float density)

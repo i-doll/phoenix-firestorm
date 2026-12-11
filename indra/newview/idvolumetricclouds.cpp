@@ -46,8 +46,10 @@ struct IDCloudNoiseJob
     std::string mDir;
     std::string mBasePath;
     std::string mDetailPath;
+    std::string mWispPath;
     std::vector<U8> mBase;
     std::vector<U8> mDetail;
+    std::vector<U8> mWisp;
     bool mOk = false;
     bool mFromCache = false;
     F32 mSeconds = 0.f;
@@ -71,6 +73,7 @@ namespace
     using idcloudnoise::BASE_DIM;
     using idcloudnoise::DETAIL_DIM;
     using idcloudnoise::WEATHER_DIM;
+    using idcloudnoise::WISP_DIM;
 
     constexpr S32 FULL_STEPS   = 96;
     constexpr S32 LIVE_STEPS   = 48;
@@ -98,9 +101,20 @@ namespace
     constexpr S32 FROXEL_D = 64;
     constexpr F32 FROXEL_FAR_M = 1500.f;
 
+    // Sun and sky optical depth around the camera. The width divides the weather tile, so the volume
+    // wraps the same way the weather map does. One of LIGHT_CACHE_GROUPS interleaved groups of slices is
+    // refreshed each frame.
+    constexpr S32 LIGHT_CACHE_XY = 160;
+    constexpr S32 LIGHT_CACHE_Z = 64;
+    constexpr F32 LIGHT_CACHE_SIZE_M = 20480.f;
+    constexpr F32 LIGHT_CACHE_MIN_RADIUS_M = 2000.f;
+
     const char* CACHE_DIR   = "volumetric_clouds";
     const char* BASE_FILE   = "noise_base_v1_128.raw";
     const char* DETAIL_FILE = "noise_detail_v1_32.raw";
+    // Guerrilla's Nubis voxel cloud noise (Nubis Voxel Clouds Pack, 2023): RGBA = wispy low and high
+    // frequency, billowy low and high frequency, 128 texels on each side, z-up.
+    const char* WISP_FILE   = "nubis_cloud_noise_128.rgba";
 
     bool readCache(const std::string& path, size_t size, std::vector<U8>& out)
     {
@@ -139,18 +153,32 @@ namespace
         const auto start = std::chrono::steady_clock::now();
         const size_t base_size = (size_t)BASE_DIM * BASE_DIM * BASE_DIM * 4;
         const size_t detail_size = (size_t)DETAIL_DIM * DETAIL_DIM * DETAIL_DIM * 3;
+        const size_t wisp_size = (size_t)WISP_DIM * WISP_DIM * WISP_DIM * 4;
 
-        if (readCache(job.mBasePath, base_size, job.mBase) && readCache(job.mDetailPath, detail_size, job.mDetail))
+        // Each volume comes from the cache when it is there, so a new one is generated on its own.
+        const auto load = [&job](const std::string& path, size_t size, std::vector<U8>& data,
+                                 bool (*generate)(std::vector<uint8_t>&, const std::atomic<bool>&))
         {
-            job.mFromCache = true;
-            job.mOk = true;
-        }
-        else if (idcloudnoise::generateBase(job.mBase, job.mCancel) && idcloudnoise::generateDetail(job.mDetail, job.mCancel))
-        {
+            if (readCache(path, size, data))
+            {
+                return true;
+            }
+            job.mFromCache = false;
+            if (!generate(data, job.mCancel))
+            {
+                return false;
+            }
             LLFile::mkdir(job.mDir);
-            writeCache(job.mBasePath, job.mBase);
-            writeCache(job.mDetailPath, job.mDetail);
-            job.mOk = true;
+            writeCache(path, data);
+            return true;
+        };
+        job.mFromCache = true;
+        job.mOk = load(job.mBasePath, base_size, job.mBase, idcloudnoise::generateBase)
+               && load(job.mDetailPath, detail_size, job.mDetail, idcloudnoise::generateDetail);
+        if (job.mOk && !readCache(job.mWispPath, wisp_size, job.mWisp))
+        {
+            LL_WARNS("VolumetricClouds") << "Could not read " << job.mWispPath << LL_ENDL;
+            job.mOk = false;
         }
 
         job.mSeconds = std::chrono::duration<F32>(std::chrono::steady_clock::now() - start).count();
@@ -176,6 +204,34 @@ namespace
         glGenerateMipmap(GL_TEXTURE_3D);
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE_3D);
         return tex;
+    }
+
+    U32 createLightCacheTexture()
+    {
+        U32 tex = 0;
+        glGenTextures(1, &tex);
+        if (tex == 0)
+        {
+            return 0;
+        }
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE_3D, tex);
+        glTexImage3D(GL_TEXTURE_3D, 0, GL_RG16F, LIGHT_CACHE_XY, LIGHT_CACHE_XY, LIGHT_CACHE_Z, 0, GL_RG, GL_HALF_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE_3D);
+        return tex;
+    }
+
+    // Horizontal distance between two wrapped global positions.
+    F32 wrappedDistance(const glm::vec2& a, const glm::vec2& b)
+    {
+        const F32 wrap = IDCloudState::WIND_WRAP_M;
+        glm::vec2 d = a - b;
+        d -= wrap * glm::floor(d / wrap + 0.5f);
+        return glm::length(d);
     }
 
     U32 createFroxelTexture()
@@ -269,7 +325,7 @@ bool IDVolumetricClouds::hasFogLayer() const
 
 bool IDVolumetricClouds::isActive() const
 {
-    return prerequisitesMet() && mNoiseBase && mNoiseDetail && mWeather
+    return prerequisitesMet() && mNoiseBase && mNoiseDetail && mNoiseWisp && mWeather
         && gIDCloudsProgram.isComplete() && gIDCloudsCompositeProgram.isComplete();
 }
 
@@ -306,6 +362,7 @@ void IDVolumetricClouds::update()
                 mShadowRT.release();
                 mShadowReady = false;
                 releaseFroxels();
+                releaseLightCache();
             }
         }
     }
@@ -342,6 +399,7 @@ void IDVolumetricClouds::update()
     {
         mShadowFrame = frame;
         renderShadowMap();
+        renderLightCache();
     }
 }
 
@@ -371,6 +429,7 @@ void IDVolumetricClouds::updateNoise()
         job->mDir = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR);
         job->mBasePath = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR, BASE_FILE);
         job->mDetailPath = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR, DETAIL_FILE);
+        job->mWispPath = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, WISP_FILE);
         if (!queue->post([job]() { runNoiseJob(*job); }))
         {
             LL_WARNS("VolumetricClouds") << "General work queue closed; volumetric clouds unavailable" << LL_ENDL;
@@ -389,14 +448,15 @@ void IDVolumetricClouds::updateNoise()
     std::shared_ptr<IDCloudNoiseJob> job = std::move(mNoiseJob);
     if (!job->mOk)
     {
-        LL_WARNS("VolumetricClouds") << "Noise generation was cancelled" << LL_ENDL;
+        LL_WARNS("VolumetricClouds") << "Noise textures unavailable; volumetric clouds disabled" << LL_ENDL;
         mNoiseFailed = true;
         return;
     }
 
     mNoiseBase = upload3D(job->mBase, BASE_DIM, GL_RGBA8, GL_RGBA);
     mNoiseDetail = upload3D(job->mDetail, DETAIL_DIM, GL_RGB8, GL_RGB);
-    if (!mNoiseBase || !mNoiseDetail)
+    mNoiseWisp = upload3D(job->mWisp, WISP_DIM, GL_RGBA8, GL_RGBA);
+    if (!mNoiseBase || !mNoiseDetail || !mNoiseWisp)
     {
         LL_WARNS("VolumetricClouds") << "Could not create noise textures" << LL_ENDL;
         release();
@@ -484,6 +544,11 @@ void IDVolumetricClouds::release()
         LLImageGL::deleteTextures(1, &mNoiseDetail);
         mNoiseDetail = 0;
     }
+    if (mNoiseWisp)
+    {
+        LLImageGL::deleteTextures(1, &mNoiseWisp);
+        mNoiseWisp = 0;
+    }
     if (mWeather)
     {
         LLImageGL::deleteTextures(1, &mWeather);
@@ -504,6 +569,8 @@ void IDVolumetricClouds::release()
     mShadowReady = false;
     releaseFroxels();
     mFroxelFailed = false;
+    releaseLightCache();
+    mLightCacheFailed = false;
     mWeatherKey.clear();
     mWeatherDirty = true;
 }
@@ -834,6 +901,11 @@ void IDVolumetricClouds::setDensityInputs(LLGLSLShader& shader)
     {
         gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE_3D, mNoiseDetail, true);
     }
+    channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_NOISE_WISP, LLTexUnit::TT_TEXTURE_3D);
+    if (channel > -1)
+    {
+        gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE_3D, mNoiseWisp, true);
+    }
     channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_WEATHER, LLTexUnit::TT_TEXTURE);
     if (channel > -1)
     {
@@ -923,11 +995,23 @@ void IDVolumetricClouds::clearDensityInputs(LLGLSLShader& shader)
         gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE_3D);
         shader.disableTexture(LLShaderMgr::ID_CLOUD_NOISE_DETAIL, LLTexUnit::TT_TEXTURE_3D);
     }
+    channel = shader.getTextureChannel(LLShaderMgr::ID_CLOUD_NOISE_WISP);
+    if (channel > -1)
+    {
+        gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE_3D);
+        shader.disableTexture(LLShaderMgr::ID_CLOUD_NOISE_WISP, LLTexUnit::TT_TEXTURE_3D);
+    }
     channel = shader.getTextureChannel(LLShaderMgr::ID_CLOUD_WEATHER);
     if (channel > -1)
     {
         gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE);
         shader.disableTexture(LLShaderMgr::ID_CLOUD_WEATHER, LLTexUnit::TT_TEXTURE);
+    }
+    channel = shader.getTextureChannel(LLShaderMgr::ID_CLOUD_LIGHT_CACHE);
+    if (channel > -1)
+    {
+        gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE_3D);
+        shader.disableTexture(LLShaderMgr::ID_CLOUD_LIGHT_CACHE, LLTexUnit::TT_TEXTURE_3D);
     }
 }
 
@@ -962,6 +1046,7 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
     shader.uniform2f(s_grid, grid.x, grid.y);
     shader.uniform2f(s_block, (F32)block.x, (F32)block.y);
     shader.uniform2f(s_offset, (F32)offset.x, (F32)offset.y);
+    bindLightCache(shader);
     shader.uniform1i(s_fog_shadows, hasFogLayer() && LLPipeline::RenderShadowDetail > 0 ? 1 : 0);
     shader.uniform1f(s_shadow_range, gPipeline.mSunClipPlanes.mV[VW]);
     // The light march already dims the sun by cloud; the cloud shadow map would dim it twice.
@@ -1118,6 +1203,173 @@ void IDVolumetricClouds::releaseFroxels()
     mFroxelFrame = U32_MAX;
 }
 
+bool IDVolumetricClouds::ensureLightCache()
+{
+    if (mLightCacheFBO)
+    {
+        return true;
+    }
+    if (mLightCacheFailed)
+    {
+        return false;
+    }
+
+    mLightCache = createLightCacheTexture();
+    glGenFramebuffers(1, &mLightCacheFBO);
+    if (mLightCache && mLightCacheFBO)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, mLightCacheFBO);
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, mLightCache, 0, 0);
+        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
+        if (status == GL_FRAMEBUFFER_COMPLETE)
+        {
+            return true;
+        }
+    }
+
+    LL_WARNS_ONCE("VolumetricClouds") << "Could not create the cloud light cache; clouds march their lighting in full" << LL_ENDL;
+    releaseLightCache();
+    mLightCacheFailed = true;
+    return false;
+}
+
+void IDVolumetricClouds::releaseLightCache()
+{
+    if (mLightCacheFBO)
+    {
+        glDeleteFramebuffers(1, &mLightCacheFBO);
+        mLightCacheFBO = 0;
+    }
+    if (mLightCache)
+    {
+        unbindFromAllUnits(mLightCache);
+        LLImageGL::deleteTextures(1, &mLightCache);
+        mLightCache = 0;
+    }
+    mLightCacheGroups = 0;
+}
+
+// Same framebuffer handling as renderFroxels. The cache keeps the light direction and height range
+// it was started with until either moves enough to start it over.
+void IDVolumetricClouds::renderLightCache()
+{
+    if (!isActive() || !gIDCloudLightCacheProgram.isComplete() || !ensureLightCache())
+    {
+        mLightCacheGroups = 0;
+        return;
+    }
+
+    const std::vector<IDCloudLayer>& layers = IDCloudState::instance().current().mLayers;
+    F32 lo = F32_MAX;
+    F32 hi = -F32_MAX;
+    for (size_t i = 0; i < layers.size() && i < IDCloudPreset::MAX_LAYERS; ++i)
+    {
+        lo = llmin(lo, layers[i].mBaseM);
+        hi = llmax(hi, layers[i].mTopM);
+    }
+    if (hi <= lo)
+    {
+        mLightCacheGroups = 0;
+        return;
+    }
+
+    LLVector3 light = LLEnvironment::instance().getLightDirection();
+    light.normalize();
+    if (std::fabs(lo - mLightCacheLo) > 1.f || std::fabs(hi - mLightCacheHi) > 1.f || light * mLightCacheDir < 0.999f)
+    {
+        mLightCacheGroups = 0;
+        mLightCacheLo = lo;
+        mLightCacheHi = hi;
+        mLightCacheDir = light;
+    }
+
+    static LLStaticHashedString s_slice("id_light_cache_slice");
+    static LLStaticHashedString s_slices("id_light_cache_slices");
+    static LLStaticHashedString s_res("id_light_cache_res");
+    static LLStaticHashedString s_z("id_light_cache_z");
+    static LLStaticHashedString s_size("id_light_cache_size");
+    static LLStaticHashedString s_dir("id_light_cache_dir");
+
+    const S32 group = mLightCacheNext;
+    mLightCacheNext = (group + 1) % LIGHT_CACHE_GROUPS;
+
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLDisable blend(GL_BLEND);
+    gGL.flush();
+    glBindFramebuffer(GL_FRAMEBUFFER, mLightCacheFBO);
+    glViewport(0, 0, LIGHT_CACHE_XY, LIGHT_CACHE_XY);
+
+    LLGLSLShader& shader = gIDCloudLightCacheProgram;
+    shader.bind();
+    setDensityInputs(shader);
+    shader.uniform1i(s_slices, LIGHT_CACHE_Z);
+    shader.uniform1i(s_res, LIGHT_CACHE_XY);
+    shader.uniform2f(s_z, mLightCacheLo, mLightCacheHi);
+    shader.uniform1f(s_size, LIGHT_CACHE_SIZE_M);
+    shader.uniform3fv(s_dir, 1, mLightCacheDir.mV);
+
+    gPipeline.mScreenTriangleVB->setBuffer();
+    for (S32 k = group; k < LIGHT_CACHE_Z; k += LIGHT_CACHE_GROUPS)
+    {
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, mLightCache, 0, k);
+        shader.uniform1i(s_slice, k);
+        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+    }
+
+    clearDensityInputs(shader);
+    shader.unbind();
+    gGL.flush();
+    glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
+    glViewport(0, 0, LLRenderTarget::sCurResX, LLRenderTarget::sCurResY);
+
+    const F64 wrap = (F64)IDCloudState::WIND_WRAP_M;
+    const LLVector3d cam = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
+    F64 cx = std::fmod(cam.mdV[VX], wrap);
+    F64 cy = std::fmod(cam.mdV[VY], wrap);
+    if (cx < 0.0) cx += wrap;
+    if (cy < 0.0) cy += wrap;
+    mLightCacheCenter[group] = glm::vec2((F32)cx, (F32)cy);
+    mLightCacheLast = group;
+    mLightCacheGroups |= 1u << group;
+}
+
+// Each group of slices is right within half the cache width of where the camera was when it was
+// drawn, so the cache is used only within the radius all groups agree on.
+void IDVolumetricClouds::bindLightCache(LLGLSLShader& shader)
+{
+    static LLStaticHashedString s_active("id_light_cache_active");
+    static LLStaticHashedString s_params("id_light_cache_params");
+    static LLStaticHashedString s_center("id_light_cache_center");
+
+    F32 radius = 0.f;
+    const glm::vec2 center = mLightCacheCenter[mLightCacheLast];
+    if (mLightCache && mLightCacheGroups == (1u << LIGHT_CACHE_GROUPS) - 1)
+    {
+        F32 spread = 0.f;
+        for (const glm::vec2& c : mLightCacheCenter)
+        {
+            spread = llmax(spread, wrappedDistance(c, center));
+        }
+        radius = 0.5f * LIGHT_CACHE_SIZE_M - 2.f * LIGHT_CACHE_SIZE_M / (F32)LIGHT_CACHE_XY - spread;
+    }
+
+    S32 channel = -1;
+    if (radius >= LIGHT_CACHE_MIN_RADIUS_M)
+    {
+        channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_LIGHT_CACHE, LLTexUnit::TT_TEXTURE_3D);
+        if (channel > -1)
+        {
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE_3D, mLightCache);
+            shader.uniform4f(s_params, LIGHT_CACHE_SIZE_M, mLightCacheLo, mLightCacheHi, radius);
+            shader.uniform2f(s_center, center.x, center.y);
+        }
+    }
+    shader.uniform1i(s_active, channel > -1 ? 1 : 0);
+}
+
 // Draws into its own framebuffer behind LLRenderTarget's back, then rebinds the target that was
 // bound before; draw buffers are framebuffer state, so only the viewport needs restoring by hand.
 void IDVolumetricClouds::renderFroxels(LLRenderTarget* depth_src)
@@ -1153,6 +1405,7 @@ void IDVolumetricClouds::renderFroxels(LLRenderTarget* depth_src)
         shader.uniform1i(s_detail_noise, 1);
         shader.uniform1f(s_far, FROXEL_FAR_M);
         shader.uniform2f(s_grid, (F32)FROXEL_W, (F32)FROXEL_H);
+        bindLightCache(shader);
         shader.uniform1i(s_fog_shadows, LLPipeline::RenderShadowDetail > 0 ? 1 : 0);
         shader.uniform1f(s_shadow_range, gPipeline.mSunClipPlanes.mV[VW]);
         // The light march already dims the sun by cloud; the cloud shadow map would dim it twice.

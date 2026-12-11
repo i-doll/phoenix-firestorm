@@ -22,6 +22,7 @@ namespace idcloudnoise
     constexpr int32_t BASE_DIM    = 128;
     constexpr int32_t DETAIL_DIM  = 32;
     constexpr int32_t WEATHER_DIM = 512;
+    constexpr int32_t WISP_DIM    = 128;
     constexpr int32_t MAX_LAYERS  = 4;
 
     constexpr float TWO_PI  = 6.28318530718f;

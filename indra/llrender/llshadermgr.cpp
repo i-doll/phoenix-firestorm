@@ -2196,6 +2196,8 @@ void LLShaderMgr::initAttribsAndUniforms()
     mReservedUniforms.push_back("idCloudHistory");
     mReservedUniforms.push_back("idCloudHistoryDepth");
     mReservedUniforms.push_back("idCloudFroxel");
+    mReservedUniforms.push_back("idCloudNoiseWisp");
+    mReservedUniforms.push_back("idCloudLightCache");
     // </ID:VolumetricClouds>
 
     llassert(mReservedUniforms.size() == END_RESERVED_UNIFORMS);

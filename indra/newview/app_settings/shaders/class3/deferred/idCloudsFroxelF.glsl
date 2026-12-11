@@ -50,8 +50,9 @@ float idCloudSigma(float density);
 float idFroxelSliceDist(int k);
 float idAltitude(vec3 rel);
 void idCloudLighting(vec3 dir_eye, vec3 up_eye, vec3 light_eye, out vec3 sunlit, out vec3 amblit);
-vec3 idCloudSampleLight(vec3 rel, float alt, float ts, float sigma, float footprint, float cos_theta, vec3 light_w, vec3 light_eye,
-                        vec2 tc, vec3 sunlit, vec3 amblit);
+vec3 idCloudSampleLight(vec3 rel, float alt, float ts, float sigma, float profile, float footprint, float cos_theta, vec3 light_w,
+                        vec3 light_eye, vec2 tc, vec3 sunlit, vec3 amblit);
+float idCloudDensityAllP(vec3 world_pos, float footprint_m, bool cheap, out float profile);
 void idHaze(vec3 pos_eye, vec3 light_eye, out vec3 add, out float att);
 
 const int ID_FROXEL_STEPS = 4;
@@ -86,13 +87,14 @@ void main()
         float alt = idAltitude(rel);
         vec3 wp = vec3(id_camera_global.xy + rel.xy, alt);
         float footprint = max(max(ts * pixel_angle, 0.25 * ds), 1.0);
-        float dens = idCloudDensityAll(wp, footprint, id_detail_noise == 0);
+        float profile;
+        float dens = idCloudDensityAllP(wp, footprint, id_detail_noise == 0, profile);
         if (dens <= 0.0)
         {
             continue;
         }
         float sigma = idCloudSigma(dens);
-        vec3 light = idCloudSampleLight(rel, alt, ts, sigma, footprint, cos_theta, light_w, light_eye, tc, sunlit, amblit);
+        vec3 light = idCloudSampleLight(rel, alt, ts, sigma, profile, footprint, cos_theta, light_w, light_eye, tc, sunlit, amblit);
         float step_trans = exp(-sigma * ds);
         scatter += light * trans * (1.0 - step_trans);
         trans *= step_trans;

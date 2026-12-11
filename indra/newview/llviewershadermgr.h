@@ -317,6 +317,7 @@ extern LLGLSLShader         gIDCloudsReprojectProgram;
 extern LLGLSLShader         gIDCloudsUpsampleProgram;
 extern LLGLSLShader         gIDCloudsFroxelProgram;
 extern LLGLSLShader         gIDCloudsFroxelAccumProgram;
+extern LLGLSLShader         gIDCloudLightCacheProgram;
 // </ID:VolumetricClouds>
 extern LLGLSLShader         gExposureProgram;
 extern LLGLSLShader         gExposureProgramNoFade;

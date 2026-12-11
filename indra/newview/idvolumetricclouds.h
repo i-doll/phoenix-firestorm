@@ -36,6 +36,7 @@ public:
     void release();
 
     void renderShadowMap();
+    void renderLightCache();
     void render(LLRenderTarget* screen, LLRenderTarget* depth_src);
     void bindForSampling(LLGLSLShader& shader);
     void onHazeApplied();
@@ -64,9 +65,13 @@ private:
     void renderFroxels(LLRenderTarget* depth_src);
     bool ensureFroxels();
     void releaseFroxels();
+    bool ensureLightCache();
+    void releaseLightCache();
+    void bindLightCache(LLGLSLShader& shader);
 
     U32 mNoiseBase   = 0;
     U32 mNoiseDetail = 0;
+    U32 mNoiseWisp   = 0;
     U32 mWeather     = 0;
 
     // Attachment 0: RGBA16F fogged in-scatter + transmittance. Attachment 1: R32F mean cloud distance.
@@ -110,6 +115,21 @@ private:
     U32 mFroxelFBO = 0;
     U32 mFroxelFrame = U32_MAX;
     bool mFroxelFailed = false;
+
+    // RG16F sun and sky optical depth on a world-aligned grid around the camera, refreshed one
+    // interleaved group of slices per frame. mLightCacheGroups has a bit for each group drawn since
+    // the last restart, mLightCacheCenter the wrapped camera position each group was drawn at.
+    static constexpr S32 LIGHT_CACHE_GROUPS = 8;
+    U32 mLightCache = 0;
+    U32 mLightCacheFBO = 0;
+    S32 mLightCacheNext = 0;
+    S32 mLightCacheLast = 0;
+    U32 mLightCacheGroups = 0;
+    glm::vec2 mLightCacheCenter[LIGHT_CACHE_GROUPS] = {};
+    F32 mLightCacheLo = 0.f;
+    F32 mLightCacheHi = 0.f;
+    LLVector3 mLightCacheDir;
+    bool mLightCacheFailed = false;
 
     std::shared_ptr<IDCloudNoiseJob>   mNoiseJob;
     std::shared_ptr<IDCloudWeatherJob> mWeatherJob;

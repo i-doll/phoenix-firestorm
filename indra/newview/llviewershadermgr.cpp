@@ -274,6 +274,7 @@ LLGLSLShader            gIDCloudsReprojectProgram;
 LLGLSLShader            gIDCloudsUpsampleProgram;
 LLGLSLShader            gIDCloudsFroxelProgram;
 LLGLSLShader            gIDCloudsFroxelAccumProgram;
+LLGLSLShader            gIDCloudLightCacheProgram;
 // </ID:VolumetricClouds>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -2352,6 +2353,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDCloudsUpsampleProgram.unload();
         gIDCloudsFroxelProgram.unload();
         gIDCloudsFroxelAccumProgram.unload();
+        gIDCloudLightCacheProgram.unload();
         // </ID:VolumetricClouds>
 
         for (auto i = 0; i < 4; ++i)
@@ -4601,6 +4603,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
             { &gIDCloudsUpsampleProgram,  "deferred/idCloudsUpsampleF.glsl" },
             { &gIDCloudsFroxelProgram,      "deferred/idCloudsFroxelF.glsl" },
             { &gIDCloudsFroxelAccumProgram, "deferred/idCloudsFroxelF.glsl" },
+            { &gIDCloudLightCacheProgram, "deferred/idCloudLightCacheF.glsl" },
         };
         for (const auto& [shader, file] : cloud_shaders)
         {
@@ -4628,8 +4631,10 @@ bool LLViewerShaderMgr::loadShadersDeferred()
             if (!shader->createShader())
             {
                 const bool froxel = shader == &gIDCloudsFroxelProgram || shader == &gIDCloudsFroxelAccumProgram;
+                const bool cache = shader == &gIDCloudLightCacheProgram;
                 LL_WARNS("ShaderLoading") << shader->mName << " failed to build, "
-                                          << (froxel ? "the fog fade on see-through surfaces stays off" : "volumetric clouds stay off") << LL_ENDL;
+                                          << (froxel ? "the fog fade on see-through surfaces stays off"
+                                              : (cache ? "clouds march their lighting in full" : "volumetric clouds stay off")) << LL_ENDL;
                 shader->unload();
             }
         }

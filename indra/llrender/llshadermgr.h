@@ -420,6 +420,8 @@ public:
         ID_CLOUD_HISTORY,                   //  "idCloudHistory"
         ID_CLOUD_HISTORY_DEPTH,             //  "idCloudHistoryDepth"
         ID_CLOUD_FROXEL,                    //  "idCloudFroxel"
+        ID_CLOUD_NOISE_WISP,                //  "idCloudNoiseWisp"
+        ID_CLOUD_LIGHT_CACHE,               //  "idCloudLightCache"
         // </ID:VolumetricClouds>
 
         END_RESERVED_UNIFORMS
