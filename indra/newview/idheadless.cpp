@@ -30,6 +30,7 @@
 #include "llviewerregion.h"
 #include "llvocache.h"
 #include "llworld.h"
+#include "llmeshrepository.h"
 #include "pipeline.h"
 #include "llagent.h"
 #include "llviewerdisplay.h"
@@ -207,6 +208,8 @@ namespace
                 part->cullAroundCamera(camera);
             }
         }
+        // The render pipeline normally pumps this; it hands finished physics hulls to mesh uploads.
+        gMeshRepo.notifyLoadedMeshes();
     }
 
     bool tick(const LLSD&)
