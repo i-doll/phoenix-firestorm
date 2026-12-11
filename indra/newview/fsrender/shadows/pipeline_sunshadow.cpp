@@ -1095,6 +1095,27 @@ void LLPipeline::fsShadowSunCascades(FSSunShadowFrame& f)
 
 }
 
+// <ID> FSRenderShadowTexelSnap: the near cascades hold the sun direction until it has turned by
+// FSPerfShadowStaticCacheSunAngle, as the cached far ones do (fsShadowCacheLightDir). Following it every
+// frame turned their texel grid a fraction of a texel each frame, and every shadow edge in them shimmered.
+static LLVector3 id_near_cascade_light_dir(S32 cascade, const LLVector3& light_dir, bool texel_snap)
+{
+    if (!texel_snap || gCubeSnapshot || cascade < 0 || cascade > 1)
+    {
+        return light_dir;
+    }
+    static LLCachedControl<F32> sun_angle(gSavedSettings, "FSPerfShadowStaticCacheSunAngle", 0.05f);
+    static LLVector3 held;
+    static bool held_set = false;
+    if (!held_set || held * light_dir < cosf(llclamp((F32)sun_angle, 0.f, 2.f) * DEG_TO_RAD))
+    {
+        held = light_dir;
+        held_set = true;
+    }
+    return held;
+}
+// </ID>
+
 // render-architecture 1c: one sun cascade: the far cascade throttle, its frustum and projection (fitted, texel
 // snapped), the static cache, the caster cull and its render. From the loop of fsShadowSunCascades; returns where
 // that loop went on to the next cascade.
@@ -1254,7 +1275,9 @@ void LLPipeline::fsShadowCascade(FSSunShadowFrame& f, S32 j)
     // <FS:Trish> FSPerfShadowStaticCache: cached far cascades follow the sun in small steps
     //view[j] = look(camera.getOrigin(), lightDir, -up);
     // and FSRenderPhotoShadows: the near cascades take this frame's point of the sun's disc
-    view[j] = look(camera.getOrigin(), FSPhotoShadows::jitterLightDir(gCubeSnapshot ? 4U : (U32)j, fsShadowCacheLightDir(j, lightDir)), -up);
+    //view[j] = look(camera.getOrigin(), FSPhotoShadows::jitterLightDir(gCubeSnapshot ? 4U : (U32)j, fsShadowCacheLightDir(j, lightDir)), -up);
+    view[j] = look(camera.getOrigin(), FSPhotoShadows::jitterLightDir(gCubeSnapshot ? 4U : (U32)j,
+                                                                      id_near_cascade_light_dir(j, fsShadowCacheLightDir(j, lightDir), f.texel_snap)), -up); // <ID/>
     // </FS:Trish>
 
     // <FS:Trish> reused every cascade and frame
