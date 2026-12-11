@@ -32616,7 +32616,7 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSRenderShadowAlphaCascades</key>
     <map>
       <key>Comment</key>
-      <string>EXPERIMENTAL. Shadows: how many sun shadow maps, nearest first, draw alpha tested casters (leaves, grass, fences, alpha masked materials). Their shadows in the far maps are a few texels and cost a large share of the shadow pass. 4: all, as before.</string>
+      <string>EXPERIMENTAL. Shadows: how many sun shadow maps, nearest first, draw alpha tested casters (leaves, grass, fences, alpha masked materials). Their shadows in the far maps are a few texels and cost a large share of the shadow pass. 4: all, as before. Avatars and animesh cast into every map.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>

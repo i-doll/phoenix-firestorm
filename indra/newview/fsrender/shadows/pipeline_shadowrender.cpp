@@ -229,9 +229,9 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     const S32 fs_alpha_limit = sFSShadowCameraMoving ? llmin((S32)alpha_cascades, 2) : (S32)alpha_cascades;
     const bool fs_alpha_casters = gCubeSnapshot || mFSSunShadowCascade < 0 ||
                                   mFSSunShadowCascade < fs_alpha_limit || mFSSunShadowCascade == mColoredShadowCascade;
-    if (fs_alpha_casters)
+    //if (fs_alpha_casters)
     // </FS:Trish>
-    {
+    {   // <ID/> rigged casters are drawn in every cascade: a masked mesh body is most of an avatar's shadow
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha");
         LL_PROFILE_GPU_ZONE("shadow alpha");
         FS_RECORD_BLOCK_TIME(FTM_FS_SHADOW_ALPHA); // <FS:Trish/>
@@ -239,12 +239,16 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         U32 target_width = LLRenderTarget::sCurResX;
         // <FS:Trish> FSPerfGPUDrivenShadowAlpha: the non-rigged alpha tested casters below that can come out of
         // a vertex arena with bindless textures are collected, and drawn as multi-draws after the GLTF ones
-        const bool gdd_alpha = fsGDDShadowAlphaBegin(false);
+        const bool gdd_alpha = fs_alpha_casters && fsGDDShadowAlphaBegin(false); // <ID/> only the cascades with unrigged ones
         // </FS:Trish>
 
         for (int i = 0; i < 2; ++i)
         {
             bool rigged = i == 1;
+            if (!rigged && !fs_alpha_casters) // <ID/>
+            {
+                continue;
+            }
 
             if (!fsShadowSinglePassRecord(FS_SHADOW_SP_ALPHA_MASK, rigged)) // <FS:Trish/> FSPerfShadowSinglePass
             {
@@ -350,6 +354,10 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         for (int i = 0; i < 2; ++i)
         {
             bool rigged = i == 1;
+            if (!rigged && !fs_alpha_casters) // <ID/>
+            {
+                continue;
+            }
             // <FS:Trish> FSPerfShadowSinglePassAlpha: recorded, drawn once for all cascades by fsShadowSinglePassFinish
             if (fsShadowSinglePassRecord(FS_SHADOW_SP_GLTF_MASK, rigged))
             {
