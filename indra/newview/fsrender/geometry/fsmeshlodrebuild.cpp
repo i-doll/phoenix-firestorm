@@ -377,7 +377,7 @@ namespace
                 }
                 else
                 {
-                    memset(d.mTexCoords, 0, sizeof(LLVector2) * num_verts);
+                    std::fill_n(d.mTexCoords, num_verts, LLVector2::zero);
                 }
             }
             if (num_indices)

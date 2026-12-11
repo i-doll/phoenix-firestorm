@@ -925,6 +925,7 @@ namespace FSFSR
 
     F32 frameGenRenderedCap()
     {
+#if FS_HAVE_FSR3GL
         static LLCachedControl<bool> halve(gSavedSettings, "FSRenderFSRFrameGenHalveLimit", true);
         if (!halve || !frameGenActive())
         {
@@ -936,6 +937,9 @@ namespace FSFSR
             return 0.f; // no refresh, limit or target known: nothing to cap to
         }
         return llmax(shown * 0.5f, 10.f);
+#else
+        return 0.f;
+#endif
     }
 
     bool frameGenHalvesLimit()
