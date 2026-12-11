@@ -316,6 +316,11 @@ void LLPipeline::fsShadowSharedSortCascade(LLCamera& camera, LLCullResult& resul
     grabReferences(result);
     fsGDDNewCull(); // as postSort, once per cull
 
+    // <ID> markVisible culls attachment and animesh bridges into this cascade's visible groups. The union never
+    // holds them, so the groups past this count have no draw infos in the render map yet.
+    const size_t shared_visible = sCull->endVisibleGroups() - sCull->beginVisibleGroups();
+    // </ID>
+
     // (sUseOcclusion is 0 here, so stateSort's checkOcclusion and occluded tests did nothing)
     for (LLCullResult::sg_iterator iter = sCull->beginDrawableGroups(); iter != sCull->endDrawableGroups(); ++iter)
     {
@@ -338,6 +343,18 @@ void LLPipeline::fsShadowSharedSortCascade(LLCamera& camera, LLCullResult& resul
             group->setVisible();
         }
     }
+    // <ID> the bridge groups, as stateSort's visible group loop
+    for (LLCullResult::sg_iterator iter = sCull->beginVisibleGroups() + shared_visible; iter < sCull->endVisibleGroups(); ++iter)
+    {
+        LLSpatialGroup* group = *iter;
+        if (!group->isDead())
+        {
+            group->setVisible();
+            stateSort(group, camera);
+            group->rebuildMesh();
+        }
+    }
+    // </ID>
     for (LLCullResult::drawable_iterator iter = sCull->beginVisibleList(); iter != sCull->endVisibleList(); ++iter)
     {
         LLDrawable* drawablep = *iter;
@@ -346,6 +363,39 @@ void LLPipeline::fsShadowSharedSortCascade(LLCamera& camera, LLCullResult& resul
             stateSort(drawablep, camera);
         }
     }
+
+    // <ID> and their draw infos into the render map, as postSort
+    for (LLCullResult::sg_iterator iter = sCull->beginVisibleGroups() + shared_visible; iter < sCull->endVisibleGroups(); ++iter)
+    {
+        LLSpatialGroup* group = *iter;
+        if (group->isDead() ||
+            (RenderAutoHideSurfaceAreaLimit > 0.f &&
+             group->mSurfaceArea > RenderAutoHideSurfaceAreaLimit * llmax(group->mObjectBoxSize, 10.f)))
+        {
+            continue;
+        }
+        if (group->hasState(LLSpatialGroup::NEW_DRAWINFO) && group->hasState(LLSpatialGroup::GEOM_DIRTY))
+        {
+            group->rebuildGeom();
+        }
+        for (LLSpatialGroup::draw_map_t::iterator j = group->mDrawMap.begin(); j != group->mDrawMap.end(); ++j)
+        {
+            if (!hasRenderType(j->first))
+            {
+                continue;
+            }
+            for (LLSpatialGroup::drawmap_elem_t::iterator k = j->second.begin(); k != j->second.end(); ++k)
+            {
+                sCull->pushDrawInfo(j->first, *k);
+            }
+        }
+    }
+    for (LLSpatialGroup::sg_vector_t::iterator iter = mMeshDirtyGroup.begin(); iter != mMeshDirtyGroup.end(); ++iter)
+    {
+        (*iter)->rebuildMesh();
+    }
+    mMeshDirtyGroup.clear();
+    // </ID>
 }
 
 void LLPipeline::fsShadowSharedSortEnd()
