@@ -389,6 +389,8 @@ int earlyInit(int argc, char** argv)
     mkdirP(s_base_dir + "/avatars");
     setenv(user_dir_var.c_str(), run_dir.c_str(), 1);
 
+    // SDL3 reads SDL_VIDEO_DRIVER before SDL_VIDEODRIVER, and the launcher exports x11 in both on NVIDIA.
+    setenv("SDL_VIDEO_DRIVER", "offscreen", 1);
     setenv("SDL_VIDEODRIVER", "offscreen", 1);
     setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
     setenv("GALLIUM_DRIVER", "llvmpipe", 1);
