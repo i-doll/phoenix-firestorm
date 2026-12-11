@@ -12,6 +12,7 @@ uniform float id_layer_base[4];
 uniform float id_layer_top[4];
 uniform float id_planet_radius;
 uniform vec3  id_camera_global;
+uniform mat4  id_eye_to_world;
 uniform int   id_light_steps;
 uniform float sky_hdr_scale;
 uniform int   classic_mode;
@@ -121,14 +122,18 @@ float idHeightFraction(float alt)
     return 0.5;
 }
 
-// The haze the deferred haze pass would put in front of a point at pos_eye.
+// The haze in front of a point at pos_eye. calcAtmosphericVars caps the haze at max_y of height along
+// its y axis, so it gets the point in the sky's frame, world space with y up (as lightnorm): in eye space
+// that cap missed every far cloud near the middle of the screen, which drowned in a dark band of haze.
 void idHaze(vec3 pos_eye, vec3 light_eye, out vec3 add, out float att)
 {
     vec3 sunlit;
     vec3 amblit;
     vec3 additive;
     vec3 atten;
-    calcAtmosphericVarsLinear(pos_eye, vec3(0.0, 0.0, 1.0), light_eye, sunlit, amblit, additive, atten);
+    vec3 pos_w = mat3(id_eye_to_world) * pos_eye;
+    vec3 light_w = mat3(id_eye_to_world) * light_eye;
+    calcAtmosphericVarsLinear(pos_w.yzx, vec3(0.0, 1.0, 0.0), light_w.yzx, sunlit, amblit, additive, atten);
     add = srgb_to_linear(additive * 2.0) * sky_hdr_scale;
     att = atten.r;
 }
