@@ -4,6 +4,7 @@
 *.bmp binary
 *.BMP binary
 *.dds binary
+*.rgba binary
 *.gif binary
 *.icns binary
 *.ico binary

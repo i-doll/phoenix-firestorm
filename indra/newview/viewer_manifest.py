@@ -114,6 +114,9 @@ class ViewerManifest(LLManifest,FSViewerManifest):
                 # Tony McMapface tone mapping LUT (48^3 R9G9B9E5 volume)
                 self.path("tony_mc_mapface.dds")
 
+                # <ID> Nubis voxel cloud noise (128^3 RGBA8)
+                self.path("nubis_cloud_noise_128.rgba")
+
                 # include the entire shaders directory recursively
                 self.path("shaders")
                 # include the extracted list of contributors
