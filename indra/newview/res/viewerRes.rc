@@ -58,10 +58,15 @@ END
 //IDI_LL_ICON             ICON                    "firestorm_icon.ico"
 //IDI_LCD_LL_ICON         ICON                    "firestorm_icon.ico"
 //IDI_LL_ICON_SMALL       ICON                    "firestorm_icon.ico"
-IDI_LL_ICON             ICON                    "trishstorm_icon.ico"
-IDI_LCD_LL_ICON         ICON                    "trishstorm_icon.ico"
-IDI_LL_ICON_SMALL       ICON                    "trishstorm_icon.ico"
+//IDI_LL_ICON             ICON                    "trishstorm_icon.ico"
+//IDI_LCD_LL_ICON         ICON                    "trishstorm_icon.ico"
+//IDI_LL_ICON_SMALL       ICON                    "trishstorm_icon.ico"
 // </FS:Trish>
+// <ID> Idyll icon: the build copies it into firestorm_icon.ico from icons/<channel>
+IDI_LL_ICON             ICON                    "firestorm_icon.ico"
+IDI_LCD_LL_ICON         ICON                    "firestorm_icon.ico"
+IDI_LL_ICON_SMALL       ICON                    "firestorm_icon.ico"
+// </ID>
 
 /////////////////////////////////////////////////////////////////////////////
 //
