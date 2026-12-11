@@ -51,6 +51,7 @@ uniform int   sun_up_factor;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+bool isFarDepth(float d);
 vec3 clampHDRRange(vec3 color);
 
 const float ID_MAX_DIST = 160000.0;
@@ -292,7 +293,7 @@ void main()
     vec2 tc = (cell + 0.5) / id_march_grid;
     vec2 px = 1.0 / id_march_grid;
     float depth = getDepth(tc);
-    float scene_center = depth >= 1.0 ? ID_MAX_DIST : length(getPositionWithDepth(tc, depth).xyz);
+    float scene_center = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(tc, depth).xyz);
 
     mat3 eye_to_world = mat3(id_eye_to_world);
     vec3 light_eye = normalize((sun_up_factor == 1) ? sun_dir : moon_dir);
@@ -317,7 +318,7 @@ void main()
     {
         vec2 stc = samples > 1 ? tc + ID_SS_OFFSETS[k] * px : tc;
         vec3 dir_eye = normalize(getPositionWithDepth(stc, 0.5).xyz);
-        float scene_t = depth >= 1.0 ? ID_MAX_DIST : length(getPositionWithDepth(stc, depth).xyz);
+        float scene_t = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(stc, depth).xyz);
 
         vec3 s_scatter;
         float s_trans;

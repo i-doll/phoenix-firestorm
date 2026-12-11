@@ -28,6 +28,7 @@ uniform ivec2 id_march_offset;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+bool isFarDepth(float d);
 
 const float ID_MAX_DIST = 160000.0;
 const float ID_NO_CLOUD = 1e8;
@@ -61,7 +62,7 @@ void main()
     vec2 uv = (vec2(p) + 0.5) / id_march_grid;
     float depth = getDepth(uv);
     vec3 dir = normalize(getPositionWithDepth(uv, 0.5).xyz);
-    float scene_t = depth >= 1.0 ? ID_MAX_DIST : length(getPositionWithDepth(uv, depth).xyz);
+    float scene_t = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(uv, depth).xyz);
 
     // This frame's samples around the block, restricted to those that saw the same surface, so
     // neither the fallback nor the clamp carries cloud across a depth edge.
@@ -120,7 +121,7 @@ void main()
     {
         // The scene distance this pixel had from last frame's camera. The march clips at the
         // scene, so history texels marched against another surface are left out.
-        float last_scene_t = depth >= 1.0 ? ID_MAX_DIST : length((id_reproject * vec4(dir * scene_t, 1.0)).xyz);
+        float last_scene_t = isFarDepth(depth) ? ID_MAX_DIST : length((id_reproject * vec4(dir * scene_t, 1.0)).xyz);
 
         ivec2 hist_max = textureSize(idCloudHistory, 0) - 1;
         vec2 f = puv * id_march_grid - 0.5;

@@ -26,6 +26,7 @@ uniform int   id_haze_compensate;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+bool isFarDepth(float d);
 void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten);
 vec3 srgb_to_linear(vec3 c);
 
@@ -42,7 +43,7 @@ void main()
     float trans = cloud.a;
     float depth = getDepth(tc);
 
-    if (id_haze_compensate != 0 && depth < 1.0)
+    if (id_haze_compensate != 0 && !isFarDepth(depth))
     {
         vec3 pos = getPositionWithDepth(tc, depth).xyz;
         if (waterPlane.w > 0.0 || dot(pos, waterPlane.xyz) + waterPlane.w > 0.0)

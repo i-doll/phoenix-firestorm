@@ -20,6 +20,7 @@ uniform vec2 id_march_grid;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+bool isFarDepth(float d);
 
 const float ID_MAX_DIST = 160000.0;
 
@@ -27,7 +28,7 @@ void main()
 {
     vec2 tc = vary_fragcoord.xy;
     float depth = getDepth(tc);
-    float scene_t = depth >= 1.0 ? ID_MAX_DIST : length(getPositionWithDepth(tc, depth).xyz);
+    float scene_t = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(tc, depth).xyz);
 
     ivec2 size = textureSize(idCloudScene, 0);
     vec2 f = tc * id_march_grid - 0.5;
