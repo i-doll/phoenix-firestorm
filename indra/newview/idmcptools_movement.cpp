@@ -1488,17 +1488,17 @@ namespace
         return gAgent.getAutoPilot() && gAgent.getAutoPilotBehaviorName() == "Sit";
     }
 
-    // Done when the avatar sits on the target linkset (on the requested link, if
-    // one was given). Starting on that linkset, the seat or the spot must change.
+    // Done when the avatar sits on the target linkset. The viewer can't tell which
+    // link's sit target the region used: the seated avatar hangs off the root.
+    // Starting on that linkset, the seat or the spot must change.
     class SitJob : public idmcp_obj::Job
     {
     public:
-        SitJob(const IDMCPCallPtr& call, LLViewerObject* prim, bool want_link)
+        SitJob(const IDMCPCallPtr& call, LLViewerObject* prim)
             : Job(call, SIT_WALK_WAIT_SECS + 5.0),
               mStart(LLTimer::getTotalSeconds()),
               mRootId(prim->getRootEdit()->getID()),
-              mPrimId(prim->getID()),
-              mWantLink(want_link)
+              mPrimId(prim->getID())
         {
             ++g_sits_in_flight;
             if (LLViewerObject* seat = agent_seat())
@@ -1545,10 +1545,6 @@ namespace
                 if (!seat)
                     msg = (isAgentAvatarValid() && gAgentAvatarp->isSitting()) ? "the sit didn't land: you are sitting on the ground"
                                                                                : "the sit didn't land: you are not sitting";
-                else if (seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId)
-                    msg = llformat("the sit didn't land on link %d: you are on link %d (seat_id %s)",
-                                   idmcp_obj::linkNumberOf(gObjectList.findObject(mPrimId)),
-                                   idmcp_obj::linkNumberOf(seat), seat->getID().asString().c_str());
                 else
                     msg = "the sit didn't land: you are seated on another object (seat_id " + seat->getID().asString() + ")";
                 fail(IDMCP_ERR_TIMEOUT, msg, std::move(data));
@@ -1564,8 +1560,7 @@ namespace
     private:
         bool on_target(LLViewerObject* seat) const
         {
-            return seat && seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId
-                && (!mWantLink || seat->getID() == mPrimId);
+            return seat && seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId;
         }
 
         bool moved(LLViewerObject* seat) const
@@ -1583,8 +1578,6 @@ namespace
             if (seat)
             {
                 o["seat_id"] = seat->getID().asString();
-                if (seat->getRootEdit() && seat->getRootEdit()->getID() == mRootId)
-                    o["link"] = idmcp_obj::linkNumberOf(seat);
             }
             if (mWasOnLinkset) o["moved"] = seat && moved(seat);
             o["walked"] = mWalked;
@@ -1600,7 +1593,6 @@ namespace
         F64       mLastPilot = 0.0;
         LLUUID    mRootId;
         LLUUID    mPrimId;
-        bool      mWantLink;
         bool      mWasOnLinkset = false;
         LLUUID    mStartSeatId;
         LLVector3 mStartLocal;
@@ -2068,11 +2060,11 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
         t.name = "movement.sit";
         t.description =
             "Sit your avatar on an in-world object ({\"object_id\"} UUID, loaded in range), "
-            "optionally on {\"link\"} N of its linkset and at a spot: {\"offset\"}:[x,y,z] in "
+            "optionally clicking {\"link\"} N of its linkset (the region picks which sit target you get, and the viewer can't see which link that is) and at a spot: {\"offset\"}:[x,y,z] in "
             "the prim's own frame or {\"position\"}:[x,y,z] in region metres. Also switches "
             "seats while seated. {\"ground\":true} without an object sits on the ground, "
             "walking to {\"position\"} first when given. Waits up to 5s, or 30s when the "
-            "avatar walks to the seat, and returns {sitting, on_target, object_id, seat_id, link, walked}, "
+            "avatar walks to the seat, and returns {sitting, on_target, object_id, seat_id, walked}, "
             "plus {moved} when you were already on that object or {ground} for ground sits. "
             "Errors with where you are when the sit doesn't land on the target. "
             "Blocked by RLV @sit, @unsit, @standtp, @sittp and @fartouch.";
@@ -2180,7 +2172,7 @@ void idmcp_register_movement_tools(IDMCPToolRegistry& reg)
                 gRlvHandler.setSitSource(gAgent.getPositionGlobal());
             }
 
-            auto job = std::make_shared<SitJob>(call, prim, link > 0);
+            auto job = std::make_shared<SitJob>(call, prim);
 
             gMessageSystem->newMessageFast(_PREHASH_AgentRequestSit);
             gMessageSystem->nextBlockFast(_PREHASH_AgentData);
