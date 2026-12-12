@@ -3905,7 +3905,11 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
         mDrawable->movePartition();
 
         //force a move if sitting on an active object
-        if (getParent() && ((LLViewerObject*) getParent())->mDrawable->isActive())
+        // <ID> RenderDelayCreation can leave the seat without a drawable for a few frames
+        //if (getParent() && ((LLViewerObject*) getParent())->mDrawable->isActive())
+        LLViewerObject* seat = (LLViewerObject*) getParent();
+        if (seat && seat->mDrawable.notNull() && seat->mDrawable->isActive())
+        // </ID>
         {
             gPipeline.markMoved(mDrawable, true);
         }
