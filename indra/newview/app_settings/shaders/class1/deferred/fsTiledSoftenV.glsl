@@ -46,12 +46,17 @@ void setAtmosAttenuation(vec3 c);
 void setAdditiveColor(vec3 c);
 #endif
 
+// Pixels per tile: FS_TILE_SIZE in fstiledsoften.cpp, which the classify compute shader is built with
+#ifndef FS_TILE_SIZE
+#define FS_TILE_SIZE 16
+#endif
+
 void main()
 {
     uint packed_tile = texelFetch(fs_tile_list, fs_tile_base + gl_InstanceID).r;
     vec2 tile = vec2(float(packed_tile & 0xFFFFu), float(packed_tile >> 16));
     // the screen's last row and column of tiles stop at its edge
-    vec2 px = min((tile + position.xy) * 16.0, fs_tile_target);
+    vec2 px = min((tile + position.xy) * float(FS_TILE_SIZE), fs_tile_target);
 
     vec4 pos = vec4(px / fs_tile_target * 2.0 - 1.0, 0.0, 1.0);
     gl_Position = pos;

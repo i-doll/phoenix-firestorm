@@ -29,9 +29,9 @@
 // mirrored depth and the winning source pixel). They only grow: dynamic resolution and snapshots change the staged
 // scene's size often, and both shaders address them with texelFetch inside fs_ppr_size, the size in use, so a
 // larger image serves as is. They shrink once the size in use has stayed well below theirs for a while.
-// The source image is read by the water's SSR program through usampler2D fs_ppr_source on texture unit 46, outside what LLRender tracks; the compute pass reads the depth on
-// unit 47. Both are bound here and the active unit put back. Other raw-unit features use 40 to 45 (fsvboit.cpp
-// 40 and 41).
+// The source image is read by the water's SSR program through usampler2D fs_ppr_source on texture unit 46, outside
+// what LLRender tracks; the compute pass reads the depth on unit 47. Both are bound here and the active unit put back.
+// The other raw units are listed in fsaerialperspective.cpp.
 
 #include "llviewerprecompiledheaders.h"
 
@@ -313,9 +313,12 @@ namespace FSWaterPPR
         sBuilt = false;
     }
 
-    void releaseTargets()
+    void releaseIfOff()
     {
-        release_images();
+        if ((sKey || sSource) && !enabled())
+        {
+            release_images();
+        }
     }
 
     void releaseGL()

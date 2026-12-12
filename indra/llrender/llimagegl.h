@@ -41,6 +41,7 @@
 #include "workqueue.h"
 #include <unordered_set>
 #include <memory> // <FS:Trish/>
+#include <atomic> // <FS:Trish/>
 #include "fstextureupload.h" // <FS:Trish/> FSTextureUpload::Staged
 
 #define LL_IMAGEGL_THREAD_CHECK 0 //set to 1 to enable thread debugging for ImageGL
@@ -130,6 +131,14 @@ public:
     // Before changing this image's texture in place: if it is locked, move to a fresh texture (a copy of the
     // current levels when copy_contents), bound on unit 0 and then on bind_unit. True when it moved.
     bool fsMakeWritable(bool copy_contents, S32 bind_unit = 0);
+    // Main thread, FSVRAMPagingRecovery (newview/fsvrampaging.cpp): moves this texture to fresh storage with its levels
+    // copied on the GPU (no decode, no CPU copy), locked or not, so it is allocated where the OS has room now: back
+    // in video memory after the OS paged it out to system memory. Only what fsMakeWritable can copy (a GPU-compressed
+    // texture, or an uncompressed 2D one). False when it didn't move.
+    bool fsRelocate();
+private:
+    bool fsMoveStorage(bool copy_contents, S32 bind_unit, bool for_lock); // fsMakeWritable's and fsRelocate's move
+public:
     // Whether a change in place could go ahead now without waiting for the render thread: false when this
     // texture is locked and no fresh texture is ready for it to move to (one is requested; try a frame later)
     bool fsCanMoveNow() const;
@@ -178,6 +187,9 @@ public:
     bool fsIsCompressed()                       { return isCompressed(); }
     F32 mFSNoBindlessUntil = 0.f;               // sLastFrameTime until which it gets no handle
     U8 mFSMoves = 0;                            // times it moved off a locked texture
+    // Texture thread uploads (createGLTexture off the main thread) between their change of size and discard level
+    // and the main thread's syncTexName: mTexName is still the old texture then, so fsRelocate leaves it alone
+    std::atomic<U16> mFSThreadUploads{ 0 };
     // </FS:Trish>
     // <FS:Trish> FSRenderTextureCompress (newview/fsrender/textures/fstexturecompress.cpp): after a texture gets new
     // pixels it may be encoded on the GPU into a BC texture of its own, which then replaces its GL texture. The image's
@@ -263,7 +275,10 @@ public:
 
     // wait for gl commands to finish on current thread and push
     // a lambda to main thread to swap mNewTexName and mTexName
-    void syncToMainThread(LLGLuint new_tex_name);
+    // <FS:Trish> fs_counted: createGLTexture's upload, counted in mFSThreadUploads until the name is swapped
+    //void syncToMainThread(LLGLuint new_tex_name);
+    void syncToMainThread(LLGLuint new_tex_name, bool fs_counted = false);
+    // </FS:Trish>
 
     // Read back a raw image for this discard level, if it exists
     bool readBackRaw(S32 discard_level, LLImageRaw* imageraw, bool compressed_ok) const;

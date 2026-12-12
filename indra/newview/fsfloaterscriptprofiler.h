@@ -98,6 +98,7 @@ private:
 
     LLScrollListCtrl*       mList = nullptr;
     LLTextBox*              mStatus = nullptr;
+    std::string             mStatusShown;   // last text set on mStatus: setText lays the text out again
 };
 // </FS:Trish>
 

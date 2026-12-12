@@ -926,10 +926,10 @@ void FSMassObjectEdit::useSelectedSource()
     mSourceList->deleteAllItems();
     mSourceItems.clear();
     LLCoros::instance().launch("FSMassObjectEdit::fetchSourceInventory",
-        boost::bind(&FSMassObjectEdit::fetchSourceInventoryCoro, this, mSourceObjectID));
+        boost::bind(&FSMassObjectEdit::fetchSourceInventoryCoro, this, mSourceObjectID, ++mSourceFetchGen));
 }
 
-void FSMassObjectEdit::fetchSourceInventoryCoro(LLUUID source_id)
+void FSMassObjectEdit::fetchSourceInventoryCoro(LLUUID source_id, U32 generation)
 {
     // <FS:Trish> The window can close during the wait (closing destroys it): nothing of it is touched after
     //LLUUID pump_id = LLUUID::generateNewID();
@@ -939,7 +939,8 @@ void FSMassObjectEdit::fetchSourceInventoryCoro(LLUUID source_id)
     LLInventoryObject::object_list_t inventory;
     //if (!fetchInventory(object, pump, inventory))
     const bool fetched = fetchInventory(object, inventory);
-    if (handle.isDead() || source_id != mSourceObjectID) // closed, or another source chosen meanwhile
+    // Closed, or another fetch started meanwhile (even for the same prim: both would add the rows)
+    if (handle.isDead() || source_id != mSourceObjectID || generation != mSourceFetchGen)
     {
         return;
     }
@@ -1489,9 +1490,15 @@ void FSMassObjectEdit::beginOperation(Operation operation)
     }
     else
     {
+        // Each item once, even if the list somehow holds duplicate rows
+        std::set<LLUUID> seen;
         for (LLScrollListItem* row : mSourceList->getAllSelected())
         {
-            source_items.push_back(row->getValue().asUUID());
+            const LLUUID id = row->getValue().asUUID();
+            if (seen.insert(id).second)
+            {
+                source_items.push_back(id);
+            }
         }
     }
     if (targets.empty() || (source_items.empty() && delete_keys.empty()))

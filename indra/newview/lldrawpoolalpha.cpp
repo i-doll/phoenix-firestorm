@@ -57,6 +57,7 @@
 #include "fsrender/environment/fsfoginterior.h" // <FS:Trish/> height fog kept out of interiors
 #include "fsrender/environment/fsaerialperspective.h" // <FS:Trish/> FSRenderAerialPerspectiveLUT
 #include "fsrender/gpudriven/fsgpudrivenalpha.h" // <FS:Trish/> FSPerfGPUDrivenAlpha
+#include "fsrender/gbuffer/fstagdepth.h" // <FS:Trish/> FSNameTagIgnoreAlpha: opaque alpha cores hide name tags
 #include "fsrender/transparency/fsparticlerender.h" // <FS:Trish/> particle draws: cheap lighting, early-out, GPU timings
 #include "fsrender/transparency/fsavataralpha.h" // <FS:Trish/> FSRenderCheapAvatarAlpha
 #include "fsrender/gbuffer/fsvrs.h" // <FS:Trish/> FSRenderVRSRiggedAlpha
@@ -617,7 +618,9 @@ void LLDrawPoolAlpha::setWBOITOutput(S32 output)
     static LLStaticHashedString fs_wboit("fs_wboit");
     const bool vboit = output == FSVBOIT::OUTPUT_SPLAT || output == FSVBOIT::OUTPUT_VBOIT; // <FS:Trish/>
 
-    std::vector<LLGLSLShader*> shaders = { simple_shader, fullbright_shader, pbr_shader };
+    // kept between calls (cleared, not freed): these run several times per alpha pass
+    static std::vector<LLGLSLShader*> shaders;
+    shaders.assign({ simple_shader, fullbright_shader, pbr_shader });
     for (U32 i = 0; i < LLMaterial::SHADER_COUNT; ++i)
     {
         if ((i & 0x3) == LLMaterial::DIFFUSE_ALPHA_MODE_BLEND)
@@ -633,7 +636,8 @@ void LLDrawPoolAlpha::setWBOITOutput(S32 output)
 
     // <FS:Trish> FSRenderAlphaVBOIT: FSPerfGPUDrivenAlpha's copies, of the splat programs for the splat (the rigged ones
     // only in the hybrid OIT, whose fringe they may draw, as the stock rigged variants above)
-    std::vector<LLGLSLShader*> gdd;
+    static std::vector<LLGLSLShader*> gdd;
+    gdd.clear();
     if (splat)
     {
         fsGDDAlphaSplatPrograms(gdd);
@@ -768,7 +772,9 @@ void LLDrawPoolAlpha::setGlassUniforms(S32 mode)
     static LLStaticHashedString fs_glass_zproj("fs_glass_zproj");
     static LLStaticHashedString fs_glass_scene_depth("fs_glass_scene_depth");
 
-    std::vector<LLGLSLShader*> shaders = { simple_shader, fullbright_shader, pbr_shader };
+    // kept between calls (cleared, not freed): these run several times per alpha pass
+    static std::vector<LLGLSLShader*> shaders;
+    shaders.assign({ simple_shader, fullbright_shader, pbr_shader });
     for (U32 i = 0; i < LLMaterial::SHADER_COUNT; ++i)
     {
         if ((i & 0x3) == LLMaterial::DIFFUSE_ALPHA_MODE_BLEND)
@@ -776,7 +782,8 @@ void LLDrawPoolAlpha::setGlassUniforms(S32 mode)
             shaders.push_back(&gDeferredMaterialProgram[i]);
         }
     }
-    std::vector<LLGLSLShader*> programs;
+    static std::vector<LLGLSLShader*> programs;
+    programs.clear();
     for (LLGLSLShader* shader : shaders)
     {
         programs.push_back(shader);
@@ -1033,6 +1040,15 @@ void LLDrawPoolAlpha::renderCorePrepass(bool vboit_only)
     {
         forwardRender(false);
     }
+    // FSNameTagIgnoreAlpha: the rigged cores once more, into the UI's copy of the depth before alpha, so a name tag
+    // behind fully opaque rigged alpha (a head's BOM skin worn with an alpha layer, a solid hair cap) is hidden as
+    // behind the opaque body; see-through hair still doesn't cut into it (fstagdepth.h)
+    if (rigged && FSTagDepth::beginCores(gPipeline))
+    {
+        LL_PROFILE_GPU_ZONE("alpha tag depth cores");
+        forwardRender(true);
+        FSTagDepth::endCores();
+    }
     mHairPass = pass;
 }
 
@@ -1072,7 +1088,9 @@ void LLDrawPoolAlpha::setHairUniforms(F32 threshold, bool reset)
     static LLStaticHashedString fs_hair_pass("fs_hair_pass");
     static LLStaticHashedString fs_hair_cut("fs_hair_cut");
 
-    std::vector<LLGLSLShader*> shaders = { simple_shader, fullbright_shader, pbr_shader };
+    // kept between calls (cleared, not freed): these run several times per alpha pass
+    static std::vector<LLGLSLShader*> shaders;
+    shaders.assign({ simple_shader, fullbright_shader, pbr_shader });
     for (U32 i = 0; i < LLMaterial::SHADER_COUNT; ++i)
     {
         if ((i & 0x3) == LLMaterial::DIFFUSE_ALPHA_MODE_BLEND)
@@ -1104,7 +1122,8 @@ void LLDrawPoolAlpha::setHairUniforms(F32 threshold, bool reset)
 
     // FSPerfGPUDrivenAlpha: its copies of all of these, rigged or not, and of their splat programs. A run sets the
     // pass at its program's bind (renderAlpha); here the threshold, and back to stock output.
-    std::vector<LLGLSLShader*> gdd;
+    static std::vector<LLGLSLShader*> gdd;
+    gdd.clear();
     fsGDDAlphaPrograms(gdd);
     fsGDDAlphaSplatPrograms(gdd);
     for (LLGLSLShader* variant : gdd)
@@ -1346,7 +1365,7 @@ void LLDrawPoolAlpha::renderDebugAlpha()
         renderAlphaHighlight();
 
         pushUntexturedBatches(LLRenderPass::PASS_ALPHA_MASK);
-        pushUntexturedBatches(LLRenderPass::PASS_ALPHA_INVISIBLE);
+        //pushUntexturedBatches(LLRenderPass::PASS_ALPHA_INVISIBLE); // <FS:Trish/> [secondlife/viewer#2937] Moved to the green invisible highlight below
 
         // Material alpha mask
         gGL.diffuseColor4f(0, 0, 1, 1);
@@ -1357,8 +1376,11 @@ void LLDrawPoolAlpha::renderDebugAlpha()
         pushUntexturedBatches(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK);
         pushUntexturedBatches(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK);
 
+        // <FS:Trish> [secondlife/viewer#2937] Fully transparent faces show in green, like invisiprims
         gGL.diffuseColor4f(0, 1, 0, 1);
         pushUntexturedBatches(LLRenderPass::PASS_INVISIBLE);
+        pushUntexturedBatches(LLRenderPass::PASS_ALPHA_INVISIBLE);
+        // </FS:Trish>
         // <FS:Beq> FIRE-32132 et al. Allow rigged mesh transparency highlights to be toggled
         if (sShowDebugAlphaRigged)
         {
@@ -1366,7 +1388,7 @@ void LLDrawPoolAlpha::renderDebugAlpha()
         gHighlightProgram.mRiggedVariant->bind();
         gGL.diffuseColor4f(0, 1, 0, 1);// <FS:Beq/> FIRE-32132 et al. (can plain PASS_ALPHA_MASK_RIGGED exist?) paint it green if so.
         pushRiggedBatches(LLRenderPass::PASS_ALPHA_MASK_RIGGED, false);
-        pushRiggedBatches(LLRenderPass::PASS_ALPHA_INVISIBLE_RIGGED, false);
+        //pushRiggedBatches(LLRenderPass::PASS_ALPHA_INVISIBLE_RIGGED, false); // <FS:Trish/> [secondlife/viewer#2937] Moved to the green invisible highlight below
 
         // Material alpha mask
         gGL.diffuseColor4f(0, 1, 1, 1);// <FS:Beq/> FIRE-32132 et al. Allow rigged mesh transparency highlights to be toggled
@@ -1379,6 +1401,7 @@ void LLDrawPoolAlpha::renderDebugAlpha()
 
         gGL.diffuseColor4f(0, 1, 0, 1);
         pushRiggedBatches(LLRenderPass::PASS_INVISIBLE_RIGGED, false);
+        pushRiggedBatches(LLRenderPass::PASS_ALPHA_INVISIBLE_RIGGED, false); // <FS:Trish/> [secondlife/viewer#2937] With the other invisible faces
         // <FS:Beq> FIRE-32132 et al. Allow rigged mesh transparency highlights to be toggled
         }
         // </FS:Beq>
@@ -1723,11 +1746,12 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged, EWBOIT
     // and SSR uniforms again (and rebind the probe uniform buffer); they don't change within a
     // pass, so a program gets them once here and only its textures afterwards. The switch back after
     // a group's glow pass waits for the next draw, which often wants another program anyway.
-    std::vector<LLGLSLShader*> fs_pass_programs;    // fully bound in this pass
+    static std::vector<LLGLSLShader*> fs_pass_programs;    // fully bound in this pass (kept between passes, cleared)
+    fs_pass_programs.clear();
     LLGLSLShader* fs_glow_return = nullptr;         // the program the glow pass interrupted
-    // The glow pass of a soft particle group put the scene depth on the first unit past the glow
-    // program's own (FSSoftParticles::apply), which the interrupted program samples too: its
-    // textures must go back on their units, not only the program
+    // The glow pass of a soft particle group puts the scene depth on the last texture unit (FSSoftParticles::apply),
+    // past every alpha program's own samplers. Only an interrupted program whose samplers reach that unit would need
+    // its textures back on their units, not only the program (set where the glow pass ends).
     bool fs_glow_rebind = false;
     auto fs_bind_program = [&](LLGLSLShader& shader)
     {
@@ -2560,7 +2584,11 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged, EWBOIT
                 if (lastShader && rebind)
                 {
                     fs_glow_return = lastShader;
-                    fs_glow_rebind = sFSSoftGroup && !emissives.empty(); // renderEmissives bound the soft particle depth
+                    // renderEmissives bound the soft particle depth, on the last unit (as FSSoftParticles::apply
+                    // picks it): a full rebind only when the interrupted program's own samplers reach that unit
+                    //fs_glow_rebind = sFSSoftGroup && !emissives.empty();
+                    const S32 fs_soft_unit = llmin(gGLManager.mNumTextureImageUnits, (S32)LL_NUM_TEXTURE_LAYERS) - 1;
+                    fs_glow_rebind = sFSSoftGroup && !emissives.empty() && lastShader->mActiveTextureChannels > fs_soft_unit;
                 }
                 // </FS:Trish>
                 } // <FS:Trish/>

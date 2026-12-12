@@ -582,7 +582,6 @@ namespace
             texels.resize((size_t)res * (size_t)res * 4);
             sMask->bindTarget();
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            glPixelStorei(GL_PACK_ALIGNMENT, 4);
             glReadPixels(0, 0, res, res, GL_RGBA, GL_FLOAT, texels.data());
             sMask->flush();
             countTexels(texels, solid, line, shallow);
@@ -608,7 +607,6 @@ namespace
             glBindBuffer(GL_PIXEL_PACK_BUFFER, sCountPBO);
         }
         sMask->bindTarget();
-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
         glReadPixels(0, 0, res, res, GL_RGBA, GL_FLOAT, nullptr);
         sMask->flush();
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);

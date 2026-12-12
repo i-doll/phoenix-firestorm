@@ -1917,7 +1917,11 @@ void LLFloaterPreference::onClickBrowseCrashLogs()
 }
 void LLFloaterPreference::onClickBrowseSettingsDir()
 {
-    gViewerWindow->getWindow()->openFile(gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS,""));
+    // <FS:Trish> [FIRE-33580] Open the viewer's top settings folder, which holds user_settings and the
+    // per-account folders, so support can point users at either without "go up one folder"
+    //gViewerWindow->getWindow()->openFile(gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS,""));
+    gViewerWindow->getWindow()->openFile(gDirUtilp->getOSUserAppDir());
+    // </FS:Trish>
 }
 void LLFloaterPreference::onClickBrowseChatLogDir()
 {

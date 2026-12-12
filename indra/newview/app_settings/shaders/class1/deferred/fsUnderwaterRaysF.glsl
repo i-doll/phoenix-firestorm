@@ -43,34 +43,35 @@ float getDepth(vec2 pos_screen);
 bool isFarDepth(float d);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 
-// Lit (1) or shadowed (0) at a view space position, as in fsSunRaysF
-float sunVisibility(vec3 pos)
+// The march samples view_dir * t, so shadow map positions are linear in t, as in fsSunRaysF
+vec4 cascade_step[4];   // shadow_matrix[i] * vec4(view_dir, 0.0)
+
+// Lit (1) or shadowed (0) at view_dir * t, dist in front of the camera, as in fsSunRaysF
+float sunVisibility(float t, float dist)
 {
-    float dist = -pos.z;
-    vec4 p = vec4(pos, 1.0);
     vec4 lpos;
     float vis = 1.0;
     if (dist < shadow_clip.x)
     {
-        lpos = shadow_matrix[0] * p;
+        lpos = shadow_matrix[0][3] + cascade_step[0] * t;
         lpos.xyz /= lpos.w;
         vis = texture(shadowMap0, vec3(lpos.xy, lpos.z + shadow_bias));
     }
     else if (dist < shadow_clip.y)
     {
-        lpos = shadow_matrix[1] * p;
+        lpos = shadow_matrix[1][3] + cascade_step[1] * t;
         lpos.xyz /= lpos.w;
         vis = texture(shadowMap1, vec3(lpos.xy, lpos.z + shadow_bias));
     }
     else if (dist < shadow_clip.z)
     {
-        lpos = shadow_matrix[2] * p;
+        lpos = shadow_matrix[2][3] + cascade_step[2] * t;
         lpos.xyz /= lpos.w;
         vis = texture(shadowMap2, vec3(lpos.xy, lpos.z + shadow_bias));
     }
     else if (dist < shadow_clip.w)
     {
-        lpos = shadow_matrix[3] * p;
+        lpos = shadow_matrix[3][3] + cascade_step[3] * t;
         lpos.xyz /= lpos.w;
         vis = texture(shadowMap3, vec3(lpos.xy, lpos.z + shadow_bias));
     }
@@ -124,9 +125,17 @@ void main()
     float anim = fs_caustic_params.z;
     float cells = fs_caustic_params.y;
 
+    // Steps as in fsSunRaysF: quadratic spacing, each sample weighted by its whole stratum
     int steps = max(ray_steps, 1);
     float inv_steps = 1.0 / float(steps);
     float jitter = stepOffset(gl_FragCoord.xy);
+    for (int c = 0; c < 4; ++c)
+    {
+        cascade_step[c] = shadow_matrix[c] * vec4(view_dir, 0.0);
+    }
+    // The agent space position along the ray is linear in t too
+    vec2 xy_origin = fs_caustic_inv_view[3].xy;
+    vec2 xy_step = (mat3(fs_caustic_inv_view) * view_dir).xy;
 
     float scattered = 0.0;
     float optical_depth = 0.0;
@@ -135,8 +144,7 @@ void main()
     {
         float u = (float(i) + jitter) * inv_steps;
         float t = march_dist * u * u;
-        float dt = 2.0 * march_dist * u * inv_steps;
-        vec3 p = view_dir * t;
+        float dt = march_dist * float(2 * i + 1) * inv_steps * inv_steps;
         float below = max(cam_below - t * rise, 0.0);
 
         // Back toward the camera through the water in between
@@ -149,14 +157,14 @@ void main()
         // Where this point's sunlight came through the surface: the waves focused it into the
         // caustic web there, and that web, carried down along the sun's path, is the shafts.
         // The focus spreads with depth, so the shafts soften into even light further down.
-        vec2 xy = (fs_caustic_inv_view * vec4(p, 1.0)).xy + slide * below;
+        vec2 xy = xy_origin + xy_step * t + slide * below;
         vec2 cp = xy * cells;
         float c = fsCausticLayer(cp, anim) * 0.6
                 + fsCausticLayer(mat2(0.8, -0.6, 0.6, 0.8) * cp * 1.7 + vec2(3.1, 7.7), 2.0 * anim) * 0.4;
         float focus = ray_shafts * exp(-0.06 * below);
         float shaft = mix(1.0, 0.2 + 3.0 * c, focus);
 
-        scattered += sunVisibility(p) * sunlight * shaft * ray_density * exp(-optical_depth) * dt;
+        scattered += sunVisibility(t, view_dir.z * -t) * sunlight * shaft * ray_density * exp(-optical_depth) * dt;
     }
 
     float cos_theta = dot(view_dir, normalize(sun_dir));

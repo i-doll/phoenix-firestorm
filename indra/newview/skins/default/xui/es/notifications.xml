@@ -1998,6 +1998,8 @@ Se cambiarán miles de regiones, y se provocará un colapso en el espacio del se
 	</notification>
 	<notification label="Seleccionar estado" name="EstateTrustedExperienceAdd">
 		¿Añadir a la lista de claves solamente en este estado o en [ALL_ESTATES]?
+
+Advertencia: cualquiera que haya aceptado una experiencia clave puede entrar en el estado, aunque esté cerrado al público. Para que una experiencia solo pueda ejecutar scripts aquí sin abrir el estado, añádela a la lista de permitidos.
 		<usetemplate canceltext="Cancelar" name="yesnocancelbuttons" notext="Todos los estados" yestext="Este estado"/>
 	</notification>
 	<notification label="Seleccionar estado" name="EstateTrustedExperienceRemove">

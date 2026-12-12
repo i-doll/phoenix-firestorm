@@ -154,6 +154,7 @@ enum ERlvBehaviour {
     RLV_BHVR_WORLDSOUNDS,           // "worldsounds"
     RLV_BHVR_SOUNDOTHERS,           // "soundothers"
     RLV_BHVR_SOUNDSELF,             // "soundself"
+    RLV_BHVR_SENDGROUPNOTICE,       // "sendgroupnotice"
     // </FS:Trish>
     RLV_BHVR_SHOWPEOPLE,            // "showpeople"
     RLV_BHVR_SHOWHOVERTEXT,         // "showhovertext"
@@ -509,6 +510,7 @@ namespace RlvStringKeys
         /*inline*/ constexpr std::string_view PermissionTeleport = make_string_view("blocked_permteleport");
         /*inline*/ constexpr std::string_view RecvIm = make_string_view("blocked_recvim");
         /*inline*/ constexpr std::string_view RecvImRemote = make_string_view("blocked_recvim_remote");
+        /*inline*/ constexpr std::string_view SendGroupNotice = make_string_view("blocked_sendgroupnotice");
         /*inline*/ constexpr std::string_view SendIm = make_string_view("blocked_sendim");
         /*inline*/ constexpr std::string_view Share = make_string_view("blocked_share");
         /*inline*/ constexpr std::string_view ShareGeneric = make_string_view("blocked_share_generic");
@@ -528,6 +530,7 @@ namespace RlvStringKeys
         constexpr const char PermissionTeleport[] = "blocked_permteleport";
         constexpr const char RecvIm[] = "blocked_recvim";
         constexpr const char RecvImRemote[] = "blocked_recvim_remote";
+        constexpr const char SendGroupNotice[] = "blocked_sendgroupnotice";
         constexpr const char SendIm[] = "blocked_sendim";
         constexpr const char Share[] = "blocked_share";
         constexpr const char ShareGeneric[] = "blocked_share_generic";

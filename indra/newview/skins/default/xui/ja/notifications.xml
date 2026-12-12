@@ -2257,6 +2257,8 @@ https://community.secondlife.com/knowledgebase/%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%83
 	</notification>
 	<notification label="不動産を選択" name="EstateTrustedExperienceAdd">
 		この不動産のキーリストにのみ追加しますか、それとも[ALL_ESTATES]のキーリストに追加しますか？
+
+注意：キー体験を承諾した人は、一般公開されていない不動産にも入ることができます。不動産を開放せずに体験にスクリプトの実行だけを許可するには、代わりに許可リストに追加してください。
 		<usetemplate canceltext="キャンセル" notext="すべての不動産" yestext="この不動産" name="yesnocancelbuttons"/>
 	</notification>
 	<notification label="不動産を選択" name="EstateTrustedExperienceRemove">

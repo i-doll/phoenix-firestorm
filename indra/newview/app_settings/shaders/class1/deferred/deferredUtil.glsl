@@ -779,6 +779,7 @@ uniform float fs_ms_diffuse;         // <FS:Trish/> FSRenderMultiscatterDiffuse 
 uniform float fs_cone_spec_occ;      // <FS:Trish/> FSRenderConeSpecularOcclusion ? its strength : 0 (pbrIbl)
 uniform vec2 fs_smooth_terminator;   // <FS:Trish/> FSRenderSmoothTerminator ? (strength, length) : (0, 0.5) (fsSmoothTerminator)
 uniform float fs_diffuse_aa;         // <FS:Trish/> FSRenderDiffuseAA ? its strength : 0 (fsDiffuseContrib)
+uniform float fs_eon_diffuse;        // <FS:Trish/> FSRenderEONDiffuse ? its strength : 0 (fsDiffuseBase, pbrIbl)
 
 // Specular occlusion from ambient visibility (Lagarde and de Rousiers 2014, "Moving Frostbite to
 // PBR", listing 26).
@@ -876,6 +877,10 @@ void fsMultiscatterIbl(vec3 specularColor, vec2 brdf, vec3 irradiance, out vec3 
 #endif
 // </FS:Trish>
 
+// <FS:Trish> EON ambient scale, defined further down with the rest of the EON lobe
+vec3 fsEONAmbientScale(vec3 rho, float r, float NdotV);
+// </FS:Trish>
+
 // set colorDiffuse and colorSpec to the results of GLTF PBR style IBL
 void pbrIbl(vec3 diffuseColor,
             vec3 specularColor,
@@ -907,6 +912,12 @@ void pbrIbl(vec3 diffuseColor,
 #endif
     // Multi-bounce (see gtaoMultiBounce), as the classic branch of pbrBaseLight applies it
     diffuseOut = irradiance * diffuseColor * (gtaoMultiBounce(ao, diffuseColor) * kd);
+    // <FS:Trish> FSRenderEONDiffuse: the rough surface's own directional albedo under the probes
+    if (fs_eon_diffuse > 0.0)
+    {
+        diffuseOut *= mix(vec3(1.0), fsEONAmbientScale(diffuseColor, perceptualRough, nv), min(fs_eon_diffuse, 1.0));
+    }
+    // </FS:Trish>
     // <FS:Trish> The reflection's own visibility
     //specularOut = (radiance * FssEss + ms) * fsSpecularOcclusion(ao, nv, perceptualRough);
     // (not evaluated when FSRenderConeSpecularOcclusion at full strength replaces it entirely, below)
@@ -975,6 +986,60 @@ vec3 diffuse(PBRInfo pbrInputs)
     return pbrInputs.diffuseColor / M_PI;
 }
 
+// <FS:Trish> FSRenderEONDiffuse: the Energy-preserving Oren-Nayar model of Portsmouth, Kutz and Hill 2025 ("EON:
+// A practical energy-preserving rough diffuse BRDF", SIGGRAPH 2025 Physically Based Shading course; the OpenPBR
+// diffuse). The single-scattering lobe is Fujii's Oren-Nayar, which brightens rough surfaces towards back-lit
+// grazing light; the energy it loses to inter-reflection between the facets comes back as a multiple-scattering
+// lobe built so a white surface reflects exactly all of it. r is the material's perceptual roughness.
+//   s   = V.L - N.L N.V,  s/t = s / max(N.L, N.V) when s > 0, else s
+//   A   = 1 / (1 + c1 r)
+//   fss = albedo / pi  A (1 + r s/t)
+//   E(mu) = (1 + r G(mu) / pi) A, G a quartic fit in 1 - mu;  Eavg = A (1 + c2 r)
+//   rho_ms = albedo^2 Eavg / (1 - albedo (1 - Eavg))
+//   fms = rho_ms / pi (1 - E(N.L)) (1 - E(N.V)) / (1 - Eavg)
+const float FS_EON_C1 = 0.5 - 2.0 / (3.0 * M_PI);
+const float FS_EON_C2 = 2.0 / 3.0 - 28.0 / (15.0 * M_PI);
+
+// E_FON(mu, r): the directional albedo of the single-scattering lobe for a white surface
+float fsEONAlbedoSS(float mu, float r)
+{
+    float m = 1.0 - mu;
+    float g_over_pi = m * (0.0571085289 + m * (0.491881867 + m * (-0.332181442 + m * 0.0714429953)));
+    return (1.0 + r * g_over_pi) / (1.0 + FS_EON_C1 * r);
+}
+
+// The multiple-scattering albedo of the facets, per channel
+vec3 fsEONRhoMS(vec3 rho, float avg_ef)
+{
+    return rho * rho * avg_ef / max(vec3(1.0) - rho * (1.0 - avg_ef), vec3(1e-4));
+}
+
+vec3 fsEONDiffuse(vec3 rho, float r, float NdotL, float NdotV, float VdotL)
+{
+    float s = VdotL - NdotL * NdotV;
+    float s_over_t = s > 0.0 ? s / max(max(NdotL, NdotV), 1e-4) : s;
+    float af = 1.0 / (1.0 + FS_EON_C1 * r);
+    vec3 f_ss = rho * (1.0 / M_PI) * (af * (1.0 + r * s_over_t));
+    float avg_ef = af * (1.0 + FS_EON_C2 * r);
+    float ef_o = fsEONAlbedoSS(NdotV, r);
+    float ef_i = fsEONAlbedoSS(NdotL, r);
+    vec3 f_ms = fsEONRhoMS(rho, avg_ef) * (1.0 / M_PI) *
+                (max(1.0 - ef_o, 1e-7) * max(1.0 - ef_i, 1e-7) / max(1.0 - avg_ef, 1e-7));
+    return max(f_ss, vec3(0.0)) + f_ms;
+}
+
+// For image-based light: the surface's directional albedo over the albedo Lambert would give (the facets'
+// inter-reflection integrates to rho_ms (1 - E(N.V)), so the whole is rho E(N.V) + rho_ms (1 - E(N.V)))
+vec3 fsEONAmbientScale(vec3 rho, float r, float NdotV)
+{
+    float af = 1.0 / (1.0 + FS_EON_C1 * r);
+    float avg_ef = af * (1.0 + FS_EON_C2 * r);
+    float ef_o = fsEONAlbedoSS(clamp(NdotV, 0.0, 1.0), r);
+    vec3 ms_over_rho = rho * avg_ef / max(vec3(1.0) - rho * (1.0 - avg_ef), vec3(1e-4));
+    return vec3(ef_o) + ms_over_rho * (1.0 - ef_o);
+}
+// </FS:Trish>
+
 // <FS:Trish> FSRenderMultiscatterDiffuse: the multiple-scattering diffuse BRDF of Chan 2018 ("Material Advances in
 // Call of Duty: WWII"), their hand fit of a simulated BRDF of Lambertian microfacets on the GGX distribution, in
 // place of (1 - F) Lambert. Rough surfaces flatten and brighten towards grazing (a retroreflective bump), smooth
@@ -994,9 +1059,17 @@ vec3 diffuse(PBRInfo pbrInputs)
 // terminator with the light behind the viewer. At alpha 0 it is Lambert.
 //   f = albedo / pi (alpha (-0.55 + 0.19 / N.L) sqrt(1 - cos_k) + 1), cos_k = -V.L (V, L away from the surface)
 // N.L is floored before the division, as the caller multiplies by it again.
+// FSRenderEONDiffuse, when on, takes the place of the Proxima diffuse: both are a rough surface's answer to the
+// same question, and EON's also returns the energy the facets lose.
 vec3 fsDiffuseBase(PBRInfo pbrInputs, float VdotL)
 {
     vec3 lambert = diffuse(pbrInputs);
+    if (fs_eon_diffuse > 0.0)
+    {
+        vec3 eon = fsEONDiffuse(pbrInputs.diffuseColor, pbrInputs.perceptualRoughness,
+                                pbrInputs.NdotL, pbrInputs.NdotV, VdotL);
+        return mix(lambert, eon, min(fs_eon_diffuse, 1.0));
+    }
     if (fs_diffuse_aa <= 0.0)
     {
         return lambert;

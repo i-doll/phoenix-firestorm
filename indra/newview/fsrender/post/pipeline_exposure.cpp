@@ -28,6 +28,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/core/pipeline_internal.h"
+#include "fsrender/post/fsfsr.h"
 
 // ---- pipeline.cpp lines 10334-10854 (from apply_cube_face_rotation) ----
 
@@ -153,8 +154,12 @@ void LLPipeline::generateLuminance(LLRenderTarget* src, LLRenderTarget* dst)
         gLuminanceProgram.uniform1f(diffuse_luminance_scale_s, diffuse_luminance_scale);
         // <FS:Trish> FSRenderExposureLogMetering: the map holds log2 luminance (see setExposureAdaptation)
         static LLCachedControl<bool> log_metering(gSavedSettings, "FSRenderExposureLogMetering", false);
+        // The value is the floor log2 is taken of (0 is off): a sixteenth of the exposure key. Below
+        // that the response ((L / key)^2) is flat, and a fixed 1e-4 let a few black pixels drag the
+        // geometric mean down by stops and brighten the image.
+        static LLCachedControl<F32> fs_key(gSavedSettings, "RenderDynamicExposureCoefficient", 0.175f);
         static LLStaticHashedString s_log_luminance("fs_log_luminance");
-        gLuminanceProgram.uniform1f(s_log_luminance, log_metering ? 1.f : 0.f);
+        gLuminanceProgram.uniform1f(s_log_luminance, log_metering ? llmax((F32)fs_key, 1e-3f) / 16.f : 0.f);
         // </FS:Trish>
 
         mScreenTriangleVB->setBuffer();
@@ -258,7 +263,8 @@ void LLPipeline::generateExposure(LLRenderTarget* src, LLRenderTarget* dst, bool
         //shader->uniform4f(dynamic_exposure_params2, sky->getHDROffset(should_auto_adjust()), exp_min, exp_max, dynamic_exposure_speed_target);
         shader->uniform4f(dynamic_exposure_params, llmax((F32)dynamic_exposure_coefficient, 1.e-4f), exp_min, exp_max,
                           llclamp((F32)dynamic_exposure_speed_error, 0.001f, 0.999f));
-        shader->uniform4f(dynamic_exposure_params2, sky->getHDROffset(should_auto_adjust()), exp_min, exp_max,
+        // no sky yet (the login screen, once): no HDR offset, as getExposureRange gives a fixed exposure then
+        shader->uniform4f(dynamic_exposure_params2, sky ? sky->getHDROffset(should_auto_adjust()) : 0.f, exp_min, exp_max,
                           llmax((F32)dynamic_exposure_speed_target, 0.01f));
         // </FS:Trish>
 
@@ -551,7 +557,8 @@ void LLPipeline::tonemap(LLRenderTarget* src, LLRenderTarget* dst, bool gamma_co
         LLGLSLShader* shader = nullptr;
         if(gamma_correct)
         {
-            bool legacy_gamma = psky->getReflectionProbeAmbiance(should_auto_adjust) == 0.f;
+            //bool legacy_gamma = psky->getReflectionProbeAmbiance(should_auto_adjust) == 0.f;
+            bool legacy_gamma = psky && psky->getReflectionProbeAmbiance(should_auto_adjust) == 0.f; // <FS:Trish/> no sky yet
             if(legacy_gamma)
             {
                 shader = no_post ? &gNoPostTonemapLegacyGammaCorrectProgram : &gDeferredPostTonemapLegacyGammaCorrectProgram;
@@ -616,7 +623,7 @@ void LLPipeline::tonemap(LLRenderTarget* src, LLRenderTarget* dst, bool gamma_co
 
         shader->uniform1i(tonemap_type, tonemap_type_value);
         // </ID>
-        shader->uniform1f(tonemap_mix, psky->getTonemapMix(should_auto_adjust()));
+        shader->uniform1f(tonemap_mix, psky ? psky->getTonemapMix(should_auto_adjust()) : 1.f); // <FS:Trish/> no sky yet
 
         // <FS:Trish> Bloom and colour grading, both part of this pass
         if (!no_post)
@@ -661,7 +668,7 @@ void LLPipeline::tonemap(LLRenderTarget* src, LLRenderTarget* dst, bool gamma_co
             shader->uniform1f(s_night_vision, night);
         }
         // </FS:Trish>
-        fs_set_deband(*shader, gamma_correct && dst == &mPostPingMap && fs_post_chain_8bit() && !isAvatarOnlyRender()); // <FS:Trish/> Debanding dither, not under the avatars only matte
+        fs_set_deband(*shader, gamma_correct && dst == &mPostPingMap && fs_post_chain_8bit() && !isAvatarOnlyRender() && !FSFSR::frameActive()); // <FS:Trish/> Debanding dither, not under the avatars only matte, nor ahead of FSR (the present dithers its output)
         // <FS:Trish> FSRenderVignetteInTonemap: the vignette before the dither, so the darkened corners
         // are dithered too instead of quantised again by every 8 bit pass after this one
         {
@@ -701,13 +708,16 @@ void LLPipeline::gammaCorrect(LLRenderTarget* src, LLRenderTarget* dst)
         static LLCachedControl<bool> should_auto_adjust(gSavedSettings, "RenderSkyAutoAdjustLegacy", false);
 
         LLSettingsSky::ptr_t psky = LLEnvironment::instance().getCurrentSky();
-        LLGLSLShader& shader = psky->getReflectionProbeAmbiance(should_auto_adjust) == 0.f ? gLegacyPostGammaCorrectProgram :
+        // <FS:Trish> no sky yet (the login screen, once)
+        //LLGLSLShader& shader = psky->getReflectionProbeAmbiance(should_auto_adjust) == 0.f ? gLegacyPostGammaCorrectProgram :
+        LLGLSLShader& shader = (psky && psky->getReflectionProbeAmbiance(should_auto_adjust) == 0.f) ? gLegacyPostGammaCorrectProgram :
+        // </FS:Trish>
             gDeferredPostGammaCorrectProgram;
 
         shader.bind();
         shader.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, src, false, LLTexUnit::TFO_POINT);
         shader.uniform2f(LLShaderMgr::DEFERRED_SCREEN_RES, (GLfloat)src->getWidth(), (GLfloat)src->getHeight());
-        fs_set_deband(shader, dst == &mPostPingMap && fs_post_chain_8bit()); // <FS:Trish/> Debanding dither
+        fs_set_deband(shader, dst == &mPostPingMap && fs_post_chain_8bit() && !FSFSR::frameActive()); // <FS:Trish/> Debanding dither, not ahead of FSR (the present dithers its output)
 
         mScreenTriangleVB->setBuffer();
         mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);

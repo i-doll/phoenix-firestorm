@@ -881,6 +881,7 @@ public:
     bool            teleportBridgeLocal(LLVector3& pos_local);                  // Teleport using LSL Bridge
     bool            teleportBridgeGlobal(const LLVector3d& pos_global);         // Teleport using LSL Bridge
 // </FS:TT>
+    void            startDrawDistanceStepping(); // <FS:Trish/> [FIRE-13876] Also used for teleports started by the simulator
 protected:
     bool            teleportCore(bool is_local = false);                    // Stuff for all teleports; returns true if the teleport can proceed
 

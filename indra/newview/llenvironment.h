@@ -153,6 +153,7 @@ public:
     void                        setEnvironment(EnvSelection_t env, const LLUUID &assetId, LLSettingsBase::Seconds transition = TRANSITION_DEFAULT, S32 env_version = NO_VERSION);
     // <FS:Beq> FIRE-29926 - Allow configurable transition times
     void                        setManualEnvironment(EnvSelection_t env, const LLUUID &assetId, S32 env_version = NO_VERSION);
+    static LLSettingsBase::Seconds getManualTransitionTime(); // <FS:Trish/> [FIRE-34227] User's transition time for manual changes
     void                        setSharedEnvironment();
     void                        clearEnvironment(EnvSelection_t env);
 

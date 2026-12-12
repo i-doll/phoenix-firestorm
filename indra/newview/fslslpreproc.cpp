@@ -115,6 +115,8 @@ std::map<std::string, LLUUID> FSLSLPreprocessor::cached_assetids;
 #include <boost/wave/preprocessing_hooks.hpp>
 #include <boost/regex.hpp>
 #include <boost/filesystem.hpp>
+#include <algorithm>
+#include <filesystem>
 
 using namespace boost::regex_constants;
 
@@ -553,6 +555,9 @@ public:
     {
         mAssetStack.push(LLUUID::null.asString());
         mFileStack.push(proc->mMainScriptName);
+        // The script being compiled is also saved as its own include file (cache_script), so an include of
+        // it opens this path
+        mOpenPaths.push_back(includeIdentity(gDirUtilp->getExpandedFilename(LL_PATH_CACHE, "lslpreproc", proc->mMainScriptName)));
     }
 
     template <typename ContextT>
@@ -624,6 +629,18 @@ public:
         std::string const &relname, std::string const& absname,
         bool is_system_include)
     {
+        // A file that includes itself, directly or through other files, without an include guard opens again
+        // and again until wave gives up with "include files nested too deep". Wave only learns a file's guard
+        // once the file has been read to the end, so a guarded file still opens a second time inside itself
+        // (its guard then skips the body); a third open of a file that is still open means there is no guard.
+        // absname is the full path wave located, so every spelling of the same file counts as one.
+        const std::string path = includeIdentity(absname);
+        if (std::count(mOpenPaths.begin(), mOpenPaths.end(), path) >= 2)
+        {
+            throw std::runtime_error("\"" + shortfile(absname) + "\" includes itself without an include guard (#include loop)");
+        }
+        mOpenPaths.push_back(path);
+
         ContextT& usefulctx = const_cast<ContextT&>(ctx);
         std::string id;
         std::string filename = shortfile(relname);
@@ -669,6 +686,11 @@ public:
             usefulctx.remove_macro_definition(macro, true);
             def = llformat("%s=\"%s\"", macro.c_str(), filename.c_str());
             usefulctx.add_macro_definition(def, false);
+
+            if (mOpenPaths.size() > 1)
+            {
+                mOpenPaths.pop_back();
+            }
         }//else wave did something really wrong
     }
 
@@ -690,9 +712,28 @@ public:
     }
 
 private:
+    // The same file under any spelling: resolved, normalised, and compared without case where the file
+    // system ignores it
+    static std::string includeIdentity(const std::string& path)
+    {
+        const fsyspath fspath(path);
+        std::error_code ec;
+        std::filesystem::path resolved = std::filesystem::weakly_canonical(fspath, ec);
+        if (ec)
+        {
+            resolved = fspath.lexically_normal();
+        }
+        std::string identity = fsyspath(resolved).string();
+#if LL_WINDOWS || LL_DARWIN
+        LLStringUtil::toLower(identity);
+#endif
+        return identity;
+    }
+
     FSLSLPreprocessor* mProc;
     std::stack<std::string> mAssetStack;
     std::stack<std::string> mFileStack;
+    std::vector<std::string> mOpenPaths; // full paths of the files open now, the script itself first
 };
 
 void cache_script(std::string name, std::string content)

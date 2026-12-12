@@ -1631,9 +1631,18 @@ void FSGPUOcclusion::flushPhaseTwo()
     if (any && LLRenderTarget::getCurrentBoundTarget() != sTarget)
     {   // Not expected (renderGeomDeferred calls this with the G-buffer still bound): the replays would draw
         // G-buffer batches into whatever is bound. Left out instead; the batches phase 1 left out are missing
-        // this frame, and their visibility stays as it was, so the next frame tests them again.
+        // this frame.
         LL_WARNS_ONCE("Rendering") << "FSRenderGPUOcclusionCulling: the G-buffer was no longer bound for phase 2; skipped" << LL_ENDL;
         any = false;
+        // Every slot marked visible, so the next frame's phase 1 draws them all and tests them again. Phase 2 is
+        // what reveals a batch: new slots start hidden, and skipped every frame they never showed.
+        if (sVisibility.mName)
+        {
+            const GLuint one = 1u;
+            glBindBuffer(GL_COPY_WRITE_BUFFER, sVisibility.mName);
+            glClearBufferData(GL_COPY_WRITE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &one);
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        }
     }
     if (any)
     {

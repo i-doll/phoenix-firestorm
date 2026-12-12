@@ -2139,6 +2139,8 @@ URL: [UNTRUSTED_URL]
 	</notification>
 	<notification label="Выбрать землевладение" name="EstateTrustedExperienceAdd">
 		Внести в ключевой список только для этого землевладения или для [ALL_ESTATES]?
+
+Внимание: любой, кто принял ключевое приключение, сможет войти в землевладение, даже если оно закрыто для посторонних. Чтобы приключение только выполняло здесь скрипты, не открывая землевладение, внесите его в список допущенных.
 		<usetemplate canceltext="Отмена" name="yesnocancelbuttons" notext="Для всех землевладений" yestext="Для этого землевладения"/>
 	</notification>
 	<notification label="Выбрать землевладение" name="EstateTrustedExperienceRemove">

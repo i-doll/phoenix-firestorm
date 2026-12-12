@@ -58,6 +58,8 @@
 #include "llgiveinventory.h"
 
 #include "llviewercontrol.h"    // <FS:CR> FIRE-11247 - gSavedSettings
+#include "rlvactions.h"         // <FS:Trish> @sendgroupnotice
+#include "rlvcommon.h"          // <FS:Trish> @sendgroupnotice
 
 static LLPanelInjector<LLPanelGroupNotices> t_panel_group_notices("panel_group_notices");
 
@@ -383,6 +385,14 @@ void LLPanelGroupNotices::onClickOpenAttachment(void* data)
 void LLPanelGroupNotices::onClickSendMessage(void* data)
 {
     LLPanelGroupNotices* self = (LLPanelGroupNotices*)data;
+
+    // <FS:Trish> RLVa: @sendgroupnotice blocks sending group notices
+    if (!RlvActions::canSendGroupNotice())
+    {
+        RlvUtil::notifyBlocked(RlvStringKeys::Blocked::SendGroupNotice);
+        return;
+    }
+    // </FS:Trish>
 
     if (self->mCreateSubject->getText().empty())
     {

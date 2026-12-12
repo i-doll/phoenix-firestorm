@@ -144,15 +144,20 @@ float fsPointShadowFactor(int slot, vec3 pos_agent, vec3 n_agent)
     // Explicit level 0 (the atlas has no other): this runs per light inside the light passes'
     // per pixel loops, after early returns, where implicit derivatives are undefined. AMD's
     // compiler can hang the GPU on implicit LOD lookups there.
-    float s = 4.0 * textureLod(fs_lls_map, vec3(uv, ref), 0.0);
-    s += 2.0 * (textureLod(fs_lls_map, vec3(uv + vec2(du.x, 0.0), ref), 0.0) +
-                textureLod(fs_lls_map, vec3(uv - vec2(du.x, 0.0), ref), 0.0) +
-                textureLod(fs_lls_map, vec3(uv + vec2(0.0, du.y), ref), 0.0) +
-                textureLod(fs_lls_map, vec3(uv - vec2(0.0, du.y), ref), 0.0));
-    s += textureLod(fs_lls_map, vec3(uv + du, ref), 0.0) +
-         textureLod(fs_lls_map, vec3(uv - du, ref), 0.0) +
-         textureLod(fs_lls_map, vec3(uv + vec2(du.x, -du.y), ref), 0.0) +
-         textureLod(fs_lls_map, vec3(uv + vec2(-du.x, du.y), ref), 0.0);
+    // A 3x3 tent of bilinear compares (weights 1 2 1 per axis), taken as 2x2 bilinear compares:
+    // per axis the tent puts 1-f, 2-f, 1+f, f on four texels, and two bilinear taps placed
+    // between each pair reproduce those weights exactly (the atlas is bilinear, TFO_BILINEAR).
+    vec2 tc = uv / du - 0.5;
+    vec2 b = floor(tc);
+    vec2 f = tc - b;
+    vec2 w0 = 3.0 - 2.0 * f;
+    vec2 w1 = 1.0 + 2.0 * f;
+    vec2 p0 = (b - 0.5 + (2.0 - f) / w0) * du;
+    vec2 p1 = (b + 1.5 + f / w1) * du;
+    float s = w0.x * w0.y * textureLod(fs_lls_map, vec3(p0, ref), 0.0)
+            + w1.x * w0.y * textureLod(fs_lls_map, vec3(p1.x, p0.y, ref), 0.0)
+            + w0.x * w1.y * textureLod(fs_lls_map, vec3(p0.x, p1.y, ref), 0.0)
+            + w1.x * w1.y * textureLod(fs_lls_map, vec3(p1, ref), 0.0);
     s *= 1.0 / 16.0;
 
     return mix(1.0, s, clamp(light.w, 0.0, 1.0));

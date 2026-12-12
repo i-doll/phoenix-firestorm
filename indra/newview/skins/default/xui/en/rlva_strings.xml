@@ -111,6 +111,11 @@
 			<key>value</key>
 			<string>Unable to perform action due to RLV restrictions</string>
 		</map>
+		<key>blocked_sendgroupnotice</key>
+		<map>
+			<key>value</key>
+			<string>Unable to send a group notice due to an RLV restriction</string>
+		</map>
 		<key>blocked_groupchange</key>
 		<map>
 			<key>value</key>

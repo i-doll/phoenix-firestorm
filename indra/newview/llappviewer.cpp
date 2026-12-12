@@ -29,6 +29,7 @@
 #include "llappviewer.h"
 #include "fsrender/core/fsrenderthread.h" // <FS:Trish/> FSRenderThread
 #include "fsrender/post/fsfsr.h" // <FS:Trish/> FSRenderFSRFrameGenHalveLimit
+#include "fsrender/budget/fsvrampaging.h" // <FS:Trish/> FSVRAMPagingRecovery
 #include "fsdiskthread.h" // <FS:Trish/> FSPerfDiskThread
 #include "llkeyframemotion.h" // <FS:Trish/> FSPerfDiskThread
 #include "llvolume.h" // <FS:Trish/> FSPerfBackgroundVolumeFree
@@ -7546,6 +7547,7 @@ void LLAppViewer::idle()
     LLFilePickerThread::clearDead();  //calls LLFilePickerThread::notify()
     LLDirPickerThread::clearDead();
     LLImageBase::fsTrimBufferPool(); // <FS:Trish/> pixel buffers unused for a while go back to the OS
+    FSVRAMPaging::applyPending(); // <FS:Trish/> FSVRAMPagingRecovery: targets paged out to system memory, recreated outside the frame
 
     if (LLWebsocketMgr::instanceExists())
     {

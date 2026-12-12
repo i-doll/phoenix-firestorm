@@ -462,8 +462,14 @@ void LLFloaterModelPreview::onUploadOptionChecked(LLUICtrl* ctrl)
         // (this is a bit convoluted, because of the current structure of mModelPreview)
         if (name == "upload_skin")
         {
-            childSetValue("show_skin_weight", value);
-            mModelPreview->mViewOption["show_skin_weight"] = value;
+            // <FS:Trish> [FIRE-30854] Respect "Auto-preview weights" when weights are ticked by hand too, the weights preview is slow on heavy meshes
+            //childSetValue("show_skin_weight", value);
+            //mModelPreview->mViewOption["show_skin_weight"] = value;
+            static LLCachedControl<bool> auto_show_weights(gSavedSettings, "FSMeshUploadAutoShowWeightsWhenEnabled");
+            const bool show_weights = value && auto_show_weights;
+            childSetValue("show_skin_weight", show_weights);
+            mModelPreview->mViewOption["show_skin_weight"] = show_weights;
+            // </FS:Trish>
             if (!value)
             {
                 mModelPreview->mViewOption["show_joint_overrides"] = false;
@@ -1157,11 +1163,33 @@ void LLFloaterModelPreview::onPhysicsStageExecute(LLUICtrl* ctrl, void* data)
             for (S32 i = 0; i < sInstance->mModelPreview->mModel[LLModel::LOD_PHYSICS].size(); ++i)
             {
                 LLModel* mdl = sInstance->mModelPreview->mModel[LLModel::LOD_PHYSICS][i];
+                if (!mdl)
+                {
+                    continue;
+                }
                 DecompRequest* request = new DecompRequest(stage, mdl);
+                if (!request->isValid())
+                {
+                    LL_WARNS() << "Skipping decomposition request for model with insufficient geometry." << LL_ENDL;
+                    delete request;
+                    continue;
+                }
                 sInstance->mCurRequest.insert(request);
                 gMeshRepo.mDecompThread->submitRequest(request);
             }
         }
+
+        if (sInstance->mCurRequest.empty())
+        {
+            // No valid requests were submitted
+            LL_WARNS() << "No valid decomposition requests for stage " << stage << "; nothing to do." << LL_ENDL;
+            if (sInstance->mModelPreview)
+            {
+                sInstance->mModelPreview->updateStatusMessages();
+            }
+            return;
+        }
+
         if (stage == "Analyze")
         {
             sInstance->setStatusMessage(sInstance->getString("decomposing"));

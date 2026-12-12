@@ -374,6 +374,7 @@ void LLViewerTextureList::onTextureFetchingChanged(LLViewerFetchedTexture* image
 void LLViewerTextureList::shutdown()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
+    mShuttingDown = true;
     LL_WARNS() << "Shutdown called" << LL_ENDL;
     LLViewerFetchedTexture::fsRunDeferredCommits(true); // <FS:Trish/> Nothing left waiting with a reference held
     LLViewerFetchedTexture::fsClearReadbacks(); // <FS:Trish/> likewise
@@ -473,6 +474,7 @@ void LLViewerTextureList::shutdown()
     mImageList.clear();
 
     mInitialized = false ; //prevent loading textures again.
+    mShuttingDown = false;
 }
 
 void LLViewerTextureList::dump()
@@ -1453,9 +1455,13 @@ namespace
             F32 mSize;
             LLPointer<LLViewerFetchedTexture> mImage;
         };
-        std::vector<Entry> items;
+        // Kept between frames so their storage is reused; items is emptied again before returning so it
+        // holds no texture
+        static std::vector<Entry> items;
+        static std::unordered_map<const LLViewerFetchedTexture*, U32> still_queued;
+        items.clear();
         items.reserve(queue.size());
-        std::unordered_map<const LLViewerFetchedTexture*, U32> still_queued;
+        still_queued.clear();
         still_queued.reserve(queue.size());
         while (!queue.empty())
         {
@@ -1487,6 +1493,7 @@ namespace
         {
             queue.push(item.mImage);
         }
+        items.clear();
     }
 
     // Per-frame upload bytes and time, logged every 60 seconds while any upload happened.
@@ -1623,9 +1630,16 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
     // The list is served in arrival order within the frame's time budget, which after a teleport put
     // the destination's textures behind everything decoded on the way; now always the boosted and the
     // largest on screen first (cheap: the list rarely holds more than a few hundred)
-    if (fs_budget_bytes > 0 || mCreateTextureList.size() > 1)
+    // Sorted again only when textures were added since the last frame (only this loop takes any out, so
+    // a list longer than it was left has new ones), and every few frames for on-screen size changes and
+    // the age promotion: a backlog of thousands was popped, sorted and refilled every frame.
+    static size_t s_fs_create_left = 0;
+    static U32 s_fs_create_sorted = 0;
+    if ((fs_budget_bytes > 0 || mCreateTextureList.size() > 1) &&
+        (mCreateTextureList.size() > s_fs_create_left || gFrameCount - s_fs_create_sorted >= 15))
     {
         fs_sort_create_queue(mCreateTextureList);
+        s_fs_create_sorted = gFrameCount;
     }
     // </FS:Trish>
 
@@ -1710,6 +1724,8 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
         }
         // </FS:Trish>
     }
+
+    s_fs_create_left = mCreateTextureList.size(); // <FS:Trish/>
 
     // <FS:Trish> FSPerfTextureUploadBudgetMB / FSPerfTextureUploadPBO
     if (fs_track_uploads)

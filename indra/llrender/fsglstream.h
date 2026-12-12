@@ -114,6 +114,8 @@ namespace FSGLStream
     void flushScheduledOnRender();
     // Render thread only: drops what scheduleOnRender holds without running it. Returns whether something was held.
     bool discardScheduledOnRender();
+    // Render thread only: runs what scheduleOnRender holds now (waiting for its time), before anything that must follow it
+    void runScheduledOnRender();
 
     // Whether count textures of target can be made with glCreateTextures now without waiting
     // for the render thread. When not, more are requested without waiting, so they can be

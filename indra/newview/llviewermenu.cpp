@@ -5169,12 +5169,20 @@ bool handle_go_to()
     std::vector<std::string> strings;
     std::string val;
     LLVector3d pos = LLToolPie::getInstance()->getPick().mPosGlobal;
-    val = llformat("%g", pos.mdV[VX]);
+    // <FS:Trish> [FIRE-30537] %g keeps only 6 significant digits, losing metres on large global coordinates (OpenSim, far SL grid)
+    //val = llformat("%g", pos.mdV[VX]);
+    //strings.push_back(val);
+    //val = llformat("%g", pos.mdV[VY]);
+    //strings.push_back(val);
+    //val = llformat("%g", pos.mdV[VZ]);
+    //strings.push_back(val);
+    val = llformat("%f", pos.mdV[VX]);
     strings.push_back(val);
-    val = llformat("%g", pos.mdV[VY]);
+    val = llformat("%f", pos.mdV[VY]);
     strings.push_back(val);
-    val = llformat("%g", pos.mdV[VZ]);
+    val = llformat("%f", pos.mdV[VZ]);
     strings.push_back(val);
+    // </FS:Trish>
     send_generic_message("autopilot", strings);
 
     LLViewerParcelMgr::getInstance()->deselectLand();
@@ -13140,7 +13148,7 @@ class LLWorldEnvSettings : public view_listener_t
             //LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_SUNRISE, LLEnvironment::TRANSITION_INSTANT);
             //LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
             LLEnvironment::instance().setManualEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_SUNRISE);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime());
             // </FS:Beq>
             defocusEnvFloaters();
         }
@@ -13150,7 +13158,7 @@ class LLWorldEnvSettings : public view_listener_t
             //LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_MIDDAY, LLEnvironment::TRANSITION_INSTANT);
             //LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
             LLEnvironment::instance().setManualEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_MIDDAY);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime());
             // </FS:Beq>
             defocusEnvFloaters();
         }
@@ -13160,7 +13168,7 @@ class LLWorldEnvSettings : public view_listener_t
             // LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_LEGACY_MIDDAY, LLEnvironment::TRANSITION_INSTANT);
             // LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
             LLEnvironment::instance().setManualEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_LEGACY_MIDDAY);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime());
             // </FS:Beq>
             defocusEnvFloaters();
         }
@@ -13170,7 +13178,7 @@ class LLWorldEnvSettings : public view_listener_t
             //LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_SUNSET, LLEnvironment::TRANSITION_INSTANT);
             //LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
             LLEnvironment::instance().setManualEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_SUNSET);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);            // </FS:Beq>
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime());            // </FS:Beq>
             defocusEnvFloaters();
         }
         else if (event_name == "midnight")
@@ -13179,7 +13187,7 @@ class LLWorldEnvSettings : public view_listener_t
             //LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_MIDNIGHT, LLEnvironment::TRANSITION_INSTANT);
             //LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
             LLEnvironment::instance().setManualEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::KNOWN_SKY_MIDNIGHT);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);            // </FS:Beq>
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime());            // </FS:Beq>
             defocusEnvFloaters();
         }
         else if (event_name == "region")
@@ -13188,7 +13196,8 @@ class LLWorldEnvSettings : public view_listener_t
             gPipeline.mReflectionMapManager.reset();
 
             LLEnvironment::instance().clearEnvironment(LLEnvironment::ENV_LOCAL);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
+            //LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::TRANSITION_INSTANT);
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime()); // <FS:Trish/> [FIRE-34490]
             defocusEnvFloaters();
         }
         else if (event_name == "pause_clouds")

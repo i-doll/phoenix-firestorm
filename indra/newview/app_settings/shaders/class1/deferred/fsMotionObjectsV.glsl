@@ -72,6 +72,15 @@ vec4 avatarEye(vec4 r0a, vec4 r0b, vec4 r1a, vec4 r1b, vec4 r2a, vec4 r2b, float
 }
 #endif
 
+#ifdef FS_MVO_IMPOSTOR
+// An avatar's impostor card (LLVOAvatar::renderImpostor): last frame's centre and half width and height along its axes.
+// A texcoord (u, v) sits at centre + left (1 - 2u) + up (2v - 1) on both cards, so each pixel of the picture is found
+// where it was.
+in vec2 texcoord0;
+uniform vec3 fs_mvo_imp_prev[3];
+out vec2 vary_texcoord0;
+#endif
+
 #ifdef FS_MVO_FLEXI
 // Flexible prims: their vertices are rebuilt on the CPU as they sway. Last frame's positions of this draw's vertex
 // range, from fs_mvo_flexi_first on, as the last motion pass copied them (vec4, the vertex buffer's layout).
@@ -146,6 +155,10 @@ void main()
                  + fs_mvo_skin_origin;
     vec3 prev_pos = skinWith(fs_mvo_prev_palette[i.x], fs_mvo_prev_palette[i.y], fs_mvo_prev_palette[i.z], fs_mvo_prev_palette[i.w], w, position)
                   + fs_mvo_prev_skin_origin;
+#elif defined(FS_MVO_IMPOSTOR)
+    vec3 cur_pos = position;
+    vec3 prev_pos = fs_mvo_imp_prev[0] + fs_mvo_imp_prev[1] * (1.0 - 2.0 * texcoord0.x) + fs_mvo_imp_prev[2] * (2.0 * texcoord0.y - 1.0);
+    vary_texcoord0 = texcoord0;
 #elif defined(FS_MVO_FLEXI)
     vec3 cur_pos = position;
     vec3 prev_pos = fs_mvo_flexi_prev[gl_VertexID - fs_mvo_flexi_first].xyz;

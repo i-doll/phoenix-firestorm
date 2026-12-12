@@ -158,9 +158,11 @@
 //
 // extern bool gSnapshot;
 #include "fsrender/core/pipeline_internal.h"
+#include "fsrender/gbuffer/fstagdepth.h" // <FS:Trish/> FSNameTagIgnoreAlpha
 // </FS:Trish>
 #include "fsrender/core/fsrenderlifecycle.h" // <FS:Trish/> render-architecture
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
+#include "fsrender/budget/fsvrampaging.h" // <FS:Trish/> FSVRAMSupersampleGuard
 
 
 bool gShiftFrame = false;
@@ -1029,6 +1031,11 @@ void LLPipeline::destroyGL()
     FSDynamicResolution::releaseGL();
     FSGPUWorkDiag::releaseGL();
     FSAvatarOcclusion::release(); // its uniform buffer (a new context would get a dead name bound and uploaded to)
+    // The batched and clustered lights make their buffers and texture buffers only while the names are 0: kept
+    // through a context rebuild, they uploaded to dead names and the lights drew nothing
+    gFSPointLightBatch.release();
+    gFSSpotLightBatch.release();
+    gFSClusteredLights.release();
     // </FS:Trish>
 
     if (mMeshDirtyQueryObject)
@@ -1077,7 +1084,7 @@ static F32 fs_resolution_multiplier(U32 resX, U32 resY)
     }
     if (mult > 1.f)
     {
-        mult = llmin(mult, 2.f);
+        mult = llmin(mult, 2.f, FSVRAMPaging::multiplierCap()); // FSVRAMSupersampleGuard: what the video memory budget holds
         const U32 largest = llmax(llmax(resX, resY), 1u);
         mult = llmax(1.f, llmin(mult, (F32)gGLManager.mGLMaxTextureSize / (F32)largest));
     }
@@ -1148,6 +1155,19 @@ LLPipeline::eFBOStatus LLPipeline::doAllocateScreenBuffer(U32 resX, U32 resY)
     // refresh cached settings here to protect against inconsistent event handling order
     refreshCachedSettings();
 
+    // <FS:Trish> FSVRAMSupersampleGuard: the supersampling cap for this allocation, and the targets' cost per pixel
+    FSVRAMPaging::beforeScreenAllocation(resX, resY, RenderResolutionDivisor > 1 ? 1.f : RenderResolutionMultiplier);
+    struct AfterAllocation
+    {
+        U32 mResX, mResY;
+        ~AfterAllocation()
+        {
+            const F32 mult = LLPipeline::RenderResolutionDivisor > 1 ? 1.f : fs_resolution_multiplier(mResX, mResY);
+            FSVRAMPaging::afterScreenAllocation(gPipeline.mRT->screen.getWidth(), gPipeline.mRT->screen.getHeight(), llmax(mult, 1.f));
+        }
+    } after_allocation{ resX, resY };
+    // </FS:Trish>
+
     eFBOStatus ret = FBO_SUCCESS_FULLRES;
     if (!allocateScreenBufferInternal(resX, resY))
     {
@@ -1189,6 +1209,7 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
     if (mRT == &mMainRT)
     { // hacky -- allocate auxillary buffer
         LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("check reflection map setup"); // <FS:Beq/> improve Tracy scoping 
+        const U32 fs_fixed_before = LLRenderTarget::sBytesAllocated; // <FS:Trish/> FSVRAMSupersampleGuard
 
         gCubeSnapshot = true;
 
@@ -1211,6 +1232,7 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
 
         mRT = &mMainRT;
         gCubeSnapshot = false;
+        FSVRAMPaging::excludeFromScreen(LLRenderTarget::sBytesAllocated - fs_fixed_before); // <FS:Trish/> probe and mirror targets don't scale with the window
     }
 
     // remember these dimensions
@@ -1305,7 +1327,17 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
     // </FS:Trish>
 
     //allocateShadowBuffer(resX, resY);
-    allocateShadowBuffer(full_res_x, full_res_y); // <FS:Trish/> Dynamic resolution
+    // <FS:Trish> Dynamic resolution; FSVRAMSupersampleGuard: the main view's shadow maps don't scale with the window
+    //allocateShadowBuffer(full_res_x, full_res_y);
+    {
+        const U32 fs_shadow_before = LLRenderTarget::sBytesAllocated;
+        allocateShadowBuffer(full_res_x, full_res_y);
+        if (mRT == &mMainRT && !gCubeSnapshot)
+        {
+            FSVRAMPaging::excludeFromScreen(LLRenderTarget::sBytesAllocated - fs_shadow_before);
+        }
+    }
+    // </FS:Trish>
 
     if (!gCubeSnapshot) // hack to not re-allocate various targets for cube snapshots
     {
@@ -1904,6 +1936,7 @@ void LLPipeline::releaseScreenBuffers()
     mRlvSphereDepth.release();
     // </FS:Trish>
     mFSTagDepth.release(); // <FS:Trish/>
+    FSTagDepth::release(); // <FS:Trish/> FSNameTagIgnoreAlpha: the opaque cores of alpha
     FSLowResParticles::releaseTargets(); // <FS:Trish/> FSRenderLowResParticles
 
     mAuxillaryRT.screen.release();

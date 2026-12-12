@@ -33,7 +33,9 @@
 // assign only reserved sampler names); the shaders name them with layout bindings, so binding them here is all
 // it takes. FSRenderAlphaVBOIT uses image units 4 and 5 and texture units 40 and 41. The split passes below also
 // use texture unit 51 (the column data, during the inject only), texture unit 47 and image units 0 and 1 (during
-// their dispatches only, as the other compute passes do), and leave them unbound.
+// their dispatches only, as the other compute passes do), and leave them unbound. FSRenderAlphaFroxelLighting's
+// surface light is image unit 7 for the inject and texture unit 52 where it is read (fsHeightFogF.glsl). The full list of raw
+// units is in fsaerialperspective.cpp.
 //
 // The passes, each frame (render_split):
 //  1. fog columns (compute, fsVolumetricFogC.glsl): the farthest opaque depth under each column, then per column
@@ -99,8 +101,6 @@
 
 #include <cmath>
 #include <vector>
-
-extern bool gCubeSnapshot;
 
 LLGLSLShader gFSVolumetricFogInjectProgram;
 
@@ -233,8 +233,21 @@ namespace
 
     // After every shader load (the global defines, reverse-Z among them, may have changed) and when the GL
     // objects go: built again on first use
+    // FS_VOLUMETRIC_FOG among the global defines, read once per shader load instead of a map lookup per program
+    // bind (the defines are set before the shaders load; forget_programs runs after every load)
+    S32 sDefineKnown = -1;  // -1 not read yet, else 0 or 1
+    bool fog_define()
+    {
+        if (sDefineKnown < 0)
+        {
+            sDefineKnown = LLGLSLShader::sGlobalDefines.count("FS_VOLUMETRIC_FOG") ? 1 : 0;
+        }
+        return sDefineKnown != 0;
+    }
+
     void forget_programs()
     {
+        sDefineKnown = -1;
         delete_compute_programs();
         sComputeTried = false;
         sFroxelProgram.unload();
@@ -313,6 +326,7 @@ namespace
 
         FSGLStream::DirectScope direct;
         const GLuint bound = LLGLSLShader::sCurBoundShader;
+        LLGLSLShader* const bound_ptr = LLGLSLShader::sCurBoundShaderPtr;
         sFroxelProgram.unload();    // clears the files, defines and features: set them after
         sFroxelProgram.mName = "FS Volumetric Fog Inject (per froxel)";
         sFroxelProgram.mFeatures = walk.mFeatures;
@@ -323,7 +337,11 @@ namespace
         sFroxelProgram.addPermutation("FS_VFOG_FROXEL", "1");
         // a build that fell back to a lower shader class would not light as the column walk does
         const bool ok = sFroxelProgram.createShader() && sFroxelProgram.mShaderLevel == walk.mShaderLevel;
-        glUseProgram(bound);        // building binds the program
+        // building binds the program and unbinds it (LLGLSLShader::unbind clears the bound shader's bookkeeping):
+        // the program and the bookkeeping go back to what was bound
+        glUseProgram(bound);
+        LLGLSLShader::sCurBoundShader = bound;
+        LLGLSLShader::sCurBoundShaderPtr = bound_ptr;
         if (!ok)
         {
             LL_WARNS("ShaderLoading") << sFroxelProgram.mName << " failed to build, the single pass column walk is used"
@@ -587,7 +605,7 @@ namespace FSVolumetricFog
         }
         sBuiltFrame = U32_MAX;
 
-        if (!LLGLSLShader::sGlobalDefines.count("FS_VOLUMETRIC_FOG") || !wanted())
+        if (!fog_define() || !wanted())
         {
             if (sVolume)
             {
@@ -857,7 +875,7 @@ namespace FSVolumetricFog
 
     void uploadUniforms(LLGLSLShader& shader)
     {
-        if (!LLGLSLShader::sGlobalDefines.count("FS_VOLUMETRIC_FOG"))
+        if (!fog_define())
         {
             return;
         }

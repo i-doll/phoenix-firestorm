@@ -322,8 +322,12 @@ void LLFloaterMyEnvironment::onDoApply(const std::string &context)
         }
         else if (context == PARAMETER_LOCAL)
         {
-            LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, asset_id);
-            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);
+            // <FS:Trish> [FIRE-34227] Use the user's transition time for manual environment changes
+            //LLEnvironment::instance().setEnvironment(LLEnvironment::ENV_LOCAL, asset_id);
+            //LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL);
+            LLEnvironment::instance().setManualEnvironment(LLEnvironment::ENV_LOCAL, asset_id);
+            LLEnvironment::instance().setSelectedEnvironment(LLEnvironment::ENV_LOCAL, LLEnvironment::getManualTransitionTime());
+            // </FS:Trish>
         }
     }
 }

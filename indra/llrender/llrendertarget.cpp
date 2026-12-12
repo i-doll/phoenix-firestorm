@@ -603,7 +603,17 @@ void LLRenderTarget::release()
         mDepth = 0;
         mFSDepthFormat = 0; // <FS:Trish/> FSRenderReverseZ
 
-        sBytesAllocated -= mResX*mResY*4;
+        // <FS:Trish> GCP: a depth mip chain was counted at 1.33x (allocateDepth, resize)
+        //sBytesAllocated -= mResX*mResY*4;
+        if (mGenerateMipMaps != LLTexUnit::TMG_NONE && mMipLevels > 1)
+        {
+            sBytesAllocated -= (U32)(mResX * mResY * 4 * 1.33f);
+        }
+        else
+        {
+            sBytesAllocated -= mResX * mResY * 4;
+        }
+        // </FS:Trish>
     }
     // else if (mFBO)
     if (mFBO)

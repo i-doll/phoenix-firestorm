@@ -390,7 +390,8 @@ namespace
 
         // The formats are read again whenever the G-buffer's textures are new: any change of size or format
         // (HDR or the emissive buffer toggled) reallocates them
-        std::vector<GLuint> names(count + 1);
+        static std::vector<GLuint> names;   // kept: this runs every frame the relight is on (main thread)
+        names.resize(count + 1);
         for (U32 i = 0; i <= count; ++i)
         {
             names[i] = i < count ? gbuffer.getTexture(i) : gbuffer.getDepth();
@@ -398,7 +399,8 @@ namespace
         // The formats the render target allocated, not glGetTexLevelParameteriv: with the render thread on, each
         // query (and the binding query around them) waited for it to replay everything queued, 300 ms and more
         // with the GPU behind. Unsized formats get the sized format the driver picks for them.
-        std::vector<GLint> formats(count + 1);
+        static std::vector<GLint> formats;
+        formats.resize(count + 1);
         for (U32 i = 0; i <= count; ++i)
         {
             GLint fmt = (GLint)(i < count ? gbuffer.getFSInternalFormat(i) : gbuffer.getFSDepthFormat());

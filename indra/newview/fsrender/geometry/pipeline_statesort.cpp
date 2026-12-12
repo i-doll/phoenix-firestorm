@@ -29,6 +29,7 @@
 
 #include "fsrender/core/pipeline_internal.h"
 #include "fsrender/geometry/pipeline_postsort.h"
+#include "fsrender/geometry/fssceneimpostors.h" // FSRenderSceneImpostors
 
 // ---- pipeline.cpp lines 4253-4569 (from LLPipeline::stateSort) ----
 
@@ -406,6 +407,11 @@ void LLPipeline::postSort(LLCamera &camera)
             continue;
         }
 
+        // <FS:Trish> FSRenderSceneImpostors: a far group drawn by its card this frame (main view only) pushes only
+        // the faces the card does not cover; the group whose card is being made pushes only those it covers
+        const FSSceneImpostors::Passes si_passes = FSSceneImpostors::passes(group, camera);
+        // </FS:Trish>
+
         if (group->hasState(LLSpatialGroup::NEW_DRAWINFO) && group->hasState(LLSpatialGroup::GEOM_DIRTY) && !gCubeSnapshot)
         {  // no way this group is going to be drawable without a rebuild
             group->rebuildGeom();
@@ -414,7 +420,8 @@ void LLPipeline::postSort(LLCamera &camera)
         for (LLSpatialGroup::draw_map_t::iterator j = group->mDrawMap.begin(); j != group->mDrawMap.end(); ++j)
         {
             LLSpatialGroup::drawmap_elem_t &src_vec = j->second;
-            if (!hasRenderType(j->first))
+            //if (!hasRenderType(j->first))
+            if (!hasRenderType(j->first) || !FSSceneImpostors::pushes(si_passes, j->first)) // <FS:Trish/>
             {
                 continue;
             }
@@ -699,6 +706,8 @@ std::vector<FSPostSortChunk> sFSPostSortChunks;
 namespace
 {
     fs_postsort_infos_t          sFSPostSortReference;
+    // FSRenderSceneImpostors: which of each sFSPostSortGroups entry's passes the workers push
+    std::vector<FSSceneImpostors::Passes> sFSPostSortPasses;
 }
 
 bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
@@ -722,6 +731,7 @@ bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
 
     // 1. serial pass
     sFSPostSortGroups.clear();
+    sFSPostSortPasses.clear();
     sFSPostSortReference.clear();
     U32 reference_indices = 0;
     {
@@ -742,6 +752,10 @@ bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
                 continue;
             }
 
+            // FSRenderSceneImpostors: a far group drawn by its card this frame (main view only) pushes only the
+            // faces the card does not cover; the group whose card is being made pushes only those it covers
+            const FSSceneImpostors::Passes si_passes = FSSceneImpostors::passes(group, camera);
+
             if (group->hasState(LLSpatialGroup::NEW_DRAWINFO) && group->hasState(LLSpatialGroup::GEOM_DIRTY) && !gCubeSnapshot)
             {  // no way this group is going to be drawable without a rebuild
                 group->rebuildGeom();
@@ -751,7 +765,7 @@ bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
             {   // the serial walk, at its original place
                 for (LLSpatialGroup::draw_map_t::iterator j = group->mDrawMap.begin(); j != group->mDrawMap.end(); ++j)
                 {
-                    if (!hasRenderType(j->first))
+                    if (!hasRenderType(j->first) || !FSSceneImpostors::pushes(si_passes, j->first))
                     {
                         continue;
                     }
@@ -768,6 +782,7 @@ bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
             }
 
             sFSPostSortGroups.push_back(group);
+            sFSPostSortPasses.push_back(si_passes);
 
             // The alpha group lists are only read by the alpha pool (depth sorted alpha), which shadow passes
             // don't draw: skip the two draw map searches per group in every shadow cascade
@@ -826,10 +841,11 @@ bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
     }
 
     LLSpatialGroup* const* groups = sFSPostSortGroups.data();
+    const FSSceneImpostors::Passes* group_passes = sFSPostSortPasses.data();
     FSPostSortChunk* chunks = sFSPostSortChunks.data();
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("fs postsort collect");
-        FSParallelCull::run(chunk_count, [this, groups, chunks, group_count, chunk_count, count_indices](U32 c)
+        FSParallelCull::run(chunk_count, [this, groups, group_passes, chunks, group_count, chunk_count, count_indices](U32 c)
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("fs postsort collect job");
             FSPostSortChunk& chunk = chunks[c];
@@ -841,9 +857,10 @@ bool LLPipeline::postSortBuildRenderMapParallel(LLCamera& camera)
             {
                 // references only: no LLPointer copies, their reference counts are not atomic
                 const LLSpatialGroup::draw_map_t& draw_map = groups[g]->mDrawMap;
+                const FSSceneImpostors::Passes si_passes = group_passes[g];
                 for (LLSpatialGroup::draw_map_t::const_iterator j = draw_map.begin(); j != draw_map.end(); ++j)
                 {
-                    if (!hasRenderType(j->first))
+                    if (!hasRenderType(j->first) || !FSSceneImpostors::pushes(si_passes, j->first))
                     {
                         continue;
                     }

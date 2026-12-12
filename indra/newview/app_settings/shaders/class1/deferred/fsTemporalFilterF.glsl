@@ -101,7 +101,10 @@ void main()
         float prev_z = prev_clip.w;     // the camera's view depth of this point last frame
         if (fs_tf_use_motion != 0)
         {
-            vec2 mv = texture(fs_tf_motion, tc).rg;
+            // Nearest texel: a filtered read blends an edge's vector with the background's, and the blend
+            // matches neither surface, which beat the depth check below at moving silhouettes
+            ivec2 msize = textureSize(fs_tf_motion, 0);
+            vec2 mv = texelFetch(fs_tf_motion, clamp(ivec2(tc * vec2(msize)), ivec2(0), msize - 1), 0).rg;
             vec2 by_motion = tc - fs_tf_cur_jitter + mv;   // motion vectors are between unjittered positions
             // where the object moved on its own, its depth then isn't known: this frame's stands in
             if (length((by_motion - prev_tc) * vec2(size)) > 0.25) // in pixels on both axes

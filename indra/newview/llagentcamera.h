@@ -268,9 +268,9 @@ public:
     // 1 second whenever the flycam camera moves.  Restored on leaving the mode.
     void            updateFlycamCursorVisibility(LLGameControl::AgentControlMode mode);
 private:
-    // Clears mFlycamHidingAvatar once the self avatar is completely out of the
-    // flycam's view, so it doesn't pop into existence on screen. Called after
-    // each flycam transform update.
+    // Clears mFlycamHidingAvatar once the flycam has left the avatar's head, or
+    // once the self avatar is completely out of the flycam's view, so it doesn't
+    // pop into existence on screen. Called after each flycam transform update.
     void            updateFlycamAvatarVisibility();
 // [RLVa:Trish]
     void            applyRlvFlycamLimits();
@@ -280,7 +280,8 @@ private:
     bool            mUsingFlycam { false };
     // Set when flycam is entered from mouselook: the camera starts inside the
     // avatar's head, so the avatar stays hidden (as in mouselook) until
-    // updateFlycamAvatarVisibility() finds it out of view.
+    // updateFlycamAvatarVisibility() finds the camera out of the head or the
+    // avatar out of view.
     bool            mFlycamHidingAvatar { false };
 
     // Keyboard's contribution to the shared/game-control flycam channels

@@ -175,6 +175,20 @@ void LLPreviewAnim::draw()
             }
         }
     }
+
+    // <FS:Trish> FIRE-33029: The asset may still have been loading when refreshFromItem() ran
+    if (!mAdvancedStatsLoaded && isAgentAvatarValid())
+    {
+        if (const LLInventoryItem* item = getItem())
+        {
+            LLKeyframeMotion* keyframe_motion = dynamic_cast<LLKeyframeMotion*>(gAgentAvatarp->findMotion(item->getAssetUUID()));
+            if (keyframe_motion && keyframe_motion->isLoaded())
+            {
+                mAdvancedStatsLoaded = updateAdvancedStats(keyframe_motion);
+            }
+        }
+    }
+    // </FS:Trish>
 }
 
 // virtual
@@ -190,21 +204,46 @@ void LLPreviewAnim::refreshFromItem()
     // <FS:Ansariel> Improved animation preview
     //gAgentAvatarp->createMotion(item->getAssetUUID());
     LLMotion *motion = gAgentAvatarp->createMotion(item->getAssetUUID());
-    if (motion)
-    {
-        LLTextBox* stats_box_left = getChild<LLTextBox>("AdvancedStatsLeft");
-        LLTextBox* stats_box_right = getChild<LLTextBox>("AdvancedStatsRight");
-        stats_box_left->setTextArg("[PRIORITY]", llformat("%d", motion->getPriority()));
-        stats_box_left->setTextArg("[DURATION]", llformat("%.2f", motion->getDuration()));
-        stats_box_left->setTextArg("[IS_LOOP]", (motion->getLoop() ? LLTrans::getString("PermYes") : LLTrans::getString("PermNo")));
-        stats_box_right->setTextArg("[EASE_IN]", llformat("%.2f", motion->getEaseInDuration()));
-        stats_box_right->setTextArg("[EASE_OUT]", llformat("%.2f", motion->getEaseOutDuration()));
-        stats_box_right->setTextArg("[NUM_JOINTS]", llformat("%d", motion->getNumJointMotions()));
-    }
+    // <FS:Trish> FIRE-33029: A motion created here may not have its asset yet, draw() fills the stats once it has
+    //if (motion)
+    //{
+    //    LLTextBox* stats_box_left = getChild<LLTextBox>("AdvancedStatsLeft");
+    //    LLTextBox* stats_box_right = getChild<LLTextBox>("AdvancedStatsRight");
+    //    stats_box_left->setTextArg("[PRIORITY]", llformat("%d", motion->getPriority()));
+    //    stats_box_left->setTextArg("[DURATION]", llformat("%.2f", motion->getDuration()));
+    //    stats_box_left->setTextArg("[IS_LOOP]", (motion->getLoop() ? LLTrans::getString("PermYes") : LLTrans::getString("PermNo")));
+    //    stats_box_right->setTextArg("[EASE_IN]", llformat("%.2f", motion->getEaseInDuration()));
+    //    stats_box_right->setTextArg("[EASE_OUT]", llformat("%.2f", motion->getEaseOutDuration()));
+    //    stats_box_right->setTextArg("[NUM_JOINTS]", llformat("%d", motion->getNumJointMotions()));
+    //}
+    mAdvancedStatsLoaded = updateAdvancedStats(motion);
+    // </FS:Trish>
     // </FS:Ansariel>
 
     LLPreview::refreshFromItem();
 }
+
+// <FS:Trish> FIRE-33029: Returns true once the stats come from a loaded animation
+bool LLPreviewAnim::updateAdvancedStats(LLMotion* motion)
+{
+    if (!motion)
+    {
+        return false;
+    }
+
+    LLTextBox* stats_box_left = getChild<LLTextBox>("AdvancedStatsLeft");
+    LLTextBox* stats_box_right = getChild<LLTextBox>("AdvancedStatsRight");
+    stats_box_left->setTextArg("[PRIORITY]", llformat("%d", motion->getPriority()));
+    stats_box_left->setTextArg("[DURATION]", llformat("%.2f", motion->getDuration()));
+    stats_box_left->setTextArg("[IS_LOOP]", (motion->getLoop() ? LLTrans::getString("PermYes") : LLTrans::getString("PermNo")));
+    stats_box_right->setTextArg("[EASE_IN]", llformat("%.2f", motion->getEaseInDuration()));
+    stats_box_right->setTextArg("[EASE_OUT]", llformat("%.2f", motion->getEaseOutDuration()));
+    stats_box_right->setTextArg("[NUM_JOINTS]", llformat("%d", motion->getNumJointMotions()));
+
+    LLKeyframeMotion* keyframe_motion = dynamic_cast<LLKeyframeMotion*>(motion);
+    return !keyframe_motion || keyframe_motion->isLoaded();
+}
+// </FS:Trish>
 
 void LLPreviewAnim::cleanup()
 {

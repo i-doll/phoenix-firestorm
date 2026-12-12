@@ -82,8 +82,9 @@ extern LLGLSLShader gFSTAADepthCopyProgram;    // fsTAADepthCopyF.glsl
 // resize (dynamic resolution steps too) and when TAA is switched on. The upscaler (dynamic resolution, NIS) runs
 // after TAA, as before.
 //
-// Main thread only. With FSRenderTAA off nothing is allocated, nothing is jittered and every
-// entry point returns after a cached bool read.
+// Main thread only. With FSRenderTAA off nothing is allocated and nothing is jittered, unless FSRenderFSR is on:
+// FSR then runs this jitter-only (its own jitter sequence, no history; the pre-alpha copy only for its reactive
+// mask). Without either, every entry point returns after a cached bool read.
 namespace FSTAA
 {
     // display(), once a frame once the screen targets are sized: whether TAA runs this frame
@@ -109,8 +110,8 @@ namespace FSTAA
     // the scene as it is now, for the reactive mask.
     void capturePreAlpha(LLRenderTarget& screen, bool main_view);
 
-    // The pipeline's depth before alpha (fs_take_tag_depth): whether TAA wants it this frame, and
-    // that it was taken.
+    // The pipeline's depth before alpha (fs_take_tag_depth): whether TAA's resolve wants it this frame (not under
+    // FSR's jitter-only mode, which has no resolve), and that it was taken.
     bool wantsPreAlphaDepth();
     // render-architecture: the scene before blended alpha, copied this frame (capturePreAlpha), or null. FSR's reactive
     // mask reads it while TAA runs jitter-only.

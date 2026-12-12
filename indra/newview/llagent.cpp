@@ -176,8 +176,7 @@ public:
     EStatus getStatus() const          {return mStatus;};
     void    setStatus(EStatus pStatus) {mStatus = pStatus;};
 
-    static std::map<S32, std::string> sTeleportStatusName;
-    static const std::string& statusName(EStatus status);
+    static const std::string statusName(EStatus status);
     virtual void toOstream(std::ostream& os) const;
 
     virtual bool canRestartTeleport();
@@ -190,11 +189,6 @@ protected:
 private:
     EStatus mStatus;
 };
-
-std::map<S32, std::string> LLTeleportRequest::sTeleportStatusName = { { kPending, "kPending" },
-                                                                      { kStarted, "kStarted" },
-                                                                      { kFailed, "kFailed" },
-                                                                      { kRestartPending, "kRestartPending"} };
 
 class LLTeleportRequestViaLandmark : public LLTeleportRequest
 {
@@ -2737,7 +2731,11 @@ bool LLAgent::needsRenderAvatar()
 bool LLAgent::needsRenderHead()
 {
 // [RLVa:KB] - Checked: RLVa-2.0.2
-    return ((LLVOAvatar::sVisibleInFirstPerson && LLPipeline::sReflectionRender) || (mShowAvatar && !gAgentCamera.isHidingAvatarForFirstPerson())) && (!gRlvHandler.hasBehaviour(RLV_BHVR_SHOWSELFHEAD));
+    // <FS:Trish> [secondlife/viewer#1751] Reflections (water and mirrors) show the head even when the first person view hides it
+    //return ((LLVOAvatar::sVisibleInFirstPerson && LLPipeline::sReflectionRender) || (mShowAvatar && !gAgentCamera.isHidingAvatarForFirstPerson())) && (!gRlvHandler.hasBehaviour(RLV_BHVR_SHOWSELFHEAD));
+    bool reflection_pass = LLPipeline::sReflectionRender || gPipeline.mHeroProbeManager.isMirrorPass();
+    return ((LLVOAvatar::sVisibleInFirstPerson && reflection_pass) || (mShowAvatar && !gAgentCamera.isHidingAvatarForFirstPerson())) && (!gRlvHandler.hasBehaviour(RLV_BHVR_SHOWSELFHEAD));
+    // </FS:Trish>
 // [/RLVa:KB]
 //  return (LLVOAvatar::sVisibleInFirstPerson && LLPipeline::sReflectionRender) || (mShowAvatar && !gAgentCamera.isHidingAvatarForFirstPerson());
 }
@@ -5127,18 +5125,9 @@ bool LLAgent::teleportCore(bool is_local)
         gAgent.setTeleportState( LLAgent::TELEPORT_START );
 
         // <FS:Ansariel> Draw Distance stepping; originally based on SpeedRez by Henri Beauchamp, licensed under LGPL
-        if (gSavedSettings.getBOOL("FSRenderFarClipStepping"))
-        {
-            LLPresetsManager::instance().setIsDrawDistanceSteppingActive(true);
-            F32 draw_distance = gSavedSettings.getF32("RenderFarClip");
-            if (gSavedDrawDistance < draw_distance)
-            {
-                gSavedDrawDistance = draw_distance;
-            }
-            gSavedSettings.setF32("FSSavedRenderFarClip", gSavedDrawDistance);
-            gSavedSettings.setF32("RenderFarClip", 32.0f);
-            gLastDrawDistanceStep = 32.0f;
-        }
+        // <FS:Trish> [FIRE-13876] Moved into startDrawDistanceStepping() so simulator-started teleports can use it too
+        startDrawDistanceStepping();
+        // </FS:Trish>
         // </FS:Ansariel>
     }
     make_ui_sound("UISndTeleportOut");
@@ -5147,6 +5136,25 @@ bool LLAgent::teleportCore(bool is_local)
 
     return true;
 }
+
+// <FS:Trish> [FIRE-13876] Draw Distance stepping (by Ansariel, originally based on SpeedRez by Henri Beauchamp, licensed under LGPL),
+// shared by teleportCore() and process_teleport_start() for teleports started by the simulator (llTeleportAgent and similar)
+void LLAgent::startDrawDistanceStepping()
+{
+    if (gSavedSettings.getBOOL("FSRenderFarClipStepping"))
+    {
+        LLPresetsManager::instance().setIsDrawDistanceSteppingActive(true);
+        F32 draw_distance = gSavedSettings.getF32("RenderFarClip");
+        if (gSavedDrawDistance < draw_distance)
+        {
+            gSavedDrawDistance = draw_distance;
+        }
+        gSavedSettings.setF32("FSSavedRenderFarClip", gSavedDrawDistance);
+        gSavedSettings.setF32("RenderFarClip", 32.0f);
+        gLastDrawDistanceStep = 32.0f;
+    }
+}
+// </FS:Trish>
 
 bool LLAgent::hasRestartableFailedTeleportRequest()
 {
@@ -7120,17 +7128,20 @@ void LLTeleportRequest::restartTeleport()
 }
 
 // TODO this enum -> name idiom should be in a common class rather than repeated various places.
-const std::string& LLTeleportRequest::statusName(EStatus status)
+const std::string LLTeleportRequest::statusName(EStatus status)
 {
-    static std::string invalid_status_str("INVALID");
-    auto iter = LLTeleportRequest::sTeleportStatusName.find(status);
-    if (iter != LLTeleportRequest::sTeleportStatusName.end())
+    switch (status)
     {
-        return iter->second;
-    }
-    else
-    {
-        return invalid_status_str;
+    case kPending:
+        return "kPending";
+    case kStarted:
+        return "kStarted";
+    case kFailed:
+        return "kFailed";
+    case kRestartPending:
+        return "kRestartPending";
+    default:
+        return "INVALID";
     }
 }
 

@@ -123,6 +123,12 @@ protected:
 
     LLSafeHandle<LLObjectSelection> mObjectSelection;
 
+    // <FS:Trish> [FIRE-19411] The held selection is the shared one and changes when the user selects something
+    // else, so remember the owner and name of the object being paid when the floater opens
+    LLUUID mObjectOwnerID;
+    std::string mObjectName;
+    // </FS:Trish>
+
     // <FS:Ansariel> FIRE-16812: Remember last amount paid
     static S32 sLastAmount;
 
@@ -429,6 +435,10 @@ void LLFloaterPay::payViaObject(money_callback callback, LLSafeHandle<LLObjectSe
     LLUUID owner_id;
     bool is_group = false;
     node->mPermissions->getOwnership(owner_id, is_group);
+    // <FS:Trish> [FIRE-19411]
+    floater->mObjectOwnerID = owner_id;
+    floater->mObjectName = node->mName;
+    // </FS:Trish>
 
     // <FS:PP> FIRE-36849: Add tooltip to object name, for long names
     // floater->getChild<LLUICtrl>("object_name_text")->setValue(node->mName);
@@ -562,11 +572,18 @@ void LLFloaterPay::onGive(give_money_ptr info)
         bool is_group = false;
         if (floater->mObjectSelection.notNull())
         {
-            LLSelectNode* node = floater->mObjectSelection->getFirstRootNode();
-            if (node)
+            // <FS:Trish> [FIRE-19411] Confirm the owner of the object actually being paid, not of whatever is selected now
+            //LLSelectNode* node = floater->mObjectSelection->getFirstRootNode();
+            //if (node)
+            //{
+            //    node->mPermissions->getOwnership(payee_id, is_group);
+            //}
+            if (gObjectList.findObject(floater->mTargetUUID))
             {
-                node->mPermissions->getOwnership(payee_id, is_group);
+                payee_id = floater->mObjectOwnerID;
+                is_group = floater->mTargetIsGroup;
             }
+            // </FS:Trish>
             else
             {
                 // object no longer exists
@@ -631,13 +648,16 @@ void LLFloaterPay::give(S32 amount)
                 LLViewerRegion* region = dest_object->getRegion();
                 if (region)
                 {
+                    // <FS:Trish> [FIRE-19411] Use the name of the object being paid, captured when the floater opened
                     // Find the name of the root object
-                    LLSelectNode* node = mObjectSelection->getFirstRootNode();
-                    std::string object_name;
-                    if (node)
-                    {
-                        object_name = node->mName;
-                    }
+                    //LLSelectNode* node = mObjectSelection->getFirstRootNode();
+                    //std::string object_name;
+                    //if (node)
+                    //{
+                    //    object_name = node->mName;
+                    //}
+                    std::string object_name = mObjectName;
+                    // </FS:Trish>
                     S32 tx_type = TRANS_PAY_OBJECT;
                     if(dest_object->isAvatar()) tx_type = TRANS_GIFT;
                     mCallback(mTargetUUID, region, amount, false, tx_type, object_name);

@@ -181,6 +181,10 @@ bool LLBadge::addToView(LLView * view)
 void LLBadge::setLabel(const LLStringExplicit& label)
 {
     mLabel = label;
+    // <FS:Trish> The cached geometry doesn't compare the text: without this, a label of the same length ("3" to "4")
+    // kept showing the old one
+    mFontBuffer.reset();
+    // </FS:Trish>
 }
 
 //

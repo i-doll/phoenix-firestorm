@@ -706,7 +706,10 @@ bool LLAudioChannelFMODSTUDIO::updateBuffer()
         {
             // This is bad, there should ALWAYS be a sound associated with a legit
             // buffer.
-            LL_ERRS() << "No FMOD sound!" << LL_ENDL;
+            // <FS:Trish> [FIRE-35413] Skip this source instead of crashing
+            //LL_ERRS() << "No FMOD sound!" << LL_ENDL;
+            LL_WARNS("FMOD") << "No FMOD sound for buffer, skipping source " << mCurrentSourcep->getID() << LL_ENDL;
+            // </FS:Trish>
             return false;
         }
 

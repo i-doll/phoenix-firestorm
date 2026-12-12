@@ -274,7 +274,7 @@ LLVector3d FSWindField::dustDriftOffset()
 // static
 void FSWindField::uploadHeightFogUniforms(LLGLSLShader& shader)
 {
-    if (!LLGLSLShader::sGlobalDefines.count("FS_HEIGHT_FOG"))
+    if (!LLGLSLShader::sFSHeightFog) // FS_HEIGHT_FOG among the global defines, kept by the shader manager
     {
         return;
     }

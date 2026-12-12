@@ -29,6 +29,8 @@
 
 #include "fsrender/debug/fsstallwatch.h"
 
+#include "llviewercontrol.h"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -613,6 +615,21 @@ void FSStallWatch::frameMark(bool watching, F32 stack_ms)
         return;
     }
 #if LL_WINDOWS
+    // The thread, memory and I/O counters (three system calls a frame) are read only for what reads them: the
+    // hitch log's frame costs (lastFrameCosts, in world with FSHitchLogThresholdMs above 0) and the watcher's CPU
+    // share (watching with a stack threshold). Neither runs while not watching (logging in, teleporting).
+    static LLCachedControl<F32> hitch_threshold(gSavedSettings, "FSHitchLogThresholdMs", 250.f);
+    if (!watching || (stack_ms <= 0.f && hitch_threshold <= 0.f))
+    {
+        live_cpu_frame();
+        sHaveCounters = false;
+        sHaveLastFrame = false;
+        sStackMs.store(stack_ms);
+        sFrameStartUs.store(now_us());
+        sFrameId.fetch_add(1);
+        sWatching.store(watching);
+        return;
+    }
     const Counters now = read_counters(GetCurrentThread());
     if (sHaveCounters)
     {

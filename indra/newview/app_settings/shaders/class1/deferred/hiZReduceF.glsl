@@ -56,17 +56,25 @@ void main()
     // When the source has an odd dimension, the last dest texel's 2x2 block
     // doesn't cover the final row/column. Sample the extra texels so the
     // Hi-Z guarantee (min of all covered texels) is maintained.
-    if ((srcSize.x & 1) == 1)
+    // <FS:Trish> Only the last column and row reach the extra texels: every other texel's taps were redundant
+    // (clamped onto the next block over, which also made the pyramid more conservative than it needed to be)
+    //if ((srcSize.x & 1) == 1)
+    bool fs_last_col = (srcSize.x & 1) == 1 && destCoord.x == srcSize.x / 2 - 1;
+    bool fs_last_row = (srcSize.y & 1) == 1 && destCoord.y == srcSize.y / 2 - 1;
+    // </FS:Trish>
+    if (fs_last_col)
     {
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(2, 0), srcSize - 1), srcLevel).r);
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(2, 1), srcSize - 1), srcLevel).r);
     }
-    if ((srcSize.y & 1) == 1)
+    //if ((srcSize.y & 1) == 1)
+    if (fs_last_row) // <FS:Trish/>
     {
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(0, 2), srcSize - 1), srcLevel).r);
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(1, 2), srcSize - 1), srcLevel).r);
     }
-    if ((srcSize.x & 1) == 1 && (srcSize.y & 1) == 1)
+    //if ((srcSize.x & 1) == 1 && (srcSize.y & 1) == 1)
+    if (fs_last_col && fs_last_row) // <FS:Trish/>
     {
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(2, 2), srcSize - 1), srcLevel).r);
     }

@@ -1999,6 +1999,9 @@ LLPluginClassMedia* LLViewerMediaImpl::newSourceFromMediaType(std::string media_
 //////////////////////////////////////////////////////////////////////////////////////////
 bool LLViewerMediaImpl::initializePlugin(const std::string& media_type)
 {
+    // Allows a suspended initialization to detect whether a newer one has superseded it.
+    const U32 init_generation = ++mPluginInitGeneration;
+
     if(mMediaSource)
     {
         // Save the previous media source's last set size before destroying it.
@@ -2042,6 +2045,16 @@ bool LLViewerMediaImpl::initializePlugin(const std::string& media_type)
         media_source->fsSetHalfSize(mFSHalfSize); // the size it had
     }
     // </FS:Trish>
+
+    // Plugin creation can yield while acquiring the plugin-process mutex. Another
+    // initializePlugin() call may then install a newer source; discard this stale
+    // source rather than replacing and deleting the newer one.
+    if (init_generation != mPluginInitGeneration)
+    {
+        LL_WARNS("Media") << "Plugin initialization superseded by a newer one, discarding plugin for mime type " << media_type << LL_ENDL;
+        delete media_source;
+        return (mMediaSource != nullptr);
+    }
 
     if (media_source)
     {
@@ -3368,6 +3381,8 @@ void LLViewerMediaImpl::doMediaTexUpdate(LLViewerMediaTexture* media_tex, U8* da
 
     // wrap "data" in an LLImageRaw but do NOT make a copy
     LLPointer<LLImageRaw> raw = new LLImageRaw(data, media_tex->getWidth(), media_tex->getHeight(), media_tex->getComponents(), true);
+
+    mFSPictureChangedAt.store(LLTimer::getTotalSeconds(), std::memory_order_relaxed); // <FS:Trish/> FSRenderFSRMediaMask
 
     // *NOTE: Recreating the GL texture each media update may seem wasteful
     // (note the texture creation in preMediaTexUpdate), however, it apparently

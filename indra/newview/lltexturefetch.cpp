@@ -3341,6 +3341,11 @@ void LLTextureFetchWorker::fsPostPriority(F32 priority)
 {
     if (mWorkMutex.trylock())
     {
+        if (mFSHasMail.load(std::memory_order_acquire))
+        {   // a priority parked while the worker was busy is older than this one: fsApplyMail must not put it back
+            LLMutexLock mail(&mFSMailMutex);
+            mFSMailPriority = false;
+        }
         setImagePriority(priority);
         mWorkMutex.unlock();
         return;

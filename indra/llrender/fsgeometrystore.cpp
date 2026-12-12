@@ -174,6 +174,78 @@ namespace
 
     // slices freed off the main thread, retired at the next frame()
     std::mutex sForeignMutex;
+
+    // A new chunk's buffers are checked in stream order (as the arenas' growth is, fsgddarena.cpp verify_grown):
+    // a driver short of video memory can refuse glBufferData, and every buffer placed in that chunk then drew
+    // nothing, for the session. A failed chunk is sealed (FSGeometryStore::takeFailedChunks has its buffers
+    // rebuilt elsewhere) and no new chunk is made for FS_GEOM_FAIL_BLOCK_FRAMES, so buffers stay stock meanwhile.
+    constexpr U32 FS_GEOM_FAIL_BLOCK_FRAMES = 3600;
+    std::mutex sFailedMutex;
+    std::vector<U32> sFailedIds;            // GL thread to main: chunks with a buffer the driver gave no storage
+    U32 sBlockChunksUntil = 0;              // main: store frame before which no chunk is made
+    U32 sFailedSealed = 0;                  // main: failed chunks sealed since takeFailedChunks
+    U32 sChunksFailed = 0;                  // main: for the log
+
+    // GL thread. value: buffer name << 32 | chunk id
+    void verify_chunk_buffer(U64 value)
+    {
+        const GLuint buffer = (GLuint)(value >> 32);
+        const U32 id = (U32)value;
+        if (!buffer || !glIsBuffer(buffer))
+        {
+            return; // deleted meanwhile: its chunk is gone
+        }
+        GLint size = 0;
+        if (glGetNamedBufferParameteriv)
+        {
+            glGetNamedBufferParameteriv(buffer, GL_BUFFER_SIZE, &size);
+        }
+        else
+        {
+            GLint prev = 0;
+            glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &prev);
+            glBindBuffer(GL_COPY_READ_BUFFER, buffer);
+            glGetBufferParameteriv(GL_COPY_READ_BUFFER, GL_BUFFER_SIZE, &size);
+            glBindBuffer(GL_COPY_READ_BUFFER, (GLuint)prev);
+        }
+        if (size <= 0)
+        {
+            std::lock_guard<std::mutex> lock(sFailedMutex);
+            sFailedIds.push_back(id);
+        }
+    }
+
+    // Main thread: seals the chunks whose check failed
+    void take_failed()
+    {
+        std::vector<U32> ids;
+        {
+            std::lock_guard<std::mutex> lock(sFailedMutex);
+            if (sFailedIds.empty())
+            {
+                return;
+            }
+            ids.swap(sFailedIds);
+        }
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        for (U32 id : ids)
+        {
+            auto it = sChunks.find(id);
+            if (it == sChunks.end() || it->second->mSealed)
+            {
+                continue;
+            }
+            it->second->mSealed = true;
+            ++sFailedSealed;
+            ++sChunksFailed;
+            sBlockChunksUntil = sFrame + FS_GEOM_FAIL_BLOCK_FRAMES;
+            LL_WARNS("FSGeometryStore") << llformat("A %.0f MB geometry store chunk got no storage from the driver (video memory short): "
+                                                    "sealed, its buffers rebuilt, no new chunks for %u frames (%u so far)",
+                                                    (F64)it->second->mBytes / (1024.0 * 1024.0), FS_GEOM_FAIL_BLOCK_FRAMES, sChunksFailed)
+                                        << LL_ENDL;
+        }
+    }
     std::vector<FSGeomSlice> sForeign;
     std::atomic<bool> sHaveForeign{ false };
 
@@ -310,6 +382,10 @@ namespace
         glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)index_bytes, nullptr, GL_DYNAMIC_DRAW);
         glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         chunk->mBytes += index_bytes;
+        for (U32 i = 0; i <= count; ++i)
+        {
+            FSGLStream::recordCall(&verify_chunk_buffer, ((U64)names[i] << 32) | (U64)chunk->mId);
+        }
         chunk->mVerts.grow(vert_cap);
         chunk->mIndices.grow(index_cap);
 
@@ -363,6 +439,12 @@ namespace
 
     bool take_slice(FSGeomChunk* chunk, U32 verts, U32 indices, FSGeomSlice& out)
     {
+        // Both allocators' largest free range first: a chunk with room for the vertices but not the indices
+        // allocated and released the vertex range for nothing, in each such chunk the search passed
+        if (chunk->mVerts.largestFree() < verts || chunk->mIndices.largestFree() < indices)
+        {
+            return false;
+        }
         U32 vertex = 0;
         U32 index = 0;
         if (!chunk->mVerts.allocate(verts, vertex))
@@ -486,7 +568,7 @@ bool FSGeometryStore::allocate(U32 mask, U32 verts, U32 indices, FSGeomSlice& ou
     {
         for (FSGeomChunk* chunk : group->second)
         {
-            if (!chunk->mDedicated && take_slice(chunk, verts, indices, out))
+            if (!chunk->mDedicated && !chunk->mSealed && take_slice(chunk, verts, indices, out))
             {
                 return true;
             }
@@ -522,6 +604,10 @@ bool FSGeometryStore::allocate(U32 mask, U32 verts, U32 indices, FSGeomSlice& ou
     if (verts > vert_cap || indices > index_cap)
     {   // bigger than this step: a full size chunk if it fits one
         caps(max_bytes, vert_cap, index_cap);
+    }
+    if ((S32)(sBlockChunksUntil - sFrame) > 0)
+    {   // a chunk got no storage lately: the buffer stays stock
+        return false;
     }
     FSGeomChunk* chunk = nullptr;
     if (verts > vert_cap || indices > index_cap)
@@ -574,6 +660,7 @@ void FSGeometryStore::frame()
 {
     ++sFrame;
     take_foreign();
+    take_failed();
     if (!sRetired.empty() || sNeedFence || !reached(sKnownDone, sLastFence))
     {
         if (sNeedFence)
@@ -616,7 +703,7 @@ void FSGeometryStore::frame()
     for (auto& entry : sChunks)
     {
         FSGeomChunk* chunk = entry.second;
-        if (!chunk->mSlices && (chunk->mDedicated || !sAccepting || sFrame - chunk->mEmptySince >= FS_GEOM_EMPTY_FRAMES))
+        if (!chunk->mSlices && (chunk->mDedicated || chunk->mSealed || !sAccepting || sFrame - chunk->mEmptySince >= FS_GEOM_EMPTY_FRAMES))
         {
             dead.push_back(chunk);
         }
@@ -625,6 +712,45 @@ void FSGeometryStore::frame()
     {
         destroy_chunk(chunk);
     }
+}
+
+U64 FSGeometryStore::bytesInUse()
+{
+    U64 used = 0;
+    for (auto& group : sGroups)
+    {
+        const U32 vsize = vertex_size(group.first);
+        for (const FSGeomChunk* chunk : group.second)
+        {
+            used += (U64)chunk->mVerts.used() * vsize + (U64)chunk->mIndices.used() * sizeof(U16);
+        }
+    }
+    return used;
+}
+
+U32 FSGeometryStore::takeFailedChunks()
+{
+    const U32 sealed = sFailedSealed;
+    sFailedSealed = 0;
+    return sealed;
+}
+
+U32 FSGeometryStore::sealChunks(U64& bytes)
+{
+    llassert(on_main_thread());
+    U32 sealed = 0;
+    bytes = 0;
+    for (auto& entry : sChunks)
+    {
+        FSGeomChunk* chunk = entry.second;
+        if (!chunk->mSealed)
+        {
+            chunk->mSealed = true;
+            ++sealed;
+            bytes += chunk->mBytes;
+        }
+    }
+    return sealed;
 }
 
 void FSGeometryStore::finish()

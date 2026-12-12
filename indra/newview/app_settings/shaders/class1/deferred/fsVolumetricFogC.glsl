@@ -68,6 +68,7 @@ void main()
     {
         s_far = floatBitsToUint(max(none, 0.0));
     }
+    memoryBarrierShared();  // barrier() alone orders shared memory from GLSL 4.30; explicit for older drivers
     barrier();
 
     // The column's pixels: the columns split the camera's uv evenly, as the depth buffer does
@@ -96,6 +97,7 @@ void main()
         atomicMax(s_far, floatBitsToUint(max(far_depth, 0.0)));
 #endif
     }
+    memoryBarrierShared();
     barrier();
 
     if (gl_LocalInvocationIndex == 0u)

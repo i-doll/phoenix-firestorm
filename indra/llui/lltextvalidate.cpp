@@ -38,8 +38,13 @@
 namespace LLTextValidate
 {
 
-static S32 strtol(const std::string& str) { return ::strtol(str.c_str(), NULL, 10); }
-static S32 strtol(const LLWString& str) { return ::strtol(wstring_to_utf8str(str).c_str(), NULL, 10); }
+// <FS:Trish> [secondlife/viewer#3461] Parsed wider than S32 so the S32 validators can reject values past S32_MAX: as an S32, 2147483648
+// came out negative (or saturated) and was taken for a valid, different number.
+//static S32 strtol(const std::string& str) { return ::strtol(str.c_str(), NULL, 10); }
+//static S32 strtol(const LLWString& str) { return ::strtol(wstring_to_utf8str(str).c_str(), NULL, 10); }
+static S64 strtoll(const std::string& str) { return ::strtoll(str.c_str(), NULL, 10); }
+static S64 strtoll(const LLWString& str) { return ::strtoll(wstring_to_utf8str(str).c_str(), NULL, 10); }
+// </FS:Trish>
 
 static LLSD llsd(const std::string& str) { return LLSD(str); }
 static LLSD llsd(const LLWString& str) { return LLSD(wstring_to_utf8str(str)); }
@@ -177,11 +182,17 @@ class ValidatorPositiveS32 : public ValidatorImpl
             }
         }
 
-        auto val = strtol(trimmed);
+        auto val = strtoll(trimmed); // <FS:Trish/> [secondlife/viewer#3461] was strtol(trimmed)
         if (val <= 0)
         {
             return setError("Validator_InvalidNumericString", LLSD().with("STR", llsd(trimmed)));
         }
+        // <FS:Trish> [secondlife/viewer#3461] Reject values past S32_MAX
+        if (val > S32_MAX)
+        {
+            return setError("Validator_NumberTooLarge", LLSD().with("STR", llsd(trimmed)).with("MAX", S32_MAX));
+        }
+        // </FS:Trish>
 
         return resetError();
     }
@@ -221,11 +232,17 @@ class ValidatorNonNegativeS32 : public ValidatorImpl
             }
         }
 
-        auto val = strtol(trimmed);
+        auto val = strtoll(trimmed); // <FS:Trish/> [secondlife/viewer#3461] was strtol(trimmed)
         if (val < 0)
         {
             return setError("Validator_InvalidNumericString", LLSD().with("STR", llsd(trimmed)));
         }
+        // <FS:Trish> [secondlife/viewer#3461] Reject values past S32_MAX
+        if (val > S32_MAX)
+        {
+            return setError("Validator_NumberTooLarge", LLSD().with("STR", llsd(trimmed)).with("MAX", S32_MAX));
+        }
+        // </FS:Trish>
 
         return resetError();
     }
@@ -264,11 +281,17 @@ class ValidatorNonNegativeS32NoSpace : public ValidatorImpl
             }
         }
 
-        auto val = strtol(test_str);
+        auto val = strtoll(test_str); // <FS:Trish/> [secondlife/viewer#3461] was strtol(test_str)
         if (val < 0)
         {
             return setError("Validator_InvalidNumericString", LLSD().with("STR", llsd(test_str)));
         }
+        // <FS:Trish> [secondlife/viewer#3461] Reject values past S32_MAX
+        if (val > S32_MAX)
+        {
+            return setError("Validator_NumberTooLarge", LLSD().with("STR", llsd(test_str)).with("MAX", S32_MAX));
+        }
+        // </FS:Trish>
 
         return resetError();
     }

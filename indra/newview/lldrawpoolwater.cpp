@@ -265,6 +265,19 @@ void LLDrawPoolWater::fsReleaseFoamDepth()
     }
 }
 
+// <FS:Trish> Agent space is re-based at every region crossing, which shifted the foam and glint
+// patterns (hashed from agent space positions) all at once. The global position of the agent space
+// origin, wrapped at 4096 m, is added to agent space xy so they keep to the world; they jump only
+// where the wrap falls, every 16 regions.
+static void fs_bind_water_world_xy(LLGLSLShader* shader)
+{
+    static LLStaticHashedString s_world_xy("fs_water_world_xy");
+    const LLVector3d origin = gAgent.getPosGlobalFromAgent(LLVector3::zero);
+    auto wrap = [](F64 v) { const F64 w = fmod(v, 4096.0); return (F32)(w < 0.0 ? w + 4096.0 : w); };
+    shader->uniform2f(s_world_xy, wrap(origin.mdV[VX]), wrap(origin.mdV[VY]));
+}
+// </FS:Trish>
+
 // Returns the texture unit fs_foam_depth was bound on, or -1
 static S32 fs_bind_water_foam(LLGLSLShader* shader, LLRenderTarget& water_dis)
 {
@@ -280,6 +293,7 @@ static S32 fs_bind_water_foam(LLGLSLShader* shader, LLRenderTarget& water_dis)
     {
         return -1;
     }
+    fs_bind_water_world_xy(shader);
     const F32 detail = detail_setting ? 1.f : 0.f;
 
     // Wrapped so the phase keeps its precision; the pattern jumps once an hour
@@ -316,10 +330,12 @@ static void fs_bind_water_glints(LLGLSLShader* shader)
     {
         return;
     }
+    fs_bind_water_world_xy(shader);
 
-    // The angle one pixel covers at the centre of the view, for the glints' footprint
+    // The angle one rendered pixel covers at the centre of the view, for the glints' footprint:
+    // the render target's height, which is below the window's under dynamic resolution or upscaling
     LLViewerCamera* camera = LLViewerCamera::getInstance();
-    const F32 pixel_angle = 2.f * tanf(camera->getView() * 0.5f) / (F32)llmax(camera->getViewHeightInPixels(), 1);
+    const F32 pixel_angle = 2.f * tanf(camera->getView() * 0.5f) / (F32)llmax((S32)gPipeline.mRT->screen.getHeight(), 1);
 
     // Wrapped so the phase keeps its precision; the pattern jumps once an hour
     const F32 phase = (F32)fmod(LLFrameTimer::getElapsedSeconds(), 3600.0);

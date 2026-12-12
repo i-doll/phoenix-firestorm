@@ -143,6 +143,11 @@ public:
     static bool canSendTypingStart();
 
     /*
+     * Returns true if the user can send a group notice (checks @sendgroupnotice)
+     */
+    static bool canSendGroupNotice();
+
+    /*
      * Returns true if the user is allowed to start a - P2P or group - conversation with the specified UUID (or if the session already exists, unless 'ignore open' is specified)
      */
     static bool canStartIM(const LLUUID& idRecipient, bool fIgnoreOpen = false);

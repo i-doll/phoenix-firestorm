@@ -11,6 +11,7 @@
 // sparkling instead of aliasing.
 
 uniform vec3 eyeVec;            // camera position, agent space
+uniform vec2 fs_water_world_xy; // agent space origin's global position, wrapped (lldrawpoolwater.cpp)
 uniform vec4 fs_glint_params;   // x intensity (0 = off), y density, z animation phase (s), w pixel angle (rad)
 uniform float fs_glint_glade;   // strength of the moon's glade, 0 unless the moon is the light
 
@@ -104,7 +105,7 @@ float fsWaterGlint(vec3 pos, vec3 n, vec3 up, vec3 v, vec3 l, vec2 view_offset)
     float cell1 = cell0 * 2.0;
 
     float chance = clamp(lobe * 0.3 * density, 0.0, 1.0);
-    vec2 w = view_offset + eyeVec.xy;
+    vec2 w = view_offset + eyeVec.xy + fs_water_world_xy;
     float t = fs_glint_params.z;
 
     // A point about a pixel and a half across, but never more than a quarter of the cell

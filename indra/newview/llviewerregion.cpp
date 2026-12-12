@@ -3573,9 +3573,15 @@ void LLViewerRegion::unpackRegionHandshake()
         else
         {
             LLFloaterRegionInfo::sRefreshFromRegion(this);
-            setCapabilitiesReceivedCallback([](const LLUUID&, LLViewerRegion* regionp)
+            // This fires from the capabilities coroutine, but queueQuery must
+            // run on the main coroutine.  The region may be gone by then, so
+            // look it up again.
+            setCapabilitiesReceivedCallback([](const LLUUID& region_id, LLViewerRegion*)
             {
-                fs_query_terrain_features(regionp);
+                LLAppViewer::instance()->postToMainCoro([region_id]()
+                {
+                    fs_query_terrain_features(LLWorld::getInstance()->getRegionFromID(region_id));
+                });
             });
         }
         // </FS:Trish>

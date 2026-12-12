@@ -258,6 +258,17 @@ bool LLFloaterGesture::postBuild()
     return true;
 }
 
+// <FS:Trish> FIRE-37088: Give the filter keyboard focus on open so the user can type straight away
+// virtual
+void LLFloaterGesture::onOpen(const LLSD& key)
+{
+    if (mFilterEditor)
+    {
+        mFilterEditor->setFocus(true);
+    }
+}
+// </FS:Trish>
+
 // <FS:PP> FIRE-5646: Option to show only active gestures
 void LLFloaterGesture::refreshForActiveSort()
 {

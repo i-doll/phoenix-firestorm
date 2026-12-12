@@ -399,7 +399,7 @@
       <key>FSRenderCheapAvatarAlphaCrowd</key>
       <integer>0</integer>
       <key>FSRenderCheapAvatarAlphaDistance</key>
-      <real>2.0</real>
+      <real>12.0</real>
       <key>FSRenderCheapParticles</key>
       <boolean>1</boolean>
       <key>FSRenderChromaticAberration</key>

@@ -756,6 +756,7 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
             float w = 1.0;
             w -= FS_CASCADE_FADE_IN(max(spos.z-far_split.z, 0.0)/transition_domain.z);
             //w = clamp(w, 0.0, 1.0);
+            w = clamp(w, 0.0, 1.0); // <FS:Trish/> closely spaced splits overlap their bands and pushed w below 0, so the weights could sum to 0
             // <FS:Trish> Under the cascade dither one of the two overlapping cascades weighs exactly 0:
             // skip its lookup (up to 25 taps) instead of multiplying it by 0. The same sum.
             if (w != 0.0)
@@ -792,6 +793,7 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
             w -= FS_CASCADE_FADE_IN(max(spos.z-far_split.y, 0.0)/transition_domain.y);
             w -= FS_CASCADE_FADE_OUT(max(near_split.z-spos.z, 0.0)/transition_domain.z);
             //w = clamp(w, 0.0, 1.0);
+            w = clamp(w, 0.0, 1.0); // <FS:Trish/> closely spaced splits overlap their bands and pushed w below 0, so the weights could sum to 0
             // <FS:Trish> Under the cascade dither one of the two overlapping cascades weighs exactly 0:
             // skip its lookup (up to 25 taps) instead of multiplying it by 0. The same sum.
             if (w != 0.0)
@@ -819,6 +821,7 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
             w -= FS_CASCADE_FADE_IN(max(spos.z-far_split.x, 0.0)/transition_domain.x);
             w -= FS_CASCADE_FADE_OUT(max(near_split.y-spos.z, 0.0)/transition_domain.y);
             //w = clamp(w, 0.0, 1.0);
+            w = clamp(w, 0.0, 1.0); // <FS:Trish/> closely spaced splits overlap their bands and pushed w below 0, so the weights could sum to 0
             // <FS:Trish> Under the cascade dither one of the two overlapping cascades weighs exactly 0:
             // skip its lookup (up to 25 taps) instead of multiplying it by 0. The same sum.
             if (w != 0.0)
@@ -851,6 +854,7 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
             float w = 1.0;
             w -= FS_CASCADE_FADE_OUT(max(near_split.x-spos.z, 0.0)/transition_domain.x);
             //w = clamp(w, 0.0, 1.0);
+            w = clamp(w, 0.0, 1.0); // <FS:Trish/> closely spaced splits overlap their bands and pushed w below 0, so the weights could sum to 0
             // <FS:Trish> Under the cascade dither one of the two overlapping cascades weighs exactly 0:
             // skip its lookup (up to 25 taps) instead of multiplying it by 0. The same sum.
             if (w != 0.0)
@@ -876,10 +880,11 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
             // </FS:Trish>
         }
 
-        shadow /= weight;
+        //shadow /= weight;
+        shadow = weight > 0.0 ? shadow / weight : 1.0; // <FS:Trish/> no NaN when no cascade weighed in
         // <FS:Trish> FSRenderShadowScreenFilter
 #if defined(FS_SHADOW_SCREEN_FILTER)
-        fs_sun_penumbra_px = max(fs_pen_sum / weight, 0.0);
+        fs_sun_penumbra_px = max(fs_pen_sum / max(weight, 1e-4), 0.0);
 #endif
         // </FS:Trish>
 #if defined(FS_SHADOW_EDGE_FADE)

@@ -331,6 +331,7 @@ private:
     void onClickRefresh();
     void buyObject(FSObjectProperties& details, LLViewerObject* objectp);
     void sitOnObject(FSObjectProperties& details, LLViewerObject* objectp);
+    void zoomToObject(LLViewerObject* objectp);
     void onCommitCheckboxBeacons();
 	
 	void onCopyToClipboard();
@@ -476,6 +477,7 @@ public:
     LLCheckBoxCtrl* mCheckboxClickTouch{ nullptr };
     LLCheckBoxCtrl* mCheckboxClickBuy{ nullptr };
     LLCheckBoxCtrl* mCheckboxClickSit{ nullptr };
+    LLCheckBoxCtrl* mCheckboxClickZoom{ nullptr };
 };
 
 #endif // FS_AREASEARCH_H

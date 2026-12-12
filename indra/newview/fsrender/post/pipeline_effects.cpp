@@ -49,6 +49,10 @@ void LLPipeline::releaseFSPostTargets()
         level.release();
     }
     mBloomLevelCount = 0;
+    // <FS:Trish> FSRenderBloomStreaks: the streak pair, sized from a bloom level
+    mBloomStreak[0].release();
+    mBloomStreak[1].release();
+    // </FS:Trish>
     // <FS:Trish> FSRenderBloomLensDirt
     mFSLensDirtMask.release();
     mFSLensDirtMaskStrength = -1.f;
@@ -355,7 +359,12 @@ void LLPipeline::renderUnderwaterRays()
     // The caustic pattern of the floor (fs_bind_water_caustics), also when floor caustics are off
     constexpr F64 wrap = 6283.185307179586; // 1000 turns of the phase, seamless
     const F32 phase = (F32)fmod(LLFrameTimer::getElapsedSeconds() * llclamp((F32)caustic_speed, 0.f, 10.f), wrap);
-    const glm::mat4 inv_view = glm::inverse(get_current_modelview());
+    // plus the wrapped global offset the floor's caustics get, so the shafts line up with them and keep to
+    // the world across region crossings (fs_agent_origin_wrapped)
+    glm::mat4 inv_view = glm::inverse(get_current_modelview());
+    const glm::vec2 world_xy = fs_agent_origin_wrapped();
+    inv_view[3].x += world_xy.x;
+    inv_view[3].y += world_xy.y;
 
     // March
     {
@@ -461,7 +470,9 @@ void LLPipeline::renderSpotVolumetrics()
         S32 mSlot;      // shadow slot, -1 for none
         F32 mWeight;    // fade in and out, 0 to 1
     };
-    std::vector<VolumeLight> lights;
+    // kept between frames (cleared, not freed): no allocations a frame
+    static std::vector<VolumeLight> lights;
+    lights.clear();
     static LLCachedControl<F32> near_range(gSavedSettings, "FSRenderSpotVolumetricNearRange", 20.f);
 
     LLViewerCamera* camera = LLViewerCamera::getInstance();
@@ -522,10 +533,12 @@ void LLPipeline::renderSpotVolumetrics()
     // The weights live as long as the light stays a candidate: one that leaves the frustum or
     // the nearby lights is dropped at once. The pointers are only compared, never followed.
     static std::unordered_map<const LLDrawable*, F32> s_weights;
-    std::unordered_map<const LLDrawable*, F32> weights;
+    static std::unordered_map<const LLDrawable*, F32> weights;  // swapped with s_weights below; cleared, not freed
+    weights.clear();
     const size_t wanted = (size_t)llclamp((S32)max_lights, 1, 16);
     const F32 step = llclamp(gFrameIntervalSeconds.value(), 0.f, 0.1f) / 0.35f;
-    std::vector<VolumeLight> drawn;
+    static std::vector<VolumeLight> drawn;  // swapped with lights below
+    drawn.clear();
     for (size_t i = 0; i < lights.size(); ++i)
     {
         auto it = s_weights.find(lights[i].mDrawable);
@@ -1255,6 +1268,12 @@ void LLPipeline::renderBloom()
         width /= 2;
         height /= 2;
     }
+    // <FS:Trish> Levels past this count (FSRenderBloomLevels lowered, a smaller screen) are not drawn or read: freed
+    for (U32 i = count; i < FS_BLOOM_MAX_LEVELS; ++i)
+    {
+        mBloomLevels[i].release(); // a no-op on a released target
+    }
+    // </FS:Trish>
     if (count == 0)
     {
         return;

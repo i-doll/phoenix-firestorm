@@ -54,6 +54,7 @@ in vec4 refCoord;
 in vec4 littleWave;
 in vec4 view;
 in vec3 vary_position;
+in vec3 vary_tangent; // <FS:Trish/> world X in eye space (waterV.glsl), for Snell's window's wave frame
 
 #ifdef FS_WATER_FOAM
 in vec3 vary_normal;
@@ -105,8 +106,10 @@ vec3 fsSnellFresnel(vec3 c, vec3 eta)
 vec3 fsSnellTransmission(vec3 pos, vec3 wavef, float footprint)
 {
     vec3 n = normalize(waterPlane.xyz);
-    vec3 t = cross(n, vec3(0.0, 0.0, 1.0));
-    t = dot(t, t) > 1e-4 ? normalize(t) : vec3(1.0, 0.0, 0.0);
+    // The waves are drawn in world XY, so tilt along the surface's world axes. A frame built from the
+    // eye's Z axis turned with the camera and slid the rim ripples around as the view rotated.
+    vec3 t = vary_tangent - n * dot(vary_tangent, n);
+    t = dot(t, t) > 1e-8 ? normalize(t) : normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
     vec3 b = cross(n, t);
     n = normalize(n + 0.12 * (wavef.x * t + wavef.y * b));
 

@@ -1957,8 +1957,8 @@ S32 LLVertexBuffer::fsStoreAllocate(U32 nverts, U32 nindices)
     U32 offsets[TYPE_MAX] = {};
     const U32 size = calcOffsets(mTypeMask, offsets, nverts);
     const U32 index_size = nindices * (U32)sizeof(U16);
-    if (in_store && nverts == mFSStore.mVerts && nindices == mFSStore.mIndices)
-    {   // the same shape: the slice and the contents stay
+    if (in_store && nverts == mFSStore.mVerts && nindices == mFSStore.mIndices && !mFSStore.mChunk->mSealed)
+    {   // the same shape: the slice and the contents stay (not in a chunk FSVRAMPagingRecovery sealed: it moves out)
         mNumVerts = nverts;
         mNumIndices = nindices;
         return 1;
@@ -2158,11 +2158,20 @@ void LLVertexBuffer::fsStoreFlush(U32 target, U32 start, U32 end, const void* da
     };
     if (target == GL_ELEMENT_ARRAY_BUFFER)
     {
+        // <FS:Trish> Clamped to the slice: past it is the next buffer's indices in the shared chunk (a stock
+        // buffer's overrun stayed in its own GL buffer)
+        if (start >= mIndicesSize)
+        {
+            return;
+        }
+        const U32 index_bytes = llmin(bytes, mIndicesSize - start);
         if (!gGLManager.mHasDSA)
         {
             glBindBuffer(GL_COPY_WRITE_BUFFER, chunk->mIB);
         }
-        upload(chunk->mIB, mFSIndexByteBase + start, bytes, src);
+        //upload(chunk->mIB, mFSIndexByteBase + start, bytes, src);
+        upload(chunk->mIB, mFSIndexByteBase + start, index_bytes, src);
+        // </FS:Trish>
     }
     else
     {

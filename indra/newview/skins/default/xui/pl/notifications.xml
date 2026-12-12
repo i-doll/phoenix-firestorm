@@ -2156,6 +2156,8 @@ Kontynuować?
 	</notification>
 	<notification label="Wybierz Majątek" name="EstateTrustedExperienceAdd">
 		Dodać do listy kluczy tylko dla tego majątku czy dla [ALL_ESTATES]?
+
+Uwaga: każdy, kto zaakceptował kluczową przygodę, może wejść do majątku, nawet jeśli jest on zamknięty dla publiczności. Aby przygoda mogła tu tylko uruchamiać skrypty bez otwierania majątku, dodaj ją do listy dostępu.
 		<usetemplate canceltext="Anuluj" name="yesnocancelbuttons" notext="Wszystkie majątki" yestext="Ten majątek"/>
 	</notification>
 	<notification label="Wybierz Majątek" name="EstateTrustedExperienceRemove">

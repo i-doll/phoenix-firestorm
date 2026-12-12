@@ -57,6 +57,7 @@ uniform mat4 fs_ind_inv_proj;               // this frame's inverse projection
 uniform mat4 fs_ind_to_prev_view;           // this frame's camera space to last frame's
 uniform mat4 fs_ind_proj;                   // the projection (last frame's is taken to be the same)
 uniform float fs_ind_history;               // the largest weight of the history, 0 when there is none
+uniform int fs_ind_fixed;                   // 1: the walk's fixed 4x4 pattern (no TAA or FSR), filtered 5x5
 // <FS:Trish> FSRenderTemporalFilter: the motion vectors (RG16F, last frame's UV - this frame's), where they were made
 // this frame: a moving avatar or vehicle finds its own history instead of what stood behind it
 uniform sampler2D fs_ind_motion;
@@ -81,9 +82,12 @@ void main()
     vec4 gi_c = texelFetch(fs_indirect_gi, texel, 0);
     vec4 bend_c = texelFetch(fs_indirect_bent, texel, 0);
     float z = gi_c.a;
-    // <FS:Trish> the view depth's change across a texel, before any pixel of the quad returns (derivatives)
-    float fs_dz = max(abs(dFdx(z)), abs(dFdy(z)));
-    // </FS:Trish>
+    // The view depth's change across a texel is taken below from the axis neighbours on the same side as the
+    // smallest step: a quad derivative across a silhouette took the whole jump, and the tolerance it set let the
+    // background's history in at full weight (bent normals and light trailing along edges)
+    //float fs_dz = max(abs(dFdx(z)), abs(dFdy(z)));
+    float fs_dzx = 1e9;
+    float fs_dzy = 1e9;
 
     if (z <= 0.0 || !fsFinite4(gi_c))
     {
@@ -99,9 +103,13 @@ void main()
     float w_sum = 0.0;
     vec3 lo = gi_c.rgb;
     vec3 hi = gi_c.rgb;
-    for (int i = 0; i < 9; ++i)
+    // 3x3, or 5x5 over the walk's fixed 4x4 pattern; the centre (i == centre) counts twice
+    int span = fs_ind_fixed != 0 ? 5 : 3;
+    int centre = (span * span) / 2;
+    for (int i = 0; i < span * span; ++i)
     {
-        ivec2 t = clamp(texel + ivec2(i % 3, i / 3) - ivec2(1), ivec2(0), size - ivec2(1));
+        ivec2 o = ivec2(i % span, i / span) - ivec2(span / 2);
+        ivec2 t = clamp(texel + o, ivec2(0), size - ivec2(1));
         vec4 g = texelFetch(fs_indirect_gi, t, 0);
         if (g.a <= 0.0)
         {
@@ -112,8 +120,16 @@ void main()
         {
             continue;
         }
+        if (o.y == 0 && abs(o.x) == 1)
+        {
+            fs_dzx = min(fs_dzx, abs(g.a - z));
+        }
+        else if (o.x == 0 && abs(o.y) == 1)
+        {
+            fs_dzy = min(fs_dzy, abs(g.a - z));
+        }
         float rel = abs(g.a - z) * inv_tol;
-        float w = (i == 4 ? 2.0 : 1.0) / (1.0 + rel * rel * 4.0);
+        float w = (i == centre ? 2.0 : 1.0) / (1.0 + rel * rel * 4.0);
         gi_sum += w * g.rgb;
         bend_sum += w * b.xyz;
         w_sum += w;
@@ -123,6 +139,7 @@ void main()
             hi = max(hi, g.rgb);
         }
     }
+    float fs_dz = max(fs_dzx < 1e8 ? fs_dzx : 0.0, fs_dzy < 1e8 ? fs_dzy : 0.0);
     vec3 gi = gi_sum / max(w_sum, 1e-4);
     vec3 bend = bend_sum / max(w_sum, 1e-4);
 
@@ -147,7 +164,9 @@ void main()
             float fs_prev_z = -prev_view.z;
             if (fs_ind_use_motion != 0)
             {
-                vec2 by_motion = tc + texture(fs_ind_motion, tc).rg;
+                // nearest texel: a filtered read blends an edge's vector with the background's
+                ivec2 msize = textureSize(fs_ind_motion, 0);
+                vec2 by_motion = tc + texelFetch(fs_ind_motion, clamp(ivec2(tc * vec2(msize)), ivec2(0), msize - 1), 0).rg;
                 if (length((by_motion - prev_tc) * vec2(size)) > 0.25) // in texels on both axes
                 {
                     prev_tc = by_motion;

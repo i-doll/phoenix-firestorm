@@ -45,8 +45,21 @@ uniform float fs_impostor_fade;
 // furniture and each other where the avatars would, and SSAO, shadows and motion follow the body, not a flat card
 uniform sampler2D fs_impostor_depth;
 uniform vec4 fs_imp_depth;              // A and B of the capture's depth row (z = -B / (ndc + A)), its centre's distance, on
+                                        // (w above 1: how far, in metres, a pixel may sit from the card; 4 for avatars)
 uniform mat4 projection_matrix;
 in float vary_fs_eye_z;
+// </FS:Trish>
+// <FS:Trish> FSRenderSceneImpostors (fssceneimpostors.cpp): the card of a far part of the scene keeps its capture's
+// G-buffer as it was, material flags and all (PBR, legacy, fullbright masks), and takes its coverage from its depth,
+// as the albedo's alpha in the G-buffer is not coverage. 0 for avatars.
+uniform float fs_imp_keep_gbuffer;
+// Its normals are in the eye space of the camera that captured it, which looked straight at the group: this turns them
+// into the current view's (the camera turns freely while a card stays in use, and the light found them facing away)
+uniform mat3 fs_imp_normal_rot;
+vec2 octEncode(vec3 n);
+vec3 octDecode(vec2 f);
+float packGeoNormal(vec3 g);
+vec3 unpackGeoNormal(float v);
 // </FS:Trish>
 
 vec3 linear_to_srgb(vec3 c);
@@ -57,7 +70,20 @@ void main()
 {
     vec4 col = texture(diffuseMap, vary_texcoord0.xy);
 
-    if (col.a < minimum_alpha)
+    // <FS:Trish> FSRenderSceneImpostors: covered where the capture wrote depth
+    //if (col.a < minimum_alpha)
+    bool fs_uncovered = col.a < minimum_alpha;
+    if (fs_imp_keep_gbuffer > 0.0)
+    {
+        float cover_d = texture(fs_impostor_depth, vary_texcoord0.xy).r;
+#ifdef REVERSE_Z
+        fs_uncovered = cover_d <= 0.0;
+#else
+        fs_uncovered = cover_d >= 1.0;
+#endif
+    }
+    if (fs_uncovered)
+    // </FS:Trish>
     {
         discard;
     }
@@ -83,7 +109,8 @@ void main()
         float ndc = 2.0 * d - 1.0;
 #endif
         float z_capture = -fs_imp_depth.y / (ndc + fs_imp_depth.x);    // eye z at the capture (negative ahead)
-        float offset = clamp(-z_capture - fs_imp_depth.z, -4.0, 4.0);  // metres behind the centre
+        float range = fs_imp_depth.w > 1.0 ? fs_imp_depth.w : 4.0;   // FSRenderSceneImpostors: the group's radius
+        float offset = clamp(-z_capture - fs_imp_depth.z, -range, range); // metres behind the centre
         float z = vary_fs_eye_z - offset;
         float cz = projection_matrix[2][2] * z + projection_matrix[3][2];
         float cw = projection_matrix[2][3] * z + projection_matrix[3][3];
@@ -103,9 +130,28 @@ void main()
     vec4 norm = texture(normalMap,   vary_texcoord0.xy);
     vec4 spec = texture(specularMap, vary_texcoord0.xy);
 
-    frag_data[0] = vec4(col.rgb, 0.0);
+    // <FS:Trish> FSRenderSceneImpostors: the captured G-buffer as it was: the albedo's alpha (legacy materials' emissive
+    // mask), the material flags, and the normals turned into this view
+    //frag_data[0] = vec4(col.rgb, 0.0);
+    //frag_data[1] = spec;
+    //frag_data[2] = vec4(norm.xyz, GBUFFER_FLAG_HAS_ATMOS);
     frag_data[1] = spec;
-    frag_data[2] = vec4(norm.xyz, GBUFFER_FLAG_HAS_ATMOS);
+    if (fs_imp_keep_gbuffer > 0.0)
+    {
+        frag_data[0] = col;
+        norm.xy = octEncode(fs_imp_normal_rot * octDecode(norm.xy));
+        if (GET_GBUFFER_FLAG(norm.w, GBUFFER_FLAG_HAS_PBR))
+        {
+            norm.z = packGeoNormal(fs_imp_normal_rot * unpackGeoNormal(norm.z));   // PBR: the geometric normal
+        }
+        frag_data[2] = norm;
+    }
+    else
+    {
+        frag_data[0] = vec4(col.rgb, 0.0);
+        frag_data[2] = vec4(norm.xyz, GBUFFER_FLAG_HAS_ATMOS);
+    }
+    // </FS:Trish>
 
 #if defined(HAS_EMISSIVE)
     frag_data[3] = vec4(0);

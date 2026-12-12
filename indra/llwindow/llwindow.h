@@ -208,7 +208,10 @@ public:
     // <FS:Trish> FSTextureUseDXGIVRAM
     // Video memory this process is using and the budget the OS currently grants it, in bytes.
     // Returns false where the platform can't report it. Main thread only.
-    virtual bool getVideoMemoryInfo(U64& used_bytes, U64& budget_bytes) { return false; }
+    // FSVRAMPagingRecovery: non_local_bytes, when given, receives what this process holds in system memory
+    // for the GPU (DXGI's non-local segment, Task Manager's "shared GPU memory"), where the OS moves video
+    // memory it pages out when the process goes over its budget.
+    virtual bool getVideoMemoryInfo(U64& used_bytes, U64& budget_bytes, U64* non_local_bytes = nullptr) { return false; }
     // </FS:Trish>
 
     static std::vector<std::string> getDisplaysResolutionList();

@@ -63,11 +63,16 @@ extern bool gShiftFrame;
 namespace
 {
     // FSRenderAlphaHash: the hashed alpha test's strength and a new noise offset each frame, carried by the jitter
-    // (FSTAAJitter::alphaHash), so only the jittered main view gets it
-    void fs_set_alpha_hash()
+    // (FSTAAJitter::alphaHash), so only the jittered main view gets it.
+    // FSR its own (FSRenderFSRAlphaHash, off by default): TAA's resolve averages the dithered cutoff into a soft edge, but
+    // FSR takes each frame's leaf edges, opaque one frame and cut the next, as changed content (their depth and colour
+    // flip): masked trees and fences shimmered and jumped around their outlines.
+    void fs_set_alpha_hash(bool fsr)
     {
         static LLCachedControl<F32> hash(gSavedSettings, "FSRenderAlphaHash", 0.5f);
-        FSTAAJitter::setAlphaHash(llclamp((F32)hash, 0.f, 1.f), (F32)(LLFrameTimer::getFrameCount() % 64) * 5.588238f);
+        static LLCachedControl<F32> fsr_hash(gSavedSettings, "FSRenderFSRAlphaHash", 0.f);
+        FSTAAJitter::setAlphaHash(llclamp((F32)(fsr ? fsr_hash : hash), 0.f, 1.f),
+                                  (F32)(LLFrameTimer::getFrameCount() % 64) * 5.588238f);
     }
     constexpr U32 JITTER_PHASES = 8;
 
@@ -91,8 +96,19 @@ namespace
     U32 sPreAlphaFrame = 0;         // frame whose scene sPreAlpha holds
     U32 sPreAlphaDepthFrame = 0;    // frame whose depth before alpha the pipeline kept
 
+    // A conservative depth and the history that steadies it (build_overlay_depth): two targets, each its depth and
+    // RG32F, built into in turn, the other read as last frame's
+    struct OverlayHistory
+    {
+        LLRenderTarget* mTargets[2] = { nullptr, nullptr };
+        U32 mFrames[2] = { 0, 0 };  // FSFrameData frame each was built in
+        U32 mIndex = 0;             // the one built last
+        U32 mPhase = 0;             // frames into the two running windows (see fsTAAOverlayDepthF.glsl)
+    };
+
     // Overlays drawn after the resolve (beginDeferOverlays)
-    LLRenderTarget* sOverlayDepth = nullptr;    // depth only: the conservative depth
+    LLRenderTarget* sOverlayDepth = nullptr;    // the conservative depth: one of sOverlayHistory's targets
+    OverlayHistory sOverlayHistory;
     bool sDeferring = false;        // inside the main view's alpha pass, holding them back
     U32 sOverlayFrame = 0;          // frame whose overlays wait for renderFinalize, 0 none
     // setPresentedDepthSource: the presented depth's source this frame, built by the first scope that wants it
@@ -107,7 +123,8 @@ namespace
     LLRenderTarget* sOverlayDepthSource = nullptr;  // the scene depth it was built from
     // The conservative depth of the depth the present writes (PresentedDepthScope): sOverlayDepth
     // when the present writes the same depth, else built into sPresentedDepthOwn
-    LLRenderTarget* sPresentedDepthOwn = nullptr;
+    LLRenderTarget* sPresentedDepthOwn = nullptr;  // one of sPresentedHistory's targets
+    OverlayHistory sPresentedHistory;
     LLRenderTarget* sPresentedDepth = nullptr;
     U32 sPresentedDepthFrame = 0;
     bool sBeaconsPending = false;   // debug beacons were added since render_ui_3d last drew them
@@ -162,26 +179,43 @@ namespace
         fsDeleteTarget(target);
     }
 
+    void release_overlay_history(OverlayHistory& hist, LLRenderTarget*& target)
+    {
+        delete_target(hist.mTargets[0]);
+        delete_target(hist.mTargets[1]);
+        hist = OverlayHistory();
+        target = nullptr;
+    }
+
     // The conservative depth for the overlays, at width x height, from the jittered scene depth:
     // see fsTAAOverlayDepthF.glsl. False when it can't be built (the overlays then test against
-    // the scene's own depth).
-    bool build_overlay_depth(LLRenderTarget*& target, LLRenderTarget& depth_source, U32 width, U32 height, LLVertexBuffer* screen_triangle)
+    // the scene's own depth). target: set to the one of hist's two built into.
+    bool build_overlay_depth(LLRenderTarget*& target, OverlayHistory& hist, LLRenderTarget& depth_source, U32 width, U32 height,
+                             LLVertexBuffer* screen_triangle)
     {
         if (!gFSTAAOverlayDepthProgram.isComplete() || !screen_triangle || !depth_source.getDepth() || !width || !height)
         {
             return false;
         }
-        if (!target)
+        // Built again in the same frame: into the same one, last frame's is still the other
+        const FSFrameData& fd = FSFrameData::get();
+        const U32 out_index = (hist.mTargets[hist.mIndex] && hist.mFrames[hist.mIndex] == fd.mFrame) ? hist.mIndex : 1 - hist.mIndex;
+        LLRenderTarget*& out = hist.mTargets[out_index];
+        if (!out)
         {
-            target = new LLRenderTarget();
+            out = new LLRenderTarget();
         }
+        target = out;
         // allocate() keeps the target when its size and depth format (reverse-Z) still match
         const U32 old_depth = target->getDepth();
-        if (!target->allocate(width, height, 0, true) || !target->getDepth())
+        if (!target->allocate(width, height, GL_RG32F, true) || !target->getDepth() || !target->getNumTextures())
         {
             target->release();
+            target = nullptr;
             return false;
         }
+        hist.mIndex = out_index;
+        hist.mFrames[out_index] = fd.mFrame;
 
         LL_PROFILE_GPU_ZONE("taa overlay depth");
         LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_ALWAYS);
@@ -200,7 +234,59 @@ namespace
         shader.uniform2f(sJitterNDC, sJitterX, sJitterY);
         static LLStaticHashedString sOverlayFar("fs_overlay_far");
         shader.uniform1i(sOverlayFar, 1);   // TAA and FSR alike: see fsTAAOverlayDepthF.glsl
+
+        // The history: last frame's, while the camera holds still (an edge's depth then flips only with the jitter).
+        // The two windows run over twice the jitter's period, each restarting a period after the other.
+        static LLStaticHashedString sOverlayHist("fs_overlay_hist");
+        static LLStaticHashedString sOverlayUseHist("fs_overlay_use_hist");
+        static LLStaticHashedString sOverlayPhase("fs_overlay_phase");
+        static LLStaticHashedString sOverlayPeriod("fs_overlay_period");
+        static LLStaticHashedString sOverlayMotion("fs_overlay_motion");
+        static LLStaticHashedString sOverlayUseMotion("fs_overlay_use_motion");
+        const U32 period = llclamp(sJitterOnly ? FSFSR::jitterPhases() : JITTER_PHASES, 4U, 64U);
+        const S32 max_units = llmin(gGLManager.mNumTextureImageUnits, (S32)LL_NUM_TEXTURE_LAYERS);
+        const S32 hist_unit = shader.mActiveTextureChannels;
+        const S32 motion_unit = hist_unit + 1;
+        LLRenderTarget* prev = hist.mTargets[1 - out_index];
+        const bool still = fd.mHistoryValid && fd.mHasPrevCamera && fd.mCamera.mView == fd.mPrevCamera.mView &&
+                           fd.mCamera.mProj == fd.mPrevCamera.mProj;
+        const bool use_hist = still && hist_unit >= 0 && motion_unit < max_units && prev && prev->isComplete() &&
+                              prev->getNumTextures() && hist.mFrames[1 - out_index] + 1 == fd.mFrame &&
+                              prev->getWidth() == width && prev->getHeight() == height;
+        hist.mPhase = use_hist ? (hist.mPhase + 1) % (2 * period) : 0;
+        LLRenderTarget* motion = FSMotionVectors::current();
+        const bool use_motion = use_hist && motion && FSMotionVectors::matrices().mValid;
+        if (use_hist)
+        {
+            LLTexUnit* tex_unit = gGL.getTexUnit(hist_unit);
+            tex_unit->bind(prev);
+            tex_unit->setTextureFilteringOption(LLTexUnit::TFO_POINT);
+            tex_unit->setTextureAddressMode(LLTexUnit::TAM_CLAMP);
+            shader.uniform1i(sOverlayHist, hist_unit);
+            shader.uniform1i(sOverlayMotion, hist_unit);    // a 2D texture all the same; unread without motion
+            if (use_motion)
+            {
+                LLTexUnit* motion_tex = gGL.getTexUnit(motion_unit);
+                motion_tex->bind(motion);
+                motion_tex->setTextureFilteringOption(LLTexUnit::TFO_POINT);
+                motion_tex->setTextureAddressMode(LLTexUnit::TAM_CLAMP);
+                shader.uniform1i(sOverlayMotion, motion_unit);
+            }
+        }
+        shader.uniform1i(sOverlayUseHist, use_hist ? 1 : 0);
+        shader.uniform1i(sOverlayUseMotion, use_motion ? 1 : 0);
+        shader.uniform1i(sOverlayPhase, (S32)hist.mPhase);
+        shader.uniform1i(sOverlayPeriod, (S32)period);
         fsDrawScreenTriangle(screen_triangle);
+        if (use_motion)
+        {
+            gGL.getTexUnit(motion_unit)->unbind(LLTexUnit::TT_TEXTURE);
+        }
+        if (use_hist)
+        {
+            gGL.getTexUnit(hist_unit)->unbind(LLTexUnit::TT_TEXTURE);
+        }
+        gGL.getTexUnit(0)->activate();
         shader.unbind();
         target->flush();
         return true;
@@ -300,7 +386,9 @@ namespace FSTAA
         }
         if (!setting_on() && !sJitterOnly)
         {
-            if (sFrameActive || sHistory[0] || sPreAlpha)
+            // released by the settings, not this frame's state: a snapshot or suspended frame under FSR has no jitter
+            // either, and the next frame would only make the pre-alpha copy again for FSR's reactive mask
+            if ((sFrameActive || sHistory[0] || sPreAlpha) && !FSFSR::wanted())
             {
                 release();
             }
@@ -358,7 +446,7 @@ namespace FSTAA
             }
             FSFrameData::setJitter(sJitterX, sJitterY);
             FSTAAJitter::setLodBias(FSFSR::lodBias());
-            fs_set_alpha_hash();
+            fs_set_alpha_hash(true);
             sHistoryValid = false;
             return;
         }
@@ -380,7 +468,7 @@ namespace FSTAA
         // the material shaders' texture LOD bias while the jitter is on
         static LLCachedControl<F32> lod_bias(gSavedSettings, "FSRenderTAATextureBias", -0.5f);
         FSTAAJitter::setLodBias(llclamp((F32)lod_bias, -1.5f, 0.f));
-        fs_set_alpha_hash();
+        fs_set_alpha_hash(false);
     }
 
     bool frameActive()
@@ -433,7 +521,9 @@ namespace FSTAA
 
     bool wantsPreAlphaDepth()
     {
-        return sFrameActive;
+        // only TAA's own resolve reads it (FSR's reactive mask compares colour, sPreAlpha); the tags, the water haze
+        // and soft particles ask for the same copy on their own
+        return sFrameActive && !sJitterOnly;
     }
 
     void notePreAlphaDepth()
@@ -727,7 +817,7 @@ namespace FSTAA
 
     bool prepareOverlayDepth(LLRenderTarget& depth_source, U32 width, U32 height, LLVertexBuffer* screen_triangle)
     {
-        if (!sFrameActive || !build_overlay_depth(sOverlayDepth, depth_source, width, height, screen_triangle))
+        if (!sFrameActive || !build_overlay_depth(sOverlayDepth, sOverlayHistory, depth_source, width, height, screen_triangle))
         {
             return false;
         }
@@ -757,7 +847,7 @@ namespace FSTAA
         {
             sPresentedDepth = sOverlayDepth;
         }
-        else if (build_overlay_depth(sPresentedDepthOwn, present_depth, width, height, screen_triangle))
+        else if (build_overlay_depth(sPresentedDepthOwn, sPresentedHistory, present_depth, width, height, screen_triangle))
         {
             sPresentedDepth = sPresentedDepthOwn;
         }
@@ -918,8 +1008,8 @@ namespace FSTAA
         delete_target(sHistory[1]);
         delete_target(sPreAlpha);
         delete_target(sDebug);
-        delete_target(sOverlayDepth);
-        delete_target(sPresentedDepthOwn);
+        release_overlay_history(sOverlayHistory, sOverlayDepth);
+        release_overlay_history(sPresentedHistory, sPresentedDepthOwn);
         sPresentedDepth = nullptr;
         sOverlayDepthSource = nullptr;
         sHistoryValid = false;

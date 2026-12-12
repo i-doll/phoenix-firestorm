@@ -613,6 +613,7 @@ namespace FSTiledSoften
                 // switched off: give the memory and the programs back, built again if it comes back on
                 release_buffers();
                 unload_programs();
+                delete_compute();
                 sProgramsTried = false;
                 sQuad = nullptr;
                 sFailedWidth = sFailedHeight = 0;

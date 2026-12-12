@@ -149,6 +149,9 @@ namespace
             FSFSR::frameGenWindow(window_texture, width, height);
             FSGLStream::present([dc, queued, window_texture, width, height]()
             {
+                // A real frame still held from last time is older than this generated one: show it first,
+                // before sHeldPresent is overwritten (it would have blitted this frame's window, out of order)
+                FSGLStream::runScheduledOnRender();
                 SwapBuffers(dc);    // the generated frame
                 const F64 interval = frame_gen_interval();
                 sHeldPresent = HeldPresent{ dc, window_texture, width, height, queued };

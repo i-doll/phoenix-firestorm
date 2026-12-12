@@ -63,7 +63,8 @@ void main()
     // gl_FragCoord / screen_res: the SSR buffer may be at reduced resolution.
     vec4 projPos = projection_matrix * vec4(vary_position, 1.0);
     vec2 tc = (projPos.xy / projPos.w) * 0.5 + 0.5;
-    vec3 norm = normalize(vary_normal);
+    // Double-sided materials are drawn without culling: a back face reflects about its own side
+    vec3 norm = normalize(vary_normal) * (gl_FrontFacing ? 1.0 : -1.0);
 
     vec4 ssrColor = vec4(0.0);
     tapScreenSpaceReflection(1, tc, vary_position, norm, ssrColor, sceneMap, glossiness);

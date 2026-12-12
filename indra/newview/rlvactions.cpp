@@ -219,6 +219,11 @@ bool RlvActions::canPlayGestures()
     return (!gRlvHandler.hasBehaviour(RLV_BHVR_SENDGESTURE));
 }
 
+bool RlvActions::canSendGroupNotice()
+{
+    return (!gRlvHandler.hasBehaviour(RLV_BHVR_SENDGROUPNOTICE));
+}
+
 bool RlvActions::canSendChannel(int nChannel)
 {
     return

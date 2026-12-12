@@ -85,7 +85,8 @@ vec3 chromaticAberration(vec2 tc, vec3 base)
 {
     vec2 from_center = tc - 0.5;
     // Grows with distance from the centre, as lateral aberration does in a real lens
-    vec2 shift = from_center * 2.0 * ca_pixels / screen_res;
+    // in pixels, so it is radial on a wide window: ca_pixels at the left and right edges
+    vec2 shift = from_center * (2.0 * ca_pixels / screen_res.x);
     if (ca_dof != 0)
     {
         shift *= defocus(tc);
@@ -114,7 +115,7 @@ vec3 lensFlare(vec2 tc)
 
     // Glare around the light itself, with faint spikes from the aperture blades
     float glare = exp(-d_sun * 18.0) * 0.6 + exp(-d_sun * 4.0) * 0.08;
-    float ang = atan(to_px.y, to_px.x);
+    float ang = atan(to_px.y, to_px.x + 1e-7);
     float spikes = pow(abs(cos(ang * 3.0)), 60.0) * exp(-d_sun * 6.0) * 0.25;
 
     vec3 flare = vec3(glare + spikes * flare_ghosts);
@@ -177,7 +178,7 @@ vec3 fsGhost(vec2 p, vec2 centre, float radius, float dispersion, float blades)
     {
         return vec3(0.0);
     }
-    float edge = blades >= 3.0 ? fsApertureEdge(atan(q.y, q.x), blades) : 1.0;
+    float edge = blades >= 3.0 ? fsApertureEdge(atan(q.y, q.x + 1e-7), blades) : 1.0;
     vec3 x = d / (radius * edge * vec3(1.0 + dispersion, 1.0, 1.0 - dispersion));
     vec3 body = 1.0 - smoothstep(vec3(0.86), vec3(1.0), x);
     vec3 rim = smoothstep(vec3(0.55), vec3(0.97), x) * body;
@@ -193,7 +194,7 @@ vec3 fsStarburst(vec2 q, float len, float blades, float core)
     {
         return vec3(0.0);
     }
-    float angle = atan(q.y, q.x) + FS_APERTURE_ROTATION;
+    float angle = atan(q.y, q.x + 1e-7) + FS_APERTURE_ROTATION; // atan(0, 0) is undefined
     float n = mod(blades, 2.0) > 0.5 ? blades * 2.0 : blades;
     // A round aperture (fewer than 3 blades) has no straight edges, so no spikes, only the streaks
     float spikes = blades >= 3.0 ? pow(abs(cos(angle * n * 0.5)), 400.0 / n) : 0.0;

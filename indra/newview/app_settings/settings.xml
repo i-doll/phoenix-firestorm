@@ -27978,6 +27978,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <integer>4</integer>
     </map>
+    <key>FSPerfAnimationLODMinPoseRate</key>
+    <map>
+      <key>Comment</key>
+      <string>FSPerfAnimationLOD: Animation LOD never poses an avatar fewer times a second than this: below about this frame rate every avatar is posed every frame, and the frames between poses grow with the frame rate (twice this allows every 2nd frame, and so on). Stops the jumping of distant avatars and their attachments at low frame rates, which FSR and frame generation make worse. 0: no limit, the sizes alone decide. Takes effect at once.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>30</integer>
+    </map>
     <key>FSPerfInventoryIdleThrottle</key>
     <map>
       <key>Comment</key>
@@ -29037,13 +29048,24 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSRenderAlphaHash</key>
     <map>
       <key>Comment</key>
-      <string>EXPERIMENTAL. With FSRenderAlphaCoverage and TAA or FSR: alpha masked surfaces (wire, fences, leaves, grilles) test their alpha against a cutoff that varies a little per pixel and per frame, so the frames average their soft edges into a steady, anti-aliased edge instead of one that flickers under the jitter. 0 is the hard test, 0.5 varies it by a quarter either way, 1 by half. Shadows always use the hard test.</string>
+      <string>EXPERIMENTAL. With FSRenderAlphaCoverage and TAA (FSR: FSRenderFSRAlphaHash): alpha masked surfaces (wire, fences, leaves, grilles) test their alpha against a cutoff that varies a little per pixel and per frame, so the frames average their soft edges into a steady, anti-aliased edge instead of one that flickers under the jitter. 0 is the hard test, 0.5 varies it by a quarter either way, 1 by half. Shadows always use the hard test.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
       <string>F32</string>
       <key>Value</key>
       <real>0.5</real>
+    </map>
+    <key>FSRenderFSRAlphaHash</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. FSRenderAlphaHash while FSR runs instead of TAA. FSR takes alpha masked edges that are cut one frame and kept the next as changed content, so leaves and fences shimmer: 0 (the hard test) by default.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
     </map>
     <key>FSRenderAlphaCoverageStrength</key>
     <map>
@@ -29098,7 +29120,7 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Type</key>
       <string>F32</string>
       <key>Value</key>
-      <real>10.0</real>
+      <real>12.0</real>
     </map>
     <key>FSRenderAlphaRiggedNoDiscard</key>
     <map>
@@ -30079,6 +30101,72 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <integer>0</integer>
     </map>
+    <key>FSRenderSceneImpostors</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Scene impostors: far static octree groups (opaque prims and meshes only) are drawn as camera-facing cards made from their own small G-buffer (albedo, specular or ORM, normal with material flags, depth), like far avatars, instead of their geometry. Lit, shadowed and hazed in the main view like the geometry. Shadow maps, probes and mirrors still draw the geometry.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
+    <key>FSRenderSceneImpostorDistance</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderSceneImpostors: groups whose nearest point is further than this (metres, at least 32) may be drawn as impostors.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>256.0</real>
+    </map>
+    <key>FSRenderSceneImpostorAngle</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderSceneImpostors: degrees the direction from the camera to an impostor may turn before it is made again (it is still used up to twice this while the new one waits).</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>2.0</real>
+    </map>
+    <key>FSRenderSceneImpostorRefresh</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderSceneImpostors: seconds after which an impostor is made again anyway (texture and lighting changes); 0 never.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>30.0</real>
+    </map>
+    <key>FSRenderSceneImpostorMax</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderSceneImpostors: most impostors kept at once (8 to 1024). Each takes up to about 1.3 MB of video memory at 256 by 256.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>128</integer>
+    </map>
+    <key>FSRenderSceneImpostorUpdates</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderSceneImpostors: most impostors made each frame (1 to 16).</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>2</integer>
+    </map>
     <key>FSRenderLightCaustics</key>
     <map>
       <key>Comment</key>
@@ -30375,6 +30463,28 @@ Change of this parameter will affect the layout of buttons in notification toast
       <string>F32</string>
       <key>Value</key>
       <real>1.5</real>
+    </map>
+    <key>FSRenderFSRMediaMask</key>
+    <map>
+      <key>Comment</key>
+      <string>With FSRenderFSR on: tells FSR where media on a prim is playing (its picture changed in the last half second), as its transparency and composition mask and in the reactive mask (FSRenderFSRMediaReactive). FSR otherwise takes a video for a still surface and blends its earlier frames into the new one, which left it blocky. Still web pages are left to FSR's history, which keeps them sharp.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
+    <key>FSRenderFSRMediaReactive</key>
+    <map>
+      <key>Comment</key>
+      <string>With FSRenderFSRMediaMask: how far FSR relies on this frame instead of its history where media plays (0 to 0.9). Higher follows the video more closely; lower keeps more of the history's smoothing.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.8</real>
     </map>
     <key>FSRenderFSRRatio</key>
     <map>
@@ -31003,6 +31113,28 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <real>1.0</real>
     </map>
+    <key>FSRenderEONDiffuse</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. PBR materials: the Energy-preserving Oren-Nayar diffuse BRDF (Portsmouth, Kutz and Hill, SIGGRAPH 2025 Physically Based Shading course, the OpenPBR diffuse model) in place of Lambert. Rough surfaces flatten and brighten towards back-lit grazing light, and the energy classic Oren-Nayar loses to single scattering is put back, so rough white stays white. Roughness is the material's. Takes over from FSRenderDiffuseAA when both are on. Uniform-driven, no shader rebuild.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
+    <key>FSRenderEONDiffuseStrength</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderEONDiffuse: blend from Lambert diffuse (0) to the full energy-preserving rough diffuse (1).</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>1.0</real>
+    </map>
     <key>FSRenderMicroShadows</key>
     <map>
       <key>Comment</key>
@@ -31299,6 +31431,39 @@ Change of this parameter will affect the layout of buttons in notification toast
       <string>Boolean</string>
       <key>Value</key>
       <integer>0</integer>
+    </map>
+    <key>FSRenderGTAOFromSSGI</key>
+    <map>
+      <key>Comment</key>
+      <string>Take the half-resolution GTAO (FSRenderGTAOHalfRes) from the bent normal and indirect light walk (FSRenderBentNormals or FSRenderSSGI) instead of drawing a separate GTAO pass: both search the same depth samples, so one walk serves both. GTAO's radius, strength, falloff and slice count still apply. Without TAA or FSR the walk then keeps a fixed noise pattern instead of a new one each frame, so the AO stays steady. Only used when the half-resolution GTAO and the bent normal or indirect light pass are both on. Rebuilds the shaders.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
+    <key>FSRenderVisibilityBitmask</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. The bent normal and indirect light walk (and GTAO when it comes from that walk) occlude with a visibility bitmask (Therrien, Levesque and Gilet 2023, Screen Space Indirect Lighting with Visibility Bitmask) instead of horizons: every surface on screen is a shell FSRenderVisibilityBitmaskThickness deep, so light and sky reach past thin objects. Changing it reloads the shaders.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
+    <key>FSRenderVisibilityBitmaskThickness</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. With FSRenderVisibilityBitmask: how deep each surface seen on screen is taken to be, in metres (0.05 to 2).</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.3</real>
     </map>
     <key>FSRenderAOFullRange</key>
     <map>
@@ -34201,6 +34366,50 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <integer>1</integer>
     </map>
+    <key>FSVRAMPagingRecovery</key>
+    <map>
+      <key>Comment</key>
+      <string>When the viewer goes over the video memory budget Windows grants it (supersampling, a crowd, another program taking video memory), the OS moves some of its allocations to system memory, and the driver doesn't move them back: the frame stays several times slower until a relog. With this on, once some has stayed in system memory for 10 s and video memory has room for it again, the render targets, shadow maps, reflection probes and GPU-driven vertex arenas are recreated, as a graphics setting change does, and the geometry store's content is rebuilt into new chunks, so they are allocated in video memory again. One short hitch; at most once a minute, less often when a recovery didn't help (then what is left is textures or buffers it doesn't recreate). Windows only (DXGI). Logged as FSVRAMPaging.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
+    <key>FSVRAMPagingRecoverTextures</key>
+    <map>
+      <key>Comment</key>
+      <string>FSVRAMPagingRecovery: also move the textures drawn in the last 10 s to fresh storage, their levels copied on the GPU (no decode, no download), up to 96 MB a frame, so the ones the OS paged out come back to video memory. All of them move, as GL can't say which were paged out; a natively compressed texture or a cube map can't be copied and stays as it is.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
+    <key>FSVRAMPagingRecoverMB</key>
+    <map>
+      <key>Comment</key>
+      <string>FSVRAMPagingRecovery: how much video memory (MB) must be in system memory above the lowest this session before a recovery runs. At least 32.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>S32</string>
+      <key>Value</key>
+      <integer>256</integer>
+    </map>
+    <key>FSVRAMSupersampleGuard</key>
+    <map>
+      <key>Comment</key>
+      <string>RenderResolutionMultiplier above 1 (supersampling) is capped to what the video memory budget can hold, worked out before the screen targets are allocated, and stepped down by 0.25 while it is on if video memory fills up or starts paging out to system memory. Changing RenderResolutionMultiplier tries the full value again. Windows only (DXGI). Logged as FSVRAMPaging.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
     <key>FSTextureVisibleFirstMax</key>
     <map>
       <key>Comment</key>
@@ -35455,6 +35664,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <string>F32</string>
       <key>Value</key>
       <real>3.0</real>
+    </map>
+    <key>FSLocalBitmapUpdateRetries</key>
+    <map>
+      <key>Comment</key>
+      <string>How many more times (about 3 seconds apart) the viewer retries loading a changed local texture that cannot be read yet, before marking it broken. Raise this if large textures take a long time to save.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>S32</string>
+      <key>Value</key>
+      <integer>5</integer>
     </map>
     <key>FSShowEmojiButton</key>
     <map>

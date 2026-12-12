@@ -103,12 +103,30 @@ vec3 fsNightSoften(vec3 hdr, vec2 tc)
     {
         return hdr;
     }
-    vec2 px = 1.5 / vec2(textureSize(diffuseRect, 0));
-    vec3 n = texture(diffuseRect, tc + vec2(px.x, px.y)).rgb
-           + texture(diffuseRect, tc + vec2(-px.x, px.y)).rgb
-           + texture(diffuseRect, tc + vec2(px.x, -px.y)).rgb
-           + texture(diffuseRect, tc + vec2(-px.x, -px.y)).rgb;
-    return mix(hdr, n * 0.25, 0.6 * w);
+    // <FS:Trish> diffuseRect is point sampled, so taps 1.5 texels out snapped to single texels on one
+    // side and the soften came out as a grid. Average the 2x2 texels each tap sits between instead,
+    // which is what a bilinear tap there would read: the ring 1 to 2 texels out on each diagonal.
+    //vec2 px = 1.5 / vec2(textureSize(diffuseRect, 0));
+    //vec3 n = texture(diffuseRect, tc + vec2(px.x, px.y)).rgb
+    //       + texture(diffuseRect, tc + vec2(-px.x, px.y)).rgb
+    //       + texture(diffuseRect, tc + vec2(px.x, -px.y)).rgb
+    //       + texture(diffuseRect, tc + vec2(-px.x, -px.y)).rgb;
+    //return mix(hdr, n * 0.25, 0.6 * w);
+    ivec2 size = textureSize(diffuseRect, 0);
+    ivec2 c = ivec2(tc * vec2(size));
+    vec3 n = vec3(0.0);
+    for (int y = -2; y <= 2; ++y)
+    {
+        for (int x = -2; x <= 2; ++x)
+        {
+            if (x != 0 && y != 0)
+            {
+                n += texelFetch(diffuseRect, clamp(c + ivec2(x, y), ivec2(0), size - 1), 0).rgb;
+            }
+        }
+    }
+    return mix(hdr, n * (1.0 / 16.0), 0.6 * w);
+    // </FS:Trish>
 }
 
 vec3 fsNightVision(vec3 c)
@@ -190,6 +208,14 @@ void main()
     bool fs_display_encoded = false; // <FS:Trish/> diff.rgb already sRGB encoded (the grading below)
 
 #ifndef NO_POST
+    // <FS:Trish> The night soften reads its neighbours from diffuseRect, which has no bloom: run it
+    // first, or it mixed the bloom out of dark areas
+    if (fs_night_vision > 0.0)
+    {
+        diff.rgb = fsNightSoften(diff.rgb, vary_fragcoord);
+    }
+    // </FS:Trish>
+
     if (bloom_strength > 0.0)
     {
         // The chain sums every level, so divide by their count for the average blur. It holds
@@ -209,10 +235,10 @@ void main()
         diff.rgb += bloom * (bloom_strength * fs_halation) * vec3(0.9, 0.35, 0.12);
     }
 
-    if (fs_night_vision > 0.0)
-    {
-        diff.rgb = fsNightSoften(diff.rgb, vary_fragcoord);
-    }
+    //if (fs_night_vision > 0.0) // <FS:Trish/> moved above the bloom
+    //{
+    //    diff.rgb = fsNightSoften(diff.rgb, vary_fragcoord);
+    //}
 
     if (grade_enabled != 0)
     {

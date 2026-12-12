@@ -351,10 +351,15 @@ void main()
     //{
     //    distort2 = distort;
     //}
-    distort2 = mix(distort2, distort, smoothstep(0.05, 0.35, refPos.z - pos.z));
+    // The two lookups' colours are blended, not their coordinates: a coordinate between them can land
+    // on the object's own outline above the water and draw it into the refraction
+    //distort2 = mix(distort2, distort, smoothstep(0.05, 0.35, refPos.z - pos.z));
+    float fs_front = smoothstep(0.05, 0.35, refPos.z - pos.z);
+    vec4 fb = fs_front > 0.0 ? mix(texture(screenTex, distort2), texture(screenTex, distort), fs_front) : texture(screenTex, distort2);
+    distort2 = mix(distort2, distort, fs_front); // the probe lookups below
     // </FS:Trish>
 
-    vec4 fb = texture(screenTex, distort2);
+    //vec4 fb = texture(screenTex, distort2);
 
     if (fade <= 0.0)
     {

@@ -446,9 +446,10 @@ void main()
         reactive *= mix(1.0, changed, still);
         // Rigged alpha (hair) that wrote its own motion, matching its depth: the history is described, not reactive
         // (fully reactive, it showed the raw jittered frame and shook as the avatar turned)
-        if (fs_taa_use_hair > 0.5 && texelFetch(fs_taa_hair, pix, 0).r > 0.5)
+        // only where it covers the pixel nearly whole: its soft edges are part background (as fsFSRReactiveC.glsl)
+        if (fs_taa_use_hair > 0.5)
         {
-            reactive = min(reactive, 0.15);
+            reactive = min(reactive, mix(1.0, 0.15, smoothstep(0.5, 0.9, texelFetch(fs_taa_hair, pix, 0).r)));
         }
         // </FS:Trish>
 

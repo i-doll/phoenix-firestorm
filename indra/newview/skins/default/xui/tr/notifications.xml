@@ -1953,6 +1953,8 @@ Binlerce bölgeyi değiştirecek ve alan sunucusunu kesintiye uğratacaktır.
 	</notification>
 	<notification label="Gayrimenkul seç" name="EstateTrustedExperienceAdd">
 		Yalnızca bu gayrimenkul için mi anahtar listesine eklensin, yoksa [ALL_ESTATES] için mi?
+
+Uyarı: Bir anahtar deneyimi kabul etmiş olan herkes, halka kapalı olsa bile gayrimenkule girebilir. Bir deneyimin gayrimenkulü açmadan burada yalnızca komut dosyalarını çalıştırmasını istiyorsanız, onu bunun yerine izin verilenler listesine ekleyin.
 		<usetemplate canceltext="İptal" name="yesnocancelbuttons" notext="Tüm Gayrimenkuller" yestext="Bu Gayrimenkul"/>
 	</notification>
 	<notification label="Gayrimenkul seç" name="EstateTrustedExperienceRemove">

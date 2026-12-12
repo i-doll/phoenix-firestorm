@@ -31,6 +31,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/core/pipeline_internal.h"
+#include "fsrender/gbuffer/fstagdepth.h"
 #include "fsrender/post/fspostchain.h"
 #include "fsrender/post/fsfsr.h" // render-architecture: FSRenderFSR
 #include "fsrender/core/fsframehooks.h"
@@ -171,9 +172,9 @@ void FSPostChain::prepareHDRScene()
     {
         // from the depth the present will write (the same test as there): the depth before alpha
         // when name tags ignore alpha, what the outlines were tested against before
-        const bool fs_present_tag_depth = pipe.mFSTagDepth.isComplete() && pipe.mFSTagDepthFrame == LLFrameTimer::getFrameCount() &&
-            pipe.mFSTagDepth.getWidth() == pipe.mRT->deferredScreen.getWidth() && pipe.mFSTagDepth.getHeight() == pipe.mRT->deferredScreen.getHeight();
-        FSTAA::setPresentedDepthSource(fs_present_tag_depth ? pipe.mFSTagDepth : pipe.mRT->deferredScreen,
+        // (with the opaque cores of alpha drawn in: fstagdepth.h)
+        LLRenderTarget* fs_present_tag_depth = FSTagDepth::forUI(pipe);
+        FSTAA::setPresentedDepthSource(fs_present_tag_depth ? *fs_present_tag_depth : pipe.mRT->deferredScreen,
                                        pipe.mRT->screen.getWidth(), pipe.mRT->screen.getHeight(), pipe.mScreenTriangleVB);
     }
     if (fs_taa_held)
@@ -465,7 +466,9 @@ void FSPostChain::present()
     // Debanding dither: an 8 bit post chain was dithered when it was written, so the present
     // copies it unchanged; a 16 bit float one is dithered here, in place of the stock noise.
     // The dynamic resolution upscale resamples, so it always dithers.
-    LLGLSLShader& present_noise = (fs_deband_enabled() && fs_post_chain_8bit()) ? gDeferredPostNoDoFProgram : gDeferredPostNoDoFNoiseProgram;
+    // FSR upscales after the tone mapper, which then leaves the dither out (a screen-locked pattern at the
+    // render resolution fed FSR's history): the present dithers the upscaled frame instead.
+    LLGLSLShader& present_noise = (fs_deband_enabled() && fs_post_chain_8bit() && !FSFSR::frameActive()) ? gDeferredPostNoDoFProgram : gDeferredPostNoDoFNoiseProgram;
     LLGLSLShader& present_shader = mAvatarsOnly ? gDeferredPostNoDoFProgram : FSDynamicResolution::presentShader(present_noise, mSource);
     present_shader.bind(); // Add noise as part of final render to screen pass to avoid damaging other post effects
     FSDynamicResolution::setupPresent(present_shader); // <FS:Trish/> Dynamic resolution
@@ -475,9 +478,9 @@ void FSPostChain::present()
     // Whatever is last in the above post processing chain should _always_ be rendered directly here.  If not, expect problems.
     present_shader.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, mSource);
     // <FS:Trish> FSNameTagIgnoreAlpha: the depth before alpha, taken this frame, for the UI over the world
-    const bool fs_tag_depth = !mAvatarsOnly && pipe.mFSTagDepth.isComplete() && pipe.mFSTagDepthFrame == LLFrameTimer::getFrameCount() &&
-        pipe.mFSTagDepth.getWidth() == pipe.mRT->deferredScreen.getWidth() && pipe.mFSTagDepth.getHeight() == pipe.mRT->deferredScreen.getHeight();
-    present_shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, fs_tag_depth ? &pipe.mFSTagDepth : &pipe.mRT->deferredScreen, true);
+    // (with the opaque cores of alpha drawn in: fstagdepth.h)
+    LLRenderTarget* fs_tag_depth = mAvatarsOnly ? nullptr : FSTagDepth::forUI(pipe);
+    present_shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, fs_tag_depth ? fs_tag_depth : &pipe.mRT->deferredScreen, true);
     // </FS:Trish>
 
     present_shader.uniform2f(LLShaderMgr::DEFERRED_SCREEN_RES, (GLfloat)mSource->getWidth(), (GLfloat)mSource->getHeight());

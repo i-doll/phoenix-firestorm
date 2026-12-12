@@ -626,6 +626,9 @@ void FSFloaterHeavyNearby::startScan()
     mScanning = true;
     mScanIndex = 0;
     mScanEntries.clear();
+    // Names never answered are asked again by the new scan (otherwise never), and every object
+    // properties packet stops paying the lookup once nothing is outstanding
+    mNamesAsked.clear();
     mScanCenter = gAgent.getPositionGlobal();
     mScanRange = llmax(mRange->getValueF32(), 1.f);
     mScanRegionOnly = mRegionOnly->getValue().asBoolean();
@@ -869,9 +872,11 @@ void FSFloaterHeavyNearby::receiveName(const LLUUID& id, const std::string& name
             break;
         }
     }
-    if (LLScrollListItem* item = mList->getItem(LLSD(id)))
+    LLScrollListItem* item = mList->getItem(LLSD(id));
+    const LLScrollListColumn* name_column = item ? mList->getColumn("name") : nullptr;
+    if (name_column)
     {
-        if (LLScrollListCell* cell = item->getColumn(mList->getColumn("name")->mIndex))
+        if (LLScrollListCell* cell = item->getColumn(name_column->mIndex))
         {
             cell->setValue(LLSD(name));
         }

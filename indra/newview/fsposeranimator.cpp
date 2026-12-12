@@ -1749,7 +1749,8 @@ bool FSPoserAnimator::tryGetJointSaveVectors(LLVOAvatar* avatar, const FSPoserJo
     return true;
 }
 
-void FSPoserAnimator::loadJointRotation(LLVOAvatar* avatar, const FSPoserJoint* joint, bool setBaseToZero, bool userSetBaseToZero, LLVector3 rotation)
+void FSPoserAnimator::loadJointRotation(LLVOAvatar* avatar, const FSPoserJoint* joint, bool setBaseToZero, bool userSetBaseToZero, LLVector3 rotation,
+                                        bool discardHistory)
 {
     if (!isAvatarSafeToUse(avatar) || !joint)
         return;
@@ -1762,7 +1763,8 @@ void FSPoserAnimator::loadJointRotation(LLVOAvatar* avatar, const FSPoserJoint* 
     if (!jointPose)
         return;
 
-    posingMotion->getHistory().discardEntriesFor(static_cast<size_t>(jointPose - posingMotion->getJointPoses().data()));
+    if (discardHistory)
+        posingMotion->getHistory().discardEntriesFor(static_cast<size_t>(jointPose - posingMotion->getJointPoses().data()));
 
     LLQuaternion rot = translateRotationToQuaternion(avatar, jointPose, POSER_FRAME_BONE, SWAP_NOTHING, NEGATE_NOTHING, rotation);
     jointPose->setPublicRotation(setBaseToZero, userSetBaseToZero, rot);

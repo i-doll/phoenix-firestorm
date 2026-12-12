@@ -2251,6 +2251,8 @@ Milhares de regiões são alteradas e o servidor espacial fica sob muita pressã
 	</notification>
 	<notification label="Selecionar propriedade" name="EstateTrustedExperienceAdd">
 		Adicionar à lista de chaves apenas para esta propriedade ou para [ALL_ESTATES]?
+
+Aviso: qualquer pessoa que tenha aceitado uma experiência-chave pode entrar na propriedade, mesmo que ela esteja fechada ao público. Para que uma experiência apenas execute scripts aqui sem abrir a propriedade, adicione-a à lista de permissões.
 		<usetemplate canceltext="Cancelar" name="yesnocancelbuttons" notext="Todos os imóveis" yestext="Esta propriedade"/>
 	</notification>
 	<notification label="Selecionar propriedade" name="EstateTrustedExperienceRemove">

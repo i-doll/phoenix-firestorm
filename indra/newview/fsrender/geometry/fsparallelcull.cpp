@@ -1175,8 +1175,10 @@ bool LLPipeline::fsParallelMainCull(LLCamera& camera, LLCullResult& result, bool
                     LLSpatialGroup* group = (LLSpatialGroup*)nodes[i].mGroup;
                     if (check_occlusion)
                     {
-                        // checkOcclusion changes nothing on a group with neither a pending nor a discarded query
-                        if (group->isOcclusionState(any_query_state))
+                        // checkOcclusion changes nothing on a group with neither a pending nor a discarded query, but for
+                        // an occluded root: it clears that on an empty one, which nothing queries again
+                        if (group->isOcclusionState(any_query_state) ||
+                            (!group->getParent() && group->isOcclusionState(LLOcclusionCullingGroup::OCCLUDED)))
                         {
                             group->checkOcclusion();
                         }

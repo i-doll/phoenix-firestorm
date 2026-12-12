@@ -62,6 +62,13 @@
 #define MATERIALS_PUT_THROTTLE_SECS               1.f
 #define MATERIALS_PUT_MAX_ENTRIES                 50
 
+static constexpr size_t MATERIALS_MAX_UNZIPPED_SIZE = 1024 * 1024; // 1 MB (sanity check, only need 1KB per material)
+// <FS:Trish> 1 MB fits the batched get and put replies, not getAll: that is the region's whole material list, over
+// 1 MB unzipped where a region has a few thousand legacy materials, and every getAll there failed with ZR_SIZE_ERROR.
+// Still a cap against a runaway unzip.
+static constexpr size_t MATERIALS_GET_ALL_MAX_UNZIPPED_SIZE = 32 * 1024 * 1024;
+// </FS:Trish>
+
 
 
 class LLMaterialHttpHandler : public LLHttpSDHandler
@@ -429,7 +436,7 @@ void LLMaterialMgr::onGetResponse(bool success, const LLSD& content, const LLUUI
     const LLSD::Binary& content_binary = content[MATERIALS_CAP_ZIP_FIELD].asBinary();
 
     LLSD response_data;
-    U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()));
+    U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()), MATERIALS_MAX_UNZIPPED_SIZE);
     if (uzip_result != LLUZipHelper::ZR_OK)
     {
         LL_WARNS("Materials") << "Cannot unzip LLSD binary content: " << uzip_result << LL_ENDL;
@@ -460,6 +467,7 @@ void LLMaterialMgr::onGetAllResponse(bool success, const LLSD& content, const LL
     {
         // *TODO: is there any kind of error handling we can do here?
         LL_WARNS("Materials")<< "failed"<<LL_ENDL;
+        onGetAllFailed(region_id); // <FS:Trish/>
         return;
     }
 
@@ -470,10 +478,14 @@ void LLMaterialMgr::onGetAllResponse(bool success, const LLSD& content, const LL
     const LLSD::Binary& content_binary = content[MATERIALS_CAP_ZIP_FIELD].asBinary();
 
     LLSD response_data;
-    U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()));
+    // <FS:Trish> The region's whole list: its own cap
+    //U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()), MATERIALS_MAX_UNZIPPED_SIZE);
+    U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()), MATERIALS_GET_ALL_MAX_UNZIPPED_SIZE);
+    // </FS:Trish>
     if (uzip_result != LLUZipHelper::ZR_OK)
     {
         LL_WARNS("Materials") << "Cannot unzip LLSD binary content: " << uzip_result << LL_ENDL;
+        onGetAllFailed(region_id); // <FS:Trish/>
         return;
     }
 
@@ -520,6 +532,16 @@ void LLMaterialMgr::onGetAllResponse(bool success, const LLSD& content, const LL
     mGetAllPending.erase(region_id);    // Invalidates region_id
 }
 
+// <FS:Trish> processGetQueue holds a region's per-object requests back until its getAll is done, so a getAll that keeps
+// failing (an error reply, a list over its unzip cap) left every material of the region unloaded. Count it as done: the
+// per-object requests fetch what is in view, in batches that fit their own cap.
+void LLMaterialMgr::onGetAllFailed(const LLUUID& region_id)
+{
+    mGetAllRequested.insert(region_id);
+    mGetAllPending.erase(region_id);
+}
+// </FS:Trish>
+
 void LLMaterialMgr::onPutResponse(bool success, const LLSD& content)
 {
     if (!success)
@@ -536,7 +558,7 @@ void LLMaterialMgr::onPutResponse(bool success, const LLSD& content)
     const LLSD::Binary& content_binary = content[MATERIALS_CAP_ZIP_FIELD].asBinary();
 
     LLSD response_data;
-    U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()));
+    U32 uzip_result = LLUZipHelper::unzip_llsd(response_data, content_binary.data(), static_cast<S32>(content_binary.size()), MATERIALS_MAX_UNZIPPED_SIZE);
     if (uzip_result != LLUZipHelper::ZR_OK)
     {
         LL_WARNS("Materials") << "Cannot unzip LLSD binary content: " << uzip_result << LL_ENDL;
@@ -813,7 +835,11 @@ void LLMaterialMgr::processGetAllQueue()
         LLCoros::instance().launch("LLMaterialMgr::processGetAllQueueCoro", boost::bind(&LLMaterialMgr::processGetAllQueueCoro,
             this, region_id));
 
-        mGetAllPending.insert(std::pair<LLUUID, F64>(region_id, LLFrameTimer::getTotalSeconds()));
+        // <FS:Trish> insert() kept the first request's time: once it was MATERIALS_GET_TIMEOUT old, a getAll that never
+        // succeeded (its pending entry only goes on success) was launched again on every material lookup, without end
+        //mGetAllPending.insert(std::pair<LLUUID, F64>(region_id, LLFrameTimer::getTotalSeconds()));
+        mGetAllPending[region_id] = LLFrameTimer::getTotalSeconds();
+        // </FS:Trish>
         mGetAllQueue.erase(itRegion);   // Invalidates region_id
     }
 }

@@ -59,7 +59,13 @@ namespace
     F64 sNow = 0.0;
     F32 sScreenHeightPx = 0.f;          // pixels per radian times the vertical view angle
     F32 sFullRateFraction = 0.3f;       // FSPerfAnimationLODScreenSize
-    U32 sMaxPeriod = MAX_PERIOD;        // FSPerfAnimationLODMaxPeriod
+    U32 sMaxPeriod = MAX_PERIOD;        // FSPerfAnimationLODMaxPeriod, lowered by the frame rate (sRateCap)
+    // FSPerfAnimationLODMinPoseRate: the most frames between poses the frame rate allows, so a skipped pose
+    // never leaves an avatar posed fewer times a second than that. At a low frame rate (30 frames a second
+    // or less with the default) every avatar is posed every frame: a pose stepping at 8 to 15 a second
+    // showed as jumping, worst with FSR's frame generation interpolating between the steps.
+    U32 sRateCap = MAX_PERIOD;
+    F32 sFrameTime = 0.f;               // the main loop's frame time, smoothed over about a second
     const LLViewerObject* sMySitRoot = nullptr;
     const LLVOAvatar* sFocusAvatar = nullptr;
 
@@ -124,8 +130,16 @@ void FSAnimationLOD::beginFrame()
     static LLCachedControl<bool> enabled(gSavedSettings, "FSPerfAnimationLOD", false);
     static LLCachedControl<F32> screen_size(gSavedSettings, "FSPerfAnimationLODScreenSize", 0.3f);
     static LLCachedControl<U32> max_period(gSavedSettings, "FSPerfAnimationLODMaxPeriod", 4);
+    static LLCachedControl<U32> min_pose_rate(gSavedSettings, "FSPerfAnimationLODMinPoseRate", 30);
 
     logStats();
+
+    // The frame rate, smoothed over about a second so the cap below doesn't follow single slow frames
+    const F32 dt = LLFrameTimer::getFrameDeltaTimeF32();
+    if (dt > 0.f && dt < 1.f)
+    {
+        sFrameTime = sFrameTime > 0.f ? sFrameTime + (dt - sFrameTime) * dt : dt;
+    }
 
     // Everyone at full rate in mouselook (fast camera turns, aiming) and while any snapshot window
     // is open, so a picture never catches a pose a few frames old
@@ -140,6 +154,20 @@ void FSAnimationLOD::beginFrame()
     sScreenHeightPx = LLDrawable::sCurPixelAngle * LLViewerCamera::getInstance()->getView();
     sFullRateFraction = llclamp((F32)screen_size, 0.01f, 2.f);
     sMaxPeriod = llclamp((U32)max_period, 1u, MAX_PERIOD);
+
+    // The frame rate's cap on the period. It rises only 10% past the next step and drops as soon as the frame
+    // rate is below it, so a frame rate near a step doesn't switch every avatar's rate back and forth.
+    sRateCap = MAX_PERIOD;
+    if (min_pose_rate > 0 && sFrameTime > 0.f)
+    {
+        static U32 s_cap = 1;
+        const F32 poses_per_frame = (F32)(U32)min_pose_rate * sFrameTime;
+        const U32 down = llclamp((U32)(1.f / poses_per_frame), 1u, MAX_PERIOD);
+        const U32 up = llclamp((U32)(1.f / (poses_per_frame * 1.1f)), 1u, MAX_PERIOD);
+        s_cap = llclamp(s_cap, up, down);
+        sRateCap = s_cap;
+        sMaxPeriod = llmin(sMaxPeriod, sRateCap);
+    }
 
     // Avatars sitting on the same object as you
     sMySitRoot = nullptr;
@@ -310,8 +338,10 @@ void FSAnimationLOD::logStats()
         << llformat("%.1f always every frame, %.1f every frame, %.1f every 2nd, %.1f every 3rd, %.1f every 4th; ",
                     (F64)sTierCount[0] / frames, (F64)sTierCount[1] / frames, (F64)sTierCount[2] / frames,
                     (F64)sTierCount[3] / frames, (F64)sTierCount[4] / frames)
-        << llformat("%.0f poses skipped a second (%.0f%% of visible avatar poses)%s",
+        << llformat("%.0f poses skipped a second (%.0f%% of visible avatar poses); at %.0f frames a second the frame rate "
+                    "allows up to %u frames between poses%s",
                     (F64)sSkipped / elapsed, total ? 100.0 * (F64)sSkipped / (F64)total : 0.0,
+                    sFrameTime > 0.f ? 1.0 / (F64)sFrameTime : 0.0, sRateCap,
                     sActive ? "" : ", paused (mouselook or a snapshot window open)")
         << LL_ENDL;
     for (U64& count : sTierCount)

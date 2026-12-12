@@ -1022,7 +1022,8 @@ bool DAESaver::saveDAE(std::string filename)
                 position_data.push_back(v.mV[VY]);
                 position_data.push_back(v.mV[VZ]);
 
-                const LLVector3 n = norms[i];
+                // Degenerate faces (e.g. sculpts with plane stitching) can have NaN normals, which importers reject
+                const LLVector3 n = norms[i].isFinite() ? norms[i] : LLVector3::z_axis;
                 normal_data.push_back(n.mV[VX]);
                 normal_data.push_back(n.mV[VY]);
                 normal_data.push_back(n.mV[VZ]);

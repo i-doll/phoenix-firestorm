@@ -131,27 +131,28 @@ void FSBuildHistory::onUpdateSent(const std::vector<LLViewerObject*>& objects, U
     if (mStepOpen && !mUndo.empty() && (dragging || mLastUpdate.getElapsedTimeF32() < MERGE_INTERVAL))
     {
         Step& last = mUndo.back();
-        std::set<LLUUID> last_ids;
-        for (const Entry& e : last.mEntries)
+        // Each id's place in the last step, looked up once per entry (a drag sends this every frame, and a
+        // nested scan was quadratic in the selection)
+        std::unordered_map<LLUUID, size_t> last_index;
+        last_index.reserve(last.mEntries.size());
+        for (size_t i = 0; i < last.mEntries.size(); ++i)
         {
-            last_ids.insert(e.mID);
+            last_index.emplace(last.mEntries[i].mID, i);
         }
         bool same = true;
         for (const Entry& e : entries)
         {
-            same &= last_ids.count(e.mID) > 0;
+            if (!last_index.count(e.mID))
+            {
+                same = false;
+                break;
+            }
         }
         if (same)
         {
             for (const Entry& e : entries)
             {
-                for (Entry& le : last.mEntries)
-                {
-                    if (le.mID == e.mID)
-                    {
-                        le.mAfter = e.mAfter;
-                    }
-                }
+                last.mEntries[last_index[e.mID]].mAfter = e.mAfter;
             }
             last.mType |= type;
             merged = true;

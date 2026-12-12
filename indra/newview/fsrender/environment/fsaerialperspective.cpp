@@ -30,8 +30,14 @@
 // GPU data: one RGBA16F 3D texture of columns x rows x slices, linear, written by the bake program as image unit 3
 // (bound only while it runs) and read by the haze and alpha programs on texture unit 45. Both lie outside what
 // LLRender and the shader manager hand out; the shaders name them with layout bindings, so binding them here is all
-// it takes. Other raw units: FSRenderAlphaVBOIT texture units 40 and 41 and image units 4 and 5,
-// FSRenderVolumetricFog texture unit 43 and image unit 6, FSRenderWaterPPR texture units 46 and 47.
+// it takes. The raw units in use (outside LLRender's LL_NUM_TEXTURE_LAYERS), kept here as the one list:
+//   texture units: 40, 41 FSRenderAlphaVBOIT; 42, 44 the Hi-Z pyramid (fsspd.cpp); 43 FSRenderVolumetricFog's grid;
+//     45 this table; 46 FSRenderWaterPPR's source (and the motion vectors' compute input, during their dispatch);
+//     47 compute depth inputs during a dispatch only (water PPR, volumetric fog, screen-space shadows); 48 the probe
+//     interior roof map (fsfoginterior.cpp); 51, 52 the volumetric fog's columns and surface light; 54 the tiled
+//     soften (fstiledsoften.cpp); 60 and up the probe relight (fsproberelight.cpp)
+//   image units: 3 this bake; 4, 5 FSRenderAlphaVBOIT; 6, 7 FSRenderVolumetricFog's inject (grid, surface light);
+//     0 and 1 by the compute passes during their dispatches only
 //
 // The bake is an ordinary fragment program, one fragment per column over a grid sized render target, like the
 // volumetric fog's inject pass: it gets the sky's uniforms through the viewer's own paths (it is in the shader list,
@@ -49,6 +55,7 @@
 #include "fsrender/environment/fsaerialperspective.h"
 #include "fsrender/core/fsdrawutil.h" // render-architecture: fsDrawScreenTriangle
 #include "fsrender/core/fsframedata.h" // render-architecture: FSFrameData::isScenePass
+#include "fsrender/core/fsrenderlifecycle.h"
 
 #include "llenvironment.h"
 #include "llframetimer.h"
@@ -62,8 +69,6 @@
 #include "pipeline.h"
 
 #include <cmath>
-
-extern bool gCubeSnapshot;
 
 LLGLSLShader gFSAerialPerspectiveBakeProgram;
 
@@ -81,9 +86,25 @@ namespace
 
     // this frame's table
     U32 sBuiltFrame = U32_MAX;
-    F32 sAP[4] = { 0.f, 1.f, 0.f, 1.f };        // fs_ap without its x
+    F32 sAP[3] = { 0.f, 1.f, 0.f };             // fs_ap without its x
     F32 sGrid[4] = { 1.f, 1.f, 1.f, 0.f };      // fs_ap_grid
     F32 sProj[4] = { 1.f, 1.f, 0.f, 0.f };      // fs_ap_proj
+
+    // FS_AERIAL_LUT among the global defines, read once per shader load instead of a map lookup per program bind
+    S32 sDefineKnown = -1;  // -1 not read yet, else 0 or 1
+    bool lut_define()
+    {
+        if (sDefineKnown < 0)
+        {
+            sDefineKnown = LLGLSLShader::sGlobalDefines.count("FS_AERIAL_LUT") ? 1 : 0;
+        }
+        return sDefineKnown != 0;
+    }
+    void forget_define()
+    {
+        sDefineKnown = -1;
+    }
+    FSRenderLifecycle::Registration sLifecycle("FSAerialPerspective", &forget_define, nullptr);
 
     void release_textures()
     {
@@ -161,7 +182,7 @@ namespace FSAerialPerspective
         }
         sBuiltFrame = U32_MAX;
 
-        if (!LLGLSLShader::sGlobalDefines.count("FS_AERIAL_LUT") || !wanted())
+        if (!lut_define() || !wanted())
         {
             if (sVolume)
             {
@@ -280,7 +301,7 @@ namespace FSAerialPerspective
 
     void uploadUniforms(LLGLSLShader& shader)
     {
-        if (!LLGLSLShader::sGlobalDefines.count("FS_AERIAL_LUT"))
+        if (!lut_define())
         {
             return;
         }

@@ -2471,7 +2471,6 @@ void LLTextBase::createUrlContextMenu(S32 x, S32 y, const std::string &in_url)
     registrar.add("Url.Open", boost::bind(&LLUrlAction::openURL, url));
     registrar.add("Url.OpenInternal", boost::bind(&LLUrlAction::openURLInternal, url));
     registrar.add("Url.OpenExternal", boost::bind(&LLUrlAction::openURLExternal, url));
-    registrar.add("Url.Execute", boost::bind(&LLUrlAction::executeSLURL, url, true));
     registrar.add("Url.Block", boost::bind(&LLUrlAction::blockObject, url));
     registrar.add("Url.Unblock", boost::bind(&LLUrlAction::unblockObject, url));
     registrar.add("Url.Teleport", boost::bind(&LLUrlAction::teleportToLocation, url));
@@ -2546,6 +2545,10 @@ void LLTextBase::createUrlContextMenu(S32 x, S32 y, const std::string &in_url)
     enable_registrar.add("FS.EnableModeratorOption", std::bind(&FSRegistrarUtils::checkIsEnabled, gFSRegistrarUtils, target_id, EFSRegistrarFunctionActionType::FS_RGSTR_CHK_GROUP_HAS_MODERATOR_OPTION, std::placeholders::_2, parent_floater));
     enable_registrar.add("FS.EnableMentionOption", std::bind(&FSRegistrarUtils::checkIsEnabled, gFSRegistrarUtils, target_id, EFSRegistrarFunctionActionType::FS_RGSTR_CHK_SHOW_MENTION_OPTION, LLSD(), parent_floater));
     // </FS:Zi>
+
+    // Note that this is intentipnally marked as secure. User clicks an url, gets an 'untrusted'
+    // warning, and then goes to right click->execute, so user acknowledged the risk.
+    registrar.add("Url.Execute", boost::bind(&LLUrlAction::executeSLURL, url, true/*secure*/));
 
     // create and return the context menu from the XUI file
 

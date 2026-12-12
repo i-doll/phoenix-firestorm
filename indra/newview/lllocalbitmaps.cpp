@@ -72,6 +72,14 @@ static const bool LL_LOCAL_SLAM_FOR_DEBUG   = true;
 static const bool LL_LOCAL_REPLACE_ON_DEL   = true;
 static const S32 LL_LOCAL_UPDATE_RETRIES    = 5;
 
+// <FS:Trish> [FIRE-35728] Large textures can take longer to save than 5 retries allow, so make the count a setting
+static S32 getLocalUpdateRetries()
+{
+    static LLCachedControl<S32> update_retries(gSavedSettings, "FSLocalBitmapUpdateRetries", LL_LOCAL_UPDATE_RETRIES);
+    return llmax((S32)update_retries, 0);
+}
+// </FS:Trish>
+
 /*=======================================*/
 /*  LLLocalBitmap: unit class            */
 /*=======================================*/
@@ -81,7 +89,8 @@ LLLocalBitmap::LLLocalBitmap(std::string filename)
     , mValid(false)
     , mLastModified()
     , mLinkStatus(LS_ON)
-    , mUpdateRetries(LL_LOCAL_UPDATE_RETRIES)
+    //, mUpdateRetries(LL_LOCAL_UPDATE_RETRIES)
+    , mUpdateRetries(getLocalUpdateRetries()) // <FS:Trish/> [FIRE-35728]
 {
     mTrackingID.generate();
 
@@ -227,7 +236,8 @@ bool LLLocalBitmap::updateSelf(EUpdateType optional_firstupdate)
                         }
                     }
 
-                    mUpdateRetries = LL_LOCAL_UPDATE_RETRIES;
+                    //mUpdateRetries = LL_LOCAL_UPDATE_RETRIES;
+                    mUpdateRetries = getLocalUpdateRetries(); // <FS:Trish/> [FIRE-35728]
                     updated = true;
                 }
 
@@ -242,13 +252,15 @@ bool LLLocalBitmap::updateSelf(EUpdateType optional_firstupdate)
                     else
                     {
                         LL_WARNS() << "During the update process the following file was found" << "\n"
-                                << "but could not be opened or decoded for " << LL_LOCAL_UPDATE_RETRIES << " attempts." << "\n"
+                                //<< "but could not be opened or decoded for " << LL_LOCAL_UPDATE_RETRIES << " attempts." << "\n"
+                                << "but could not be opened or decoded for " << getLocalUpdateRetries() << " attempts." << "\n" // <FS:Trish/> [FIRE-35728]
                                 << "Filename: " << mFilename << "\n"
                                 << "Disabling further update attempts for this file." << LL_ENDL;
 
                         LLSD notif_args;
                         notif_args["FNAME"] = mFilename;
-                        notif_args["NRETRIES"] = LL_LOCAL_UPDATE_RETRIES;
+                        //notif_args["NRETRIES"] = LL_LOCAL_UPDATE_RETRIES;
+                        notif_args["NRETRIES"] = getLocalUpdateRetries(); // <FS:Trish/> [FIRE-35728]
                         LLNotificationsUtil::add("LocalBitmapsUpdateFailedFinal", notif_args);
 
                         mLinkStatus = LS_BROKEN;

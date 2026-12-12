@@ -5715,6 +5715,8 @@ Remove estate manager for this estate only or for [ALL_ESTATES]?
    name="EstateTrustedExperienceAdd"
    type="alert">
     Add to key list for this estate only or for [ALL_ESTATES]?
+
+Warning: anyone who has accepted a key experience can enter the estate, even if it is closed to the public. To let an experience run scripts here without opening the estate, add it to the Allowed list instead.
     <tag>confirm</tag>
     <usetemplate
      canceltext="Cancel"

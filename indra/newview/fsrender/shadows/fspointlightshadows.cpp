@@ -638,7 +638,14 @@ void FSPointLightShadows::update(LLCamera& camera)
         }
         if (!s.mReady || moved || redraw_all)
         {
-            whole[whole_count++] = { i, 0, s.mReady ? 1 : 0, 0.f };
+            // the oldest face's time: lights that moved and waited behind the budget come first next frame, so
+            // one that keeps moving can't hold the others back for good
+            F32 oldest = mFaces[i][0].mRenderTime;
+            for (U32 f = 1; f < FACES; ++f)
+            {
+                oldest = llmin(oldest, mFaces[i][f].mRenderTime);
+            }
+            whole[whole_count++] = { i, 0, s.mReady ? 1 : 0, oldest };
             continue;
         }
         mShadowCandidates.clear();
@@ -657,7 +664,8 @@ void FSPointLightShadows::update(LLCamera& camera)
         return; // nothing changed: no draws at all
     }
 
-    std::stable_sort(whole, whole + whole_count, [](const Job& a, const Job& b) { return a.mPriority < b.mPriority; });
+    std::stable_sort(whole, whole + whole_count, [](const Job& a, const Job& b)
+                     { return a.mPriority != b.mPriority ? a.mPriority < b.mPriority : a.mTime < b.mTime; });
     std::stable_sort(faces, faces + face_count, [](const Job& a, const Job& b)
                      { return a.mPriority != b.mPriority ? a.mPriority < b.mPriority : a.mTime < b.mTime; });
 

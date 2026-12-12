@@ -68,6 +68,7 @@ struct FSGeomChunk
     U32 mSlices = 0;                // slices allocated, retired ones until their fence signalled
     U32 mEmptySince = 0;            // store frame it became empty
     bool mDedicated = false;        // made for one buffer too big for a chunk
+    bool mSealed = false;           // sealChunks: no new slices, deleted once empty
 };
 
 struct FSGeomSlice
@@ -100,6 +101,15 @@ namespace FSGeometryStore
 
     // Once a frame, main thread: fences, retired slices given back, empty chunks deleted
     void frame();
+    // Main thread, FSVRAMPagingRecovery (newview/fsvrampaging.cpp): every chunk there is now takes no new slices
+    // and is deleted once its slices are freed, so buffers made from now on go to new chunks. With the groups
+    // rebuilt, their geometry moves out of chunks the OS paged out to system memory. The chunks sealed and their
+    // bytes.
+    U32 sealChunks(U64& bytes);
+    // Main thread, once a frame: how many chunks the driver gave no storage (found by a check in stream order)
+    // were sealed since the last call. Their buffers drew nothing: the caller rebuilds the groups, which puts
+    // them in stock buffers or new chunks.
+    U32 takeFailedChunks();
     // GL going away (LLVertexBuffer::cleanupClass): waits for the GPU in stream order and deletes every chunk
     void finish();
 
@@ -123,6 +133,7 @@ namespace FSGeometryStore
     void noteViolation(const std::string& what);
 
     U64 bytesAllocated();           // counted as vertex memory too (LLVertexBuffer::fsAddExternalBytes)
+    U64 bytesInUse();               // main thread: the slices' bytes, as summary counts them, without its side effects
     // Every 30 s (newview/fsgddarena.cpp, fsVertexMemoryTick): groups, chunks, bytes, slices, retired, fragmentation
     // and the stock reasons since the last call
     std::string summary(U64& allocated, U64& used);

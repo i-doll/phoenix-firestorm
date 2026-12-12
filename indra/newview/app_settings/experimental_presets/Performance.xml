@@ -1,5 +1,5 @@
 <?xml version="1.0" ?>
-<!-- Built-in Experimental preset. Performance: no sun or projector shadows, SSR or SSGI and the costly effects off (TRISH PERFORMANCE), cheap alpha lighting beyond 16 m and in crowds, the reductions while moving, GPU texture compression (colour, PBR normal and metallic-roughness maps). No FSR. Settings not listed here are set to their defaults when it is loaded. -->
+<!-- Built-in Experimental preset. Performance: no sun or projector shadows, SSR or SSGI and the costly effects off (TRISH PERFORMANCE), cheap alpha lighting beyond 12 m and in crowds, the reductions while moving, GPU texture compression (colour, PBR normal and metallic-roughness maps). No FSR. Settings not listed here are set to their defaults when it is loaded. -->
 <llsd>
   <map>
     <key>Version</key>
@@ -403,7 +403,7 @@
       <key>FSRenderCheapAvatarAlphaCrowd</key>
       <integer>6</integer>
       <key>FSRenderCheapAvatarAlphaDistance</key>
-      <real>2.0</real>
+      <real>12.0</real>
       <key>FSRenderCheapParticles</key>
       <boolean>1</boolean>
       <key>FSRenderChromaticAberration</key>

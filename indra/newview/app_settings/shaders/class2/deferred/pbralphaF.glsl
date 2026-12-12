@@ -348,6 +348,26 @@ void main()
     frag_color = max(vec4(col, basecolor.a * vertex_color.a), vec4(0));
 #else
 
+#ifdef FS_HAIR
+    // <FS:Trish> Hybrid OIT pass 3 writes depth only and keeps every fragment the alpha test keeps,
+    // so it returns before the normal, ORM and emissive fetches. A uniform branch: derivatives
+    // for the other passes are unaffected.
+    if (fs_hair_pass == 3)
+    {
+        mirrorClip(vary_position);
+        waterClip(pos);
+#ifdef HAS_ALPHA_MASK
+        if (basecolor.a < minimum_alpha)
+        {
+            discard;
+        }
+#endif
+        frag_color = vec4(0.0);
+        return;
+    }
+    // </FS:Trish>
+#endif
+
     // <FS:Trish> FSRenderTextureCompress: a BC5 normal map holds x and y only, blue reads 0: z rebuilt there
     //vec3 vNt = texture(bumpMap, normal_texcoord.xy).xyz*2.0-1.0;
     vec3 fs_nt = texture(bumpMap, normal_texcoord.xy).xyz;

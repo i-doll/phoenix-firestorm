@@ -1037,6 +1037,7 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/budget/fsdynamicresolution.cpp
     fsrender/budget/fsframebudget.cpp
     fsrender/budget/fslighterwhilemoving.cpp
+    fsrender/budget/fsvrampaging.cpp
     fsrender/core/fsframedata.cpp
     fsrender/core/fsframehooks.cpp
     fsrender/core/fsblockpoolcontrol.cpp
@@ -1070,6 +1071,7 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/geometry/fsmeshlodrebuild.cpp
     fsrender/geometry/fsparallelcull.cpp
     fsrender/geometry/fsparallelgeometry.cpp
+    fsrender/geometry/fssceneimpostors.cpp
     fsrender/geometry/fsskinonce.cpp
     fsrender/geometry/fsskinpalettebuffer.cpp
     fsrender/geometry/fsvolumeprebuild.cpp
@@ -2094,6 +2096,7 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/budget/fsdynamicresolution.h
     fsrender/budget/fsframebudget.h
     fsrender/budget/fslighterwhilemoving.h
+    fsrender/budget/fsvrampaging.h
     fsrender/core/fsdrawutil.h
     fsrender/core/fsframedata.h
     fsrender/core/fsframehooks.h
@@ -2116,12 +2119,14 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/environment/fswaterripples.h
     fsrender/environment/fswindfield.h
     fsrender/gbuffer/fsmotionvectors.h
+    fsrender/gbuffer/fstagdepth.h
     fsrender/gbuffer/fsvrs.h
     fsrender/geometry/fsgpuocclusion.h
     fsrender/geometry/fslodfade.h
     fsrender/geometry/fsmeshlodrebuild.h
     fsrender/geometry/fsparallelcull.h
     fsrender/geometry/fsparallelgeometry.h
+    fsrender/geometry/fssceneimpostors.h
     fsrender/geometry/fsskinonce.h
     fsrender/geometry/fsskinpalettebuffer.h
     fsrender/geometry/fsvolumeprebuild.h
@@ -2682,7 +2687,7 @@ list(APPEND viewer_SOURCE_FILES ${viewer_PY_SCRIPTS})
 # </FS:Ansariel>
 
 # <FS:AR> Add Poser Presets
-file(GLOB viewer_POSER_PRESET_FILES poses/hand_presets/*.xml)
+file(GLOB viewer_POSER_PRESET_FILES app_settings/poses/hand_presets/*.xml app_settings/poses/face_presets/*.xml)
 source_group("Poser Presets" FILES ${viewer_POSER_PRESET_FILES})
 set_source_files_properties(${viewer_POSER_PRESET_FILES}
                             PROPERTIES HEADER_FILE_ONLY TRUE)

@@ -1118,14 +1118,31 @@ U32 LLControlGroup::saveToFile(const std::string& filename, bool nondefault_only
             ++num_saved;
         }
     }
+    // <FS:Trish> [FIRE-29111] Write a temporary file and swap it in, so a crash mid-save cannot leave the settings truncated
+    //llofstream file;
+    //file.open(filename.c_str());
+    //if (file.is_open())
+    //{
+    //    LLSDSerialize::toPrettyXML(settings, file);
+    //    file.close();
+    //    LL_INFOS("Settings") << "Saved to " << filename << LL_ENDL;
+    //}
+    const std::string temp_filename = filename + ".tmp";
     llofstream file;
-    file.open(filename.c_str());
+    file.open(temp_filename.c_str());
     if (file.is_open())
     {
         LLSDSerialize::toPrettyXML(settings, file);
         file.close();
+        if (file.fail() || LLFile::rename(temp_filename, filename) != 0)
+        {
+            LL_WARNS("Settings") << "Unable to write settings file: " << filename << LL_ENDL;
+            LLFile::remove(temp_filename);
+            return 0;
+        }
         LL_INFOS("Settings") << "Saved to " << filename << LL_ENDL;
     }
+    // </FS:Trish>
     else
     {
         // This is a warning because sometime we want to use settings files which can't be written...

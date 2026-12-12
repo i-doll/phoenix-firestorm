@@ -2210,6 +2210,8 @@ Cette action modifiera des milliers de régions et sera difficile à digérer po
 	</notification>
 	<notification label="Sélectionner un domaine" name="EstateTrustedExperienceAdd">
 		Ajouter à la liste des clés uniquement pour ce domaine ou pour [ALL_ESTATES] ?
+
+Attention : toute personne ayant accepté une expérience clé peut entrer dans le domaine, même s’il est fermé au public. Pour qu’une expérience puisse seulement exécuter des scripts ici sans ouvrir le domaine, ajoutez-la plutôt à la liste des expériences autorisées.
 		<usetemplate canceltext="Annuler" name="yesnocancelbuttons" notext="Tous les domaines" yestext="Ce domaine"/>
 	</notification>
 	<notification label="Sélectionner un domaine" name="EstateTrustedExperienceRemove">

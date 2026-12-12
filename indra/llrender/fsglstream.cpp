@@ -4425,6 +4425,9 @@ namespace
     // Render thread, in stream order: everything recorded before it has been replayed
     void execPause(U8*)
     {
+        // A held frame generation present first: the direct section can delete or reuse the window texture it
+        // blits (a shader reload releases FSR's targets), and a stale or recycled name was blitted on resume
+        runScheduled(true);
         if (sOps.mReleaseOnRender)
         {
             sOps.mReleaseOnRender();
@@ -4745,6 +4748,11 @@ namespace FSGLStream
         const bool held = sScheduledFn != nullptr;
         sScheduledFn = nullptr;
         return held;
+    }
+
+    void runScheduledOnRender()
+    {
+        runScheduled(true);
     }
 
     bool reserveTextures(U32 target, U32 count)
@@ -5085,6 +5093,7 @@ namespace FSGLStream
     void scheduleOnRender(void (*fn)(U64), U64 value, U64) { fn(value); }
     void flushScheduledOnRender() {}
     bool discardScheduledOnRender() { return false; }
+    void runScheduledOnRender() {}
     bool reserveTextures(U32, U32) { return true; }
     bool peekQueryResult(U32, U64&) { return false; }
     EQueryState peekQueryState(U32, U64&) { return QUERY_UNTRACKED; }

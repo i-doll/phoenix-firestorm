@@ -221,6 +221,11 @@ namespace
         glUseProgram(LLGLSLShader::sCurBoundShader);
     }
 
+    // the grid whose storage failed: not tried again (each try waits for the render thread) until the size changes
+    U32 sFailedWidth = 0;
+    U32 sFailedHeight = 0;
+    U32 sFailedSlices = 0;
+
     // The grid and slices as the settings and the screen ask; false if they couldn't be had
     bool ensure_textures(U32 width, U32 height, U32 slices, U32 warp_entries)
     {
@@ -228,6 +233,10 @@ namespace
             sSplatTarget.isComplete())
         {
             return true;
+        }
+        if (width == sFailedWidth && height == sFailedHeight && slices == sFailedSlices)
+        {
+            return false;
         }
         release_textures();
 
@@ -239,6 +248,13 @@ namespace
         {
             release_textures();
             return false;
+        }
+
+        // Errors left by earlier calls aren't this allocation's: cleared first, so the check below sees only its own
+        // (out of memory for the 3D grid at a large screen and slice count). Synchronous under the render thread,
+        // but only when the grid is (re)made.
+        for (U32 i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i)
+        {
         }
 
         // set up on a unit LLRender doesn't track, its own active unit put back after
@@ -259,6 +275,18 @@ namespace
         set_params(GL_TEXTURE_1D, GL_NEAREST);
         glBindTexture(GL_TEXTURE_1D, 0);
         glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
+        if (glGetError() != GL_NO_ERROR)
+        {
+            // storage that couldn't be had: images without it would be incomplete, and the splat and the alpha
+            // passes would read garbage. Released; the caller keeps to plain WBOIT.
+            LL_WARNS_ONCE("Rendering") << "FSRenderAlphaVBOIT: could not allocate the " << width << "x" << height << "x"
+                                       << slices << " grid; plain WBOIT is used" << LL_ENDL;
+            release_textures();
+            sFailedWidth = width;
+            sFailedHeight = height;
+            sFailedSlices = slices;
+            return false;
+        }
 
         // the splat's colour is masked off; the target is there to rasterise at the grid's size
         if (!sSplatTarget.allocate(width, height, GL_R8))
@@ -331,7 +359,7 @@ namespace
         sLogNear = logf(near_plane);
 
         U32 virtual_slices = slices;
-        std::vector<U8> occupied;
+        static std::vector<U8> occupied;   // kept between frames: assign() below sizes it, without an allocation a frame
         U32 count = 0;
         if (adaptive)
         {

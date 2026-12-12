@@ -117,7 +117,7 @@
       </text>
       <text
           follows="left|top|right"
-          font="MonospaceMedium"
+          font="MonospaceSmall"
           text_color="White"
           height="20"
           layout="topleft"

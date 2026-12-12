@@ -101,6 +101,11 @@ void main()
             // instead of two full matrix products per step
             vec4 proj_step = proj_mat * vec4(view_dir, 0.0);
             vec4 shadow_step = vol_shadow_matrix * vec4(view_dir, 0.0);
+            // Each sample's light is dimmed by the air between it and the camera: up to the sphere
+            // (its mid point's density over t0), then the sample's own density over the rest. Exact
+            // for even air; with height fog the local density stands in for the march's.
+            bool air_fog = fs_air_fog.w > 0.5;
+            float od0 = air_fog ? fogDensity(view_dir * (0.5 * t0)) * t0 : vol_density * t0;
             for (int i = 0; i < steps; ++i)
             {
                 float t = t0 + (float(i) + jitter) * dt;
@@ -139,22 +144,11 @@ void main()
                 vec3 light = getProjectedLightDiffuseColor(-dot(lv, proj_n), proj_tc.xy);
 
                 float cos_theta = dot(view_dir, normalize(proj_origin - p));
-                float w = dist_atten * vis * phase(cos_theta, vol_anisotropy);
-                if (fs_air_fog.w > 0.5)
-                {
-                    w *= fogDensity(p);
-                }
+                float sigma = air_fog ? fogDensity(p) : vol_density;
+                float w = dist_atten * vis * phase(cos_theta, vol_anisotropy) * sigma * exp(-(od0 + sigma * (t - t0)));
                 result += light * w;
             }
-            // light scattered over the march, dimmed by the air between it and the camera
-            if (fs_air_fog.w > 0.5)
-            {
-                result *= dt * exp(-fogDensity(view_dir * (0.5 * t0)) * t0);
-            }
-            else
-            {
-                result *= vol_density * dt * exp(-vol_density * t0);
-            }
+            result *= dt;
         }
     }
 

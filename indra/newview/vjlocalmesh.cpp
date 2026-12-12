@@ -488,15 +488,16 @@ LLLocalMeshFile::LLLocalMeshFile(const std::string& filename, bool try_lods)
     mLoadedObjectList.clear();
     mSavedObjectBindings.clear();
 
-    auto path = std::filesystem::path(fsyspath(filename));
-    mShortName = path.stem().string();
+    // Keep paths wide on Windows and convert back as UTF-8: narrow std::string paths use the ANSI code page there
+    const fsyspath path(filename);
+    mShortName = fsyspath(path.stem()).string();
     std::string stripSuffix(std::string);
     auto base_lod_filename {stripSuffix(mShortName)};
     pushLog("LLLocalMeshFile", "Initializing with base filename: " + base_lod_filename);
 
     // check if main filename exists, just in case
     std::error_code ec;
-    if (!std::filesystem::exists(filename, ec) || ec)
+    if (!std::filesystem::exists(path, ec) || ec)
     {
         // filename provided doesn't exist, just stop.
         mLocalMeshFileStatus = LLLocalMeshFileStatus::STATUS_ERROR;
@@ -508,7 +509,7 @@ LLLocalMeshFile::LLLocalMeshFile(const std::string& filename, bool try_lods)
     mFilenames[LOCAL_LOD_HIGH] = filename;
 
     // check if we have a valid extension, can't switch with string can we?
-    auto extension = path.extension().string();
+    auto extension = fsyspath(path.extension()).string();
     LLStringUtil::toLower(extension);
     if (extension == ".dae")
     {
@@ -887,12 +888,13 @@ void LLLocalMeshFile::discoverLodFilenames(const std::array<std::string, LOCAL_N
     for (S32 lod_iter = LOCAL_LOD_LOWEST; lod_iter < LOCAL_LOD_HIGH; ++lod_iter)
     {
         const auto lod_suffix = getLodSuffix(lod_iter);
-        const auto current_lod_filename = filepath / (mShortName + lod_suffix + extension.string());
+        // mShortName is UTF-8, so build and return the path through fsyspath rather than the ANSI code page
+        const auto current_lod_filename = filepath / fsyspath(mShortName + lod_suffix + fsyspath(extension).string());
 
         std::error_code ec;
         if (std::filesystem::exists(current_lod_filename, ec) && !ec)
         {
-            discovered_filenames[lod_iter] = current_lod_filename.string();
+            discovered_filenames[lod_iter] = fsyspath(current_lod_filename).string();
         }
         else
         {

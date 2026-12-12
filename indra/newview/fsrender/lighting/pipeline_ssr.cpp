@@ -397,6 +397,7 @@ void LLPipeline::renderSSRAlpha()
 
 void LLPipeline::renderSSRWater()
 {
+    FSWaterPPR::releaseIfOff(); // <FS:Trish/> FSRenderWaterPPR: before the early returns, which would keep its images
     if (!RenderScreenSpaceReflections || gCubeSnapshot) return;
     if (!sReflectionProbesEnabled) return;
     if (!gSSRWaterProgram.isComplete()) return;

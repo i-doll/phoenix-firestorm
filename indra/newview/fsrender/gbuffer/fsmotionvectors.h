@@ -33,6 +33,7 @@
 class LLRenderTarget;
 class LLVertexBuffer;
 class LLViewerObject;
+class LLVOAvatar;
 
 // The main view's motion vectors, made at the AfterGBuffer frame point (FSFrameHooks) once the G-buffer's
 // depth is complete, at the render resolution:
@@ -65,9 +66,10 @@ namespace FSMotionVectors
     // FSRenderMotionVectorsMinPixels squared: avatars smaller on screen than this keep the camera's motion (their own
     // is under a pixel or two; drawing them again for it cost most of the object pass in a crowd)
     F32 minPixelArea();
-    // R8 at the motion vectors' size, 1 where rigged alpha (hair, clothing layers) wrote its own motion this frame; null
-    // when there is none this frame. FSR's reactive mask and TAA leave those pixels to the history (their motion
-    // vectors and depth agree there) instead of the raw jittered frame.
+    // R8 at the motion vectors' size: how much of each pixel rigged alpha (hair, clothing layers) that wrote its own motion
+    // this frame covers, its layers together (1 - the product of 1 - alpha); null when there is none this frame. FSR's
+    // reactive mask and TAA leave the pixels it covers nearly whole to the history (their motion vectors and depth agree
+    // there) instead of the raw jittered frame; its soft edges, part background, stay reactive.
     LLRenderTarget* riggedAlphaMask();
     // Whether an object (an avatar, or the mesh of one) of pixel_area on screen keeps the camera's motion: under
     // minPixelArea and moving (its own velocity, or its vehicle's) by less than about a pixel a frame
@@ -81,6 +83,10 @@ namespace FSMotionVectors
     // avatar: a stable id of the mesh's avatar (LLUUID::getDigest64), so history never crosses to another avatar
     void noteAvatarDraw(const void* mesh, U64 avatar, LLVertexBuffer* vb, U32 start, U32 end, U32 count, U32 offset,
                         const glm::mat4* modelview);
+    // An avatar's impostor card, drawn into the main view's G-buffer (LLDrawPoolAvatar::renderAvatars) just now:
+    // drawn again by fsmotionobjects.cpp with last frame's card, so the picture moves with the avatar and turns with
+    // the camera instead of standing still on screen. with_depth: drawn with its own depth (FSRenderImpostorDepth).
+    void noteImpostorDraw(LLVOAvatar* avatar, bool with_depth);
 }
 
 #endif // FS_MOTIONVECTORS_H

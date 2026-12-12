@@ -64,6 +64,8 @@ namespace FSFSR
     // FSR runs and its reactive mask is on: FSTAA keeps its copy of the scene before blended alpha
     bool reactiveWanted();
     void nextJitter(U32 render_width, F32& px_x, F32& px_y);
+    // The length of the jitter sequence nextJitter last stepped through (8 before the first)
+    U32 jitterPhases();
     // The texture LOD bias for the jittered draws: log2 of the render scale, plus FSRenderTAATextureBias
     F32 lodBias();
 

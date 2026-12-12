@@ -1133,6 +1133,15 @@ void LLOcclusionCullingGroup::checkOcclusion()
         return;
     }
 
+    // <FS:Trish>
+    if (!parent && mOctreeNode && mOctreeNode->isEmpty() && isOcclusionState(LLOcclusionCullingGroup::OCCLUDED))
+    {   // an empty root is never queued for another occlusion query (markNotCulled skips it, and the cull never checks a
+        // root's occlusion), so it must not stay occluded: that hid every child for good. A root with objects of its
+        // own is queried again from stateSort until it shows, so its result stands
+        clearOcclusionState(LLOcclusionCullingGroup::OCCLUDED, LLOcclusionCullingGroup::STATE_MODE_DIFF);
+    }
+    // </FS:Trish>
+
     if (mOcclusionQuery[LLViewerCamera::sCurCameraID] && isOcclusionState(QUERY_PENDING))
     {
         if (isOcclusionState(DISCARD_QUERY))

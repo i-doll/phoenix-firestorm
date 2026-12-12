@@ -148,7 +148,8 @@ U32 FSClusteredLights::moveMappedLights()
         return 0;
     }
 
-    std::vector<LLVector4> sorted;
+    static std::vector<LLVector4> sorted;  // kept between frames (main thread): swapped with mLights below
+    sorted.clear();
     sorted.reserve(mLights.size());
     U32 front = 0;
     for (U32 i = 0; i < count; ++i)
@@ -217,7 +218,8 @@ U32 FSClusteredLights::chooseGlowLights(U32 max_lights)
         }
     }
 
-    std::vector<std::pair<F32, U32>> score;
+    static std::vector<std::pair<F32, U32>> score; // kept between frames (main thread)
+    score.clear();
     score.reserve(count);
     for (U32 i = 0; i < count; ++i)
     {

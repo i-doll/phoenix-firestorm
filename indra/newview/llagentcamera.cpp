@@ -2112,8 +2112,12 @@ LLVector3d LLAgentCamera::calcCameraPositionTargetGlobal(bool *hit_limit, LLVect
                 local_camera_offset = gAgent.getFrameAgent().rotateToAbsolute( local_camera_offset );
             }
 
-            if (!isDisableCameraConstraints() && !mCameraCollidePlane.isExactlyZero() &&
+            // <FS:Trish> [FIRE-33907] Leave the simulator's camera push to FSIgnoreSimulatorCameraConstraints (process_camera_constraint), not Disable Camera Constraints
+            //if (!isDisableCameraConstraints() && !mCameraCollidePlane.isExactlyZero() &&
+            //    (!isAgentAvatarValid() || !gAgentAvatarp->isSitting()))
+            if (!mCameraCollidePlane.isExactlyZero() &&
                 (!isAgentAvatarValid() || !gAgentAvatarp->isSitting()))
+            // </FS:Trish>
             {
                 LLVector3 plane_normal;
                 plane_normal.setVec(mCameraCollidePlane.mV);
@@ -3613,6 +3617,22 @@ void LLAgentCamera::updateFlycamAvatarVisibility()
         return;
     }
 
+    const LLViewerCamera* camera = LLViewerCamera::getInstance();
+
+    // Once the camera has left the head, the avatar can be shown like it would be in third person.
+    constexpr F32 FLYCAM_HEAD_CLEARANCE = 0.6f; // meters
+    if (gAgentAvatarp->mHeadp)
+    {
+        LLVector3 head = gAgentAvatarp->mHeadp->getWorldPosition();
+        F32 clearance = FLYCAM_HEAD_CLEARANCE + camera->getNear();
+        if (dist_vec_squared(camera->getOrigin(), head) > clearance * clearance)
+        {
+            mFlycamHidingAvatar = false;
+            gAgentAvatarp->updateAttachmentVisibility(getCameraMode());
+            return;
+        }
+    }
+
     // Bounding sphere of the avatar, including its attachments.
     LLVector3 center = gAgentAvatarp->getRenderPosition();
     F32 radius = 0.f;
@@ -3632,7 +3652,6 @@ void LLAgentCamera::updateFlycamAvatarVisibility()
     // Conservative test: the avatar is out of view if its bounding sphere lies
     // entirely outside the cone that encloses the view frustum (half-angle to
     // the frustum's corners).
-    const LLViewerCamera* camera = LLViewerCamera::getInstance();
     LLVector3 to_avatar = center - camera->getOrigin();
     F32 distance = to_avatar.normVec();
     if (distance <= radius)

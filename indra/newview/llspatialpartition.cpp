@@ -897,8 +897,13 @@ void LLSpatialGroup::updateDistance(LLCamera &camera)
 // that order in the alpha vertex buffers, and the alpha pool draws the PASS_ALPHA draw infos in vector
 // order. So the current draw order is (buffer order in PASS_ALPHA, geometry index in the buffer), and a
 // rebuild would only reproduce it if the current face distances are already non-increasing in that order.
-static bool fs_alpha_sort_order_unchanged(LLSpatialGroup* group)
+// The distances are worked out here for this camera, as LLDrawable::updateDistance would: LLFace::mDistance
+// is only refreshed by the rebuild this check skips, so testing it froze the order while orbiting.
+static bool fs_alpha_sort_order_unchanged(LLSpatialGroup* group, const LLCamera& camera)
 {
+    const LLVector3& cam_origin = camera.getOrigin();
+    const LLVector3 cam_at = camera.getAtAxis();
+
     LLSpatialGroup::draw_map_t::const_iterator alpha_it = group->mDrawMap.find(LLRenderPass::PASS_ALPHA);
     if (alpha_it == group->mDrawMap.end())
     {
@@ -958,7 +963,15 @@ static bool fs_alpha_sort_order_unchanged(LLSpatialGroup* group)
             {
                 continue;
             }
-            faces.push_back({ buf_it->second, facep->getGeomIndex(), facep->mDistance });
+            LLVector4a box;
+            box.setSub(facep->mExtents[1], facep->mExtents[0]);
+            box.mul(0.25f);
+            LLVector3 v = facep->mCenterLocal - cam_origin;
+            for (U32 j = 0; j < 3; j++)
+            {
+                v.mV[j] -= box[j] * cam_at.mV[j];
+            }
+            faces.push_back({ buf_it->second, facep->getGeomIndex(), v * cam_at });
         }
     }
 
@@ -1013,7 +1026,7 @@ F32 LLSpatialPartition::calcDistance(LLSpatialGroup* group, LLCamera& camera)
                     //group->setState(LLSpatialGroup::ALPHA_DIRTY);
                     //gPipeline.markRebuild(group);
                     static LLCachedControl<bool> alpha_resort_only(gSavedSettings, "FSPerfAlphaResortOnly", false);
-                    if (!alpha_resort_only || !fs_alpha_sort_order_unchanged(group))
+                    if (!alpha_resort_only || !fs_alpha_sort_order_unchanged(group, camera))
                     {
                         group->setState(LLSpatialGroup::ALPHA_DIRTY);
                         gPipeline.markRebuild(group);
@@ -3946,7 +3959,10 @@ public:
         {
             if (mInheritedMask[i] && !(group->mOcclusionState[i] & mInheritedMask[i]))
             {
-                LL_ERRS() << "Spatial group failed inherited mask test." << LL_ENDL;
+                // <FS:Trish> [FIRE-30551] Debug consistency check only, showing a debug display must not crash the viewer
+                //LL_ERRS() << "Spatial group failed inherited mask test." << LL_ENDL;
+                LL_WARNS_ONCE("SpatialPartition") << "Spatial group failed inherited mask test." << LL_ENDL;
+                // </FS:Trish>
             }
         }
 

@@ -689,6 +689,23 @@ void FSFloaterWearableFavorites::refreshFolderCombo()
 void FSFloaterWearableFavorites::onItemDAD(const LLUUID& item_id)
 {
     const LLUUID target_folder = mSelectedFolderID.notNull() ? mSelectedFolderID : sFolderID;
+
+    // Don't add a second link to an item that is already a favorite in this folder
+    const LLUUID& linked_id = gInventory.getLinkedItemID(item_id);
+    LLInventoryModel::item_array_t* items;
+    LLInventoryModel::cat_array_t* cats;
+    gInventory.getDirectDescendentsOf(target_folder, cats, items);
+    if (items)
+    {
+        for (const auto& item : *items)
+        {
+            if (item && item->getLinkedUUID() == linked_id)
+            {
+                return;
+            }
+        }
+    }
+
     LLHandle<LLFloater> floater_handle = getHandle();
 
     LLPointer<LLInventoryCallback> cb = new LLBoostFuncInventoryCallback([floater_handle, target_folder](const LLUUID& new_item_id)

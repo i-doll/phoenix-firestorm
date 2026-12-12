@@ -160,7 +160,7 @@ namespace
             return;
         }
         static LLCachedControl<bool> cheap(gSavedSettings, "FSRenderCheapAvatarAlpha", false);
-        static LLCachedControl<F32> distance(gSavedSettings, "FSRenderCheapAvatarAlphaDistance", 10.f);
+        static LLCachedControl<F32> distance(gSavedSettings, "FSRenderCheapAvatarAlphaDistance", 12.f);
         static LLCachedControl<S32> crowd(gSavedSettings, "FSRenderCheapAvatarAlphaCrowd", 0);
         static LLCachedControl<F32> coverage(gSavedSettings, "FSRenderCheapAvatarAlphaCoverage", 0.f);
         const F64 per_frame = 1.0 / (F64)sFrames;
@@ -324,7 +324,7 @@ S32 FSAvatarAlpha::flags(const LLVOAvatar* avatar)
             static LLCachedControl<bool> cheap_avatars(gSavedSettings, "FSRenderCheapAvatarAlpha", false);
             if (cheap_avatars && !avatar->isSelf() && !avatar->isControlAvatar() && !avatar->isDead())
             {
-                static LLCachedControl<F32> distance_setting(gSavedSettings, "FSRenderCheapAvatarAlphaDistance", 10.f);
+                static LLCachedControl<F32> distance_setting(gSavedSettings, "FSRenderCheapAvatarAlphaDistance", 12.f);
                 const F32 distance = llclamp((F32)distance_setting, 2.f, 64.f);
                 const F32 dist_sq = dist_vec_squared(avatar->getPositionAgent(), gAgentCamera.getCameraPositionAgent());
                 flags = dist_sq > distance * distance ? FSParticleRender::CHEAP : 0;
@@ -451,6 +451,7 @@ void FSAvatarAlpha::frame(bool enabled, F32 interval_seconds)
     }
     sSeen.clear();
     sSceneGroups.clear();
+    sSceneSeen.clear();     // also when switched off (end_frame didn't run): its groups' addresses can be reused
     if (enabled != sStatsOn)
     {
         sStatsOn = enabled;

@@ -578,6 +578,13 @@ U64 FSGDDArena::usedBytes() const
 
 void FSGDDArena::evict(U32 frame, U32 unused_frames)
 {
+    // Nothing old enough: skip the walk. A full arena whose copies are all drawn every frame walked every entry
+    // twice a frame for nothing.
+    if (frame - mOldestUse < unused_frames)
+    {
+        return;
+    }
+    U32 oldest = frame;
     for (auto it = mEntries.begin(); it != mEntries.end(); )
     {
         if (frame - it->second.mLastFrame >= unused_frames)
@@ -592,9 +599,14 @@ void FSGDDArena::evict(U32 frame, U32 unused_frames)
         }
         else
         {
+            if (frame - it->second.mLastFrame > frame - oldest)
+            {
+                oldest = it->second.mLastFrame;
+            }
             ++it;
         }
     }
+    mOldestUse = oldest;
 }
 
 bool FSGDDArena::allocate(U32 verts, U32 indices, U32 frame, U32& vertex_offset, U32& index_offset)

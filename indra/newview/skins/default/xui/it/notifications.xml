@@ -2013,6 +2013,8 @@ Continuare?
 	</notification>
 	<notification label="Seleziona proprietà" name="EstateTrustedExperienceAdd">
 		Aggiungi all&apos;elenco di elementi chiave per questa proprietà oppure per [ALL_ESTATES]?
+
+Attenzione: chiunque abbia accettato un&apos;esperienza chiave può entrare nella proprietà, anche se è chiusa al pubblico. Per consentire a un&apos;esperienza di eseguire script qui senza aprire la proprietà, aggiungila invece all&apos;elenco di elementi consentiti.
 		<usetemplate canceltext="Annulla" name="yesnocancelbuttons" notext="Tutte le proprietà" yestext="Questa proprietà immobiliare"/>
 	</notification>
 	<notification label="Seleziona proprietà" name="EstateTrustedExperienceRemove">

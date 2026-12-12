@@ -1171,7 +1171,10 @@ bool LLToolPie::handleDoubleClick(S32 x, S32 y, MASK mask)
     // }
     bool canDoubleClickTP = gSavedSettings.getBOOL("DoubleClickTeleport");
     bool allowDoubleClickOnScriptedObjects = gSavedSettings.getBOOL("FSAllowDoubleClickOnScriptedObjects");
-    if ( canDoubleClickTP && allowDoubleClickOnScriptedObjects )
+    // FIRE-34080: Never swallow a double-click on a HUD, HUD scripts must still receive it
+    LLViewerObject* pick_object = mPick.getObject();
+    bool is_hud_pick = pick_object && pick_object->isHUDAttachment();
+    if ( canDoubleClickTP && allowDoubleClickOnScriptedObjects && !is_hud_pick )
     {
         mDoubleClickTimer.stop();
         teleportToClickedLocation();

@@ -482,6 +482,29 @@ public:
             return false;
         }
 
+        if (!image || !image->numcomps || !image->comps)
+        {
+            opj_end_decompress(decoder, stream);
+            return false;
+        }
+
+        // Sanity check: reject images whose undiscarded
+        // (discard level 0) dimensions exceed the limit.
+        // J2C permits subcomponents of different sizes, so ideally need
+        // to check each component. But we use J2C for streaming LODs and by
+        // default all components are the same size, just check the first
+        // component here. Individual components get checked in decodeImpl
+        // either way.
+        U64 full_w = (U64)image->comps[0].w << discard_level;
+        U64 full_h = (U64)image->comps[0].h << discard_level;
+        if (full_w > U16_MAX
+            || full_h > U16_MAX
+            || full_w * full_h * (U64)image->numcomps > (U64)MAX_IMAGE_DATA_SIZE)
+        {
+            opj_end_decompress(decoder, stream);
+            return false;
+        }
+
         // <FS:Trish> Refuse a header claiming more than the viewer can show, before opj_decode works on it
         if (!fsJ2CHeaderSizeOk(decoder, image))
         {
@@ -880,6 +903,7 @@ bool LLImageJ2COJ::decodeImpl(LLImageJ2C &base, LLImageRaw &raw_image, F32 decod
     LLImageDataLock lockOut(&raw_image);
 
     JPEG2KDecode decoder(0);
+    base.resetLastError();
 
     // <FS:Techwolf Lupindo> texture comment metadata reader
     LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;    // <FS:Beq> instrument image decodes
@@ -940,6 +964,8 @@ bool LLImageJ2COJ::decodeImpl(LLImageJ2C &base, LLImageRaw &raw_image, F32 decod
             raw_image.resize(raw_image.getWidth(), raw_image.getHeight(), S8(channels));
         }
 
+        base.setLastError("Failed to decode image");
+        base.decodeFailed();
         LL_DEBUGS("Texture") << "ERROR -> decodeImpl: failed to decode image!" << LL_ENDL;
         // [SL:KB] - Patch: Viewer-OpenJPEG2 | Checked: Catznip-5.3
         base.decodeFailed();
@@ -963,7 +989,36 @@ bool LLImageJ2COJ::decodeImpl(LLImageJ2C &base, LLImageRaw &raw_image, F32 decod
     U32 width = image->comps[0].w;
     U32 height = image->comps[0].h;
 
-    raw_image.resize(U16(width), U16(height), S8(channels));
+    // Sanity check
+    if (width == 0
+        || height == 0
+        || channels <= 0)
+    {
+        base.setLastError("J2C decoded dimensions or channel count are zero");
+        base.decodeFailed();
+        LL_DEBUGS("Texture") << "J2C decoded dimensions or channel count are zero!" << LL_ENDL;
+        return true; // done
+    }
+
+    if ( width > U16_MAX // permitting larger images than normal for upload purposes/scaling
+        || height > U16_MAX
+        || (U64)width * height * channels > (U64)MAX_IMAGE_DATA_SIZE)
+    {
+        base.setLastError("J2C decoded dimensions exceed limits");
+        base.decodeFailed();
+        LL_DEBUGS("Texture") << "J2C decoded dimensions " << width << "x" << height
+            << " exceed limits; refusing image." << LL_ENDL;
+        return true; // done
+    }
+
+    if (!raw_image.resize(U16(width), U16(height), S8(channels)))
+    {
+        base.setLastError("Failed to resize raw image");
+        base.decodeFailed();
+        LL_DEBUGS("Texture") << "Failed to resize raw image to " << width << "x" << height
+            << " with " << channels << " channels." << LL_ENDL;
+        return true; // done
+    }
 
     U8 *rawp = raw_image.getData();
 
@@ -1008,6 +1063,26 @@ bool LLImageJ2COJ::decodeImpl(LLImageJ2C &base, LLImageRaw &raw_image, F32 decod
     bool sources_ok = true;
     for (S32 dest = 0; dest < channels; ++dest)
     {
+        // <FS:Trish> p#791: J2C permits per-component subsampling; the copy below reads every component
+        // with the first one's size, so one that differs (or has no data) refuses the image
+        const S32 comp = first_channel + dest;
+        if (image->comps[comp].w != image->comps[0].w ||
+            image->comps[comp].h != image->comps[0].h ||
+            image->comps[comp].factor != image->comps[0].factor)
+        {
+            base.setLastError("J2C components differ in size/factor");
+            base.decodeFailed();
+            LL_DEBUGS("Texture") << "J2C components differ in size/factor; refusing image." << LL_ENDL;
+            return true; // done
+        }
+        if (!image->comps[comp].data)
+        {
+            base.setLastError("J2C component data is missing");
+            base.decodeFailed();
+            LL_DEBUGS("Texture") << "J2C component data is missing; refusing image." << LL_ENDL;
+            return true; // done
+        }
+        // </FS:Trish>
         sources[dest] = image->comps[first_channel + dest].data;
         llassert(sources[dest]);
         sources_ok = sources_ok && sources[dest];

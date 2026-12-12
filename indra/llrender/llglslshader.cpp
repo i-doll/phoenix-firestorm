@@ -2411,6 +2411,11 @@ LLUUID LLGLSLShader::hash()
 
     }
     hash_obj.update(&mFeatures, sizeof(LLShaderFeatures));
+    // <FS:Trish> LLShaderMgr injects GBUFFER_NORM_HDR from this (the normal target's format), outside the defines
+    // hashed above: without it a binary built for the other format was loaded after toggling HDR or vintage mode
+    const U8 fs_norm_hdr = LLRender::sGBufferNormHDR ? 1 : 0;
+    hash_obj.update(&fs_norm_hdr, sizeof(fs_norm_hdr));
+    // </FS:Trish>
     hash_obj.update(gGLManager.mGLVendor);
     hash_obj.update(gGLManager.mGLRenderer);
     hash_obj.update(gGLManager.mGLVersionString);

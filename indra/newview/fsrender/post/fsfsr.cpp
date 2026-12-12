@@ -48,6 +48,12 @@
 #include "llviewercamera.h"
 #include "llviewercontrol.h"
 #include "llviewerdisplay.h"
+#include "lldrawable.h"
+#include "llface.h"
+#include "llviewermedia.h"
+#include "llviewerregion.h"
+#include "llviewershadermgr.h"
+#include "llviewertexture.h"
 #include "llviewerwindow.h"
 #include "llwindow.h"
 #include "pipeline.h"
@@ -68,6 +74,7 @@ namespace
     bool sFrameWanted = false;      // FSR runs this frame (decided in beginFrame, before FSTAA's)
     F32 sAppliedScale = 1.f;        // the main view's targets were last (re)allocated at this scale
     U32 sJitterIndex = 0;
+    U32 sJitterPhases = 8;
     F32 sLodBias = 0.f;
 
     bool setting_on()
@@ -97,10 +104,17 @@ namespace
     U32 sContribFrame = 0;                  // FSFrameData::mFrame it was written in
     GLint sRxLocPrev = -1;
     GLint sRxLocStill = -1;
+    GLint sRxLocHistory = -1;
     GLint sRxLocMotion = -1;
     GLint sRxLocUseMotion = -1;
     GLint sRxLocHair = -1;          // FSMotionVectors::riggedAlphaMask
     GLint sRxLocUseHair = -1;
+    GLint sRxLocMedia = -1;         // sMediaMask
+    GLint sRxLocMediaReactive = -1;
+
+    // ---- media mask (FSRenderFSRMediaMask) ----
+    LLRenderTarget* sMediaMask = nullptr;   // R8, render resolution: 1 where media plays
+    U32 sMediaMaskFrame = 0;                // LLFrameTimer frame it was drawn in
     U32 sReactiveFrame = 0;                 // LLFrameTimer frame it was built in
     GLuint sReactiveProgram = 0;
     bool sReactiveTried = false;
@@ -222,6 +236,9 @@ namespace
     LLRenderTarget* sFGNoUi = nullptr;      // the world view as presented, before the UI (H): taken after the present
     bool sFGNoUiTaken = false;
     LLRenderTarget* sFGWindow = nullptr;    // the whole back buffer with UI (W)
+    // The last frame's W: its real frame is presented after a delay (FSRenderThread's held present), by then the next
+    // frame's copy has often been replayed, and one shared W then showed that newer frame before the in-between one
+    LLRenderTarget* sFGWindowHeld = nullptr;
     LLRenderTarget* sFGWithUi = nullptr;    // its world view (F)
     LLRenderTarget* sFGInterp = nullptr;    // the interpolated frame (I)
 
@@ -229,6 +246,33 @@ namespace
     {
         static LLCachedControl<bool> on(gSavedSettings, "FSRenderFSRFrameGen", false);
         return on;
+    }
+
+    // Frame generation presents from the render thread's swap (FSRenderThread): without it the swap hook never runs,
+    // so neither the context's interpolation resources nor the per-frame prepare and capture are worth making.
+    // Main thread, outside a DirectScope (isRecording is false inside one).
+    bool frame_gen_possible()
+    {
+        if (!frame_gen_setting())
+        {
+            return false;
+        }
+        if (!FSGLStream::isRecording())
+        {
+            if (!sFGWarned)
+            {
+                sFGWarned = true;
+                LL_WARNS("FSR") << "Frame generation needs the render thread (FSRenderThread): real frames only" << LL_ENDL;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    bool reactive_setting()
+    {
+        static LLCachedControl<bool> reactive(gSavedSettings, "FSRenderFSRReactive", true);
+        return reactive;
     }
 
     // Window size / render size on each axis (FSRenderFSRRatio, in hundredths: 150 is 1.5)
@@ -302,7 +346,7 @@ namespace
     bool ensure_context(U32 render_w, U32 render_h, U32 display_w, U32 display_h)
     {
         const U32 flags = (FSReverseZ::enabled() ? fsr3gl::CONTEXT_DEPTH_INVERTED : 0u) |
-                          (frame_gen_setting() ? fsr3gl::CONTEXT_ENABLE_FRAME_INTERPOLATION : 0u);
+                          (frame_gen_possible() ? fsr3gl::CONTEXT_ENABLE_FRAME_INTERPOLATION : 0u);
         // the largest render size: the scale FSR set; dynamic resolution only goes below it
         const U32 max_w = llmax(render_w, (U32)std::ceil((F32)display_w * sAppliedScale));
         const U32 max_h = llmax(render_h, (U32)std::ceil((F32)display_h * sAppliedScale));
@@ -356,7 +400,9 @@ namespace
         const GLint tex_units = gl_int(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS);
         const GLint ubo_bindings = gl_int(GL_MAX_UNIFORM_BUFFER_BINDINGS);
         const GLint ssbo_bindings = gl_int(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
-        desc.textureUnitBase = (U32)llmax(tex_units - 16, 0);
+        // capped to the viewer's own units too (LL_NUM_TEXTURE_LAYERS): restore_viewer_state and the reactive mask
+        // reach these through LLTexUnit, which has nothing past them
+        desc.textureUnitBase = (U32)llmax(llmin(tex_units, (GLint)LL_NUM_TEXTURE_LAYERS) - 16, 0);
         sTexUnitBase = desc.textureUnitBase;
         desc.imageUnitBase = 0;
         desc.uniformBufferBindingBase = ubo_bindings >= 22 ? 20u : (U32)llmax(ubo_bindings - 2, 0);
@@ -383,7 +429,7 @@ namespace
         return true;
     }
 
-    // PostAfterFinishing, last: the finished image, upscaled to the window
+    // PostAfterAntiAlias (after FXAA/SMAA/TAA's place): the finished image, upscaled to the window
     void upscale(FSFrameHookContext& ctx)
     {
         if (!FSFSR::frameActive() || !ctx.mSource || !*ctx.mSource)
@@ -405,6 +451,9 @@ namespace
                 LL_WARNS("FSR") << "Inputs missing or of another size (motion vectors " << (motion ? "made" : "missing")
                                 << "): FSR is off until the shaders are reloaded" << LL_ENDL;
                 sCtxFailed = true;
+                // the context goes now (its targets in beginFrame, as !wanted()); a held present first
+                FSGLStream::flushScheduledOnRender();
+                destroy_context();
             }
             return;
         }
@@ -429,6 +478,11 @@ namespace
         if (sReactive && sReactiveFrame == LLFrameTimer::getFrameCount() && sReactive->getWidth() == rw && sReactive->getHeight() == rh)
         {
             d.reactive = { sReactive->getTexture(), rw, rh };
+        }
+        // FSRenderFSRMediaMask: media playing on a prim, an animated texture
+        if (sMediaMask && sMediaMaskFrame == LLFrameTimer::getFrameCount() && sMediaMask->getWidth() == rw && sMediaMask->getHeight() == rh)
+        {
+            d.transparencyAndComposition = { sMediaMask->getTexture(), rw, rh };
         }
         d.output = { sOutput->getTexture(), dw, dh };
         d.renderWidth = rw;
@@ -461,7 +515,9 @@ namespace
                                               fsr3gl::Tunable::VelocityFactor };
             for (int i = 0; i < 3; ++i)
             {
-                if (s_tuned != sContext || s_values[i] != values[i])
+                // sReset too: a resize (createResources) puts the library defaults back in the same context, and a
+                // recreated context can land at the old address
+                if (sReset || s_tuned != sContext || s_values[i] != values[i])
                 {
                     fsr3gl::setTunable(sContext, keys[i], values[i]);
                     s_values[i] = values[i];
@@ -480,7 +536,7 @@ namespace
 
         // Frame generation: this frame's depth and motion vectors, for the interpolation at the swap
         sFGPrepared = false;
-        if (frame_gen_setting() && sFGNeeded && (sCtxFlags & fsr3gl::CONTEXT_ENABLE_FRAME_INTERPOLATION))
+        if (frame_gen_possible() && sFGNeeded && (sCtxFlags & fsr3gl::CONTEXT_ENABLE_FRAME_INTERPOLATION))
         {
             fsr3gl::FrameGenPrepareDesc p;
             p.depth = d.depth;
@@ -543,10 +599,12 @@ namespace
         fsDeleteTarget(sOutput);
         fsDeleteTarget(sOutputPair);
         fsDeleteTarget(sReactive);
+        fsDeleteTarget(sMediaMask);
         fsDeleteTarget(sContrib[0]);
         fsDeleteTarget(sContrib[1]);
         sContribFrame = 0;
         fsDeleteTarget(sFGWindow);
+        fsDeleteTarget(sFGWindowHeld);
         fsDeleteTarget(sFGNoUi);
         sFGNoUiTaken = false;
         fsDeleteTarget(sFGWithUi);
@@ -622,10 +680,13 @@ namespace
             sRxLocScale = glGetUniformLocation(sReactiveProgram, "fs_rx_scale");
             sRxLocPrev = glGetUniformLocation(sReactiveProgram, "fs_rx_prev");
             sRxLocStill = glGetUniformLocation(sReactiveProgram, "fs_rx_still");
+            sRxLocHistory = glGetUniformLocation(sReactiveProgram, "fs_rx_history");
             sRxLocMotion = glGetUniformLocation(sReactiveProgram, "fs_rx_motion");
             sRxLocUseMotion = glGetUniformLocation(sReactiveProgram, "fs_rx_use_motion");
             sRxLocHair = glGetUniformLocation(sReactiveProgram, "fs_rx_hair");
             sRxLocUseHair = glGetUniformLocation(sReactiveProgram, "fs_rx_use_hair");
+            sRxLocMedia = glGetUniformLocation(sReactiveProgram, "fs_rx_media");
+            sRxLocMediaReactive = glGetUniformLocation(sReactiveProgram, "fs_rx_media_reactive");
         }
         glUseProgram(LLGLSLShader::sCurBoundShader);
         return sReactiveProgram != 0;
@@ -657,10 +718,11 @@ namespace
             fresh |= made != FSTargetResult::Reused;
         }
         const FSFrameData& frame = FSFrameData::get();
-        // last frame's contribution is comparable when the camera stood still since (and it is last frame's)
-        const bool still = !fresh && sContribFrame != 0 && sContribFrame + 1 == frame.mFrame && frame.mHistoryValid &&
-                           frame.mHasPrevCamera && frame.mCamera.mView == frame.mPrevCamera.mView &&
-                           frame.mCamera.mProj == frame.mPrevCamera.mProj;
+        // last frame's contribution is there to compare with (no teleport, cut or resize since), reprojected by the
+        // motion vectors; at the same pixel when the camera stood still
+        const bool history = !fresh && sContribFrame != 0 && sContribFrame + 1 == frame.mFrame && frame.mHistoryValid &&
+                             frame.mHasPrevCamera;
+        const bool still = history && frame.mCamera.mView == frame.mPrevCamera.mView && frame.mCamera.mProj == frame.mPrevCamera.mProj;
         LLRenderTarget* prev = sContrib[sContribIndex];
         LLRenderTarget* next = sContrib[1 - sContribIndex];
         // Three units of fsr3gl's range (compute shaders see 32 texture units on some drivers; the 46 and 47 used before
@@ -670,6 +732,11 @@ namespace
         const S32 unit_prev = unit_pre + 2;
         const S32 unit_motion = unit_pre + 3;
         const S32 unit_hair = unit_pre + 4;
+        const S32 unit_media = unit_pre + 5;
+        static LLCachedControl<F32> media_reactive(gSavedSettings, "FSRenderFSRMediaReactive", 0.8f);
+        const bool use_media = sMediaMask && sMediaMaskFrame == LLFrameTimer::getFrameCount() && sMediaMask->getWidth() == w &&
+                               sMediaMask->getHeight() == h && media_reactive > 0.f;
+        gGL.getTexUnit(unit_media)->bindManual(LLTexUnit::TT_TEXTURE, use_media ? sMediaMask->getTexture() : prev->getTexture());
         LLRenderTarget* motion = FSMotionVectors::current();
         const bool use_motion = motion && motion->getWidth() == w && motion->getHeight() == h;
         LLRenderTarget* hair = FSMotionVectors::riggedAlphaMask();
@@ -687,10 +754,13 @@ namespace
         glUniform2i(sRxLocSize, (GLint)w, (GLint)h);
         glUniform1f(sRxLocScale, llclamp((F32)scale, 0.f, 10.f));
         glUniform1f(sRxLocStill, still ? 1.f : 0.f);
+        glUniform1f(sRxLocHistory, history ? 1.f : 0.f);
         glUniform1i(sRxLocMotion, unit_motion);
         glUniform1f(sRxLocUseMotion, use_motion ? 1.f : 0.f);
         glUniform1i(sRxLocHair, unit_hair);
         glUniform1f(sRxLocUseHair, use_hair ? 1.f : 0.f);
+        glUniform1i(sRxLocMedia, unit_media);
+        glUniform1f(sRxLocMediaReactive, use_media ? llclamp((F32)media_reactive, 0.f, 0.9f) : 0.f);
         glBindImageTexture(0, sReactive->getTexture(), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
         glBindImageTexture(1, next->getTexture(), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
         glDispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
@@ -702,6 +772,7 @@ namespace
         gGL.getTexUnit(unit_prev)->unbind(LLTexUnit::TT_TEXTURE);
         gGL.getTexUnit(unit_motion)->unbind(LLTexUnit::TT_TEXTURE);
         gGL.getTexUnit(unit_hair)->unbind(LLTexUnit::TT_TEXTURE);
+        gGL.getTexUnit(unit_media)->unbind(LLTexUnit::TT_TEXTURE);
         gGL.getTexUnit(0)->activate();
         glUseProgram(LLGLSLShader::sCurBoundShader);
         sContribIndex = 1 - sContribIndex;
@@ -712,6 +783,123 @@ namespace
     {
         return FSFSR::reactiveWanted();
     }
+
+    // PostHDRScene, before the reactive mask: where media on a prim plays this frame. FSR takes a pixel that doesn't
+    // move for one whose picture stays, so a video's frames were blended into each other and it looked blocky; FSR 3.1
+    // wants animated textures in its transparency and composition mask, and reactive. The faces of the media whose
+    // picture changed in the last half second (a still page keeps the history, which keeps it sharp) are drawn again,
+    // jittered like the scene and tested against its depth, into an R8 mask at the render resolution.
+    void build_media_mask(FSFrameHookContext& ctx)
+    {
+        LLRenderTarget* scene = ctx.mSource ? *ctx.mSource : nullptr;
+        LLRenderTarget& depth = gPipeline.mRT->deferredScreen;
+        if (!scene || !depth.getDepth() || !gDebugProgram.isComplete() || !LLViewerMedia::instanceExists())
+        {
+            return;
+        }
+        const U32 w = scene->getWidth();
+        const U32 h = scene->getHeight();
+        if (depth.getWidth() != w || depth.getHeight() != h)
+        {
+            return;
+        }
+
+        constexpr F64 PLAYING_WITHIN = 0.5;
+        const F64 now = LLTimer::getTotalSeconds();
+        std::vector<LLFace*> faces;
+        for (LLViewerMediaImpl* impl : LLViewerMedia::getInstance()->getPriorityList())
+        {
+            if (!impl || impl->isMediaDisabled() || !impl->hasMedia() || now - impl->fsPictureChangedAt() > PLAYING_WITHIN)
+            {
+                continue;
+            }
+            LLViewerMediaTexture* tex = LLViewerTextureManager::findMediaTexture(impl->getMediaTextureID());
+            if (!tex || !tex->isPlaying())
+            {
+                continue;
+            }
+            const LLViewerTexture::ll_face_list_t* list = tex->getFaceList(LLRender::DIFFUSE_MAP);
+            const S32 count = tex->getNumFaces(LLRender::DIFFUSE_MAP);
+            for (S32 i = 0; list && i < count && i < (S32)list->size(); ++i)
+            {
+                LLFace* face = (*list)[i];
+                LLDrawable* drawable = face ? face->getDrawable() : nullptr;
+                if (drawable && !drawable->isDead() && !drawable->isState(LLDrawable::RIGGED) && face->getVertexBuffer() &&
+                    face->getIndicesCount() > 0 && face->getGeomCount() > 0 && (drawable->isActive() || drawable->getRegion()))
+                {
+                    faces.push_back(face);
+                }
+            }
+        }
+        if (faces.empty())
+        {
+            return;
+        }
+        if (fsEnsureTarget(sMediaMask, w, h, GL_R8) == FSTargetResult::Failed)
+        {
+            return;
+        }
+
+        LLVertexBuffer::unbind();
+        sMediaMask->bindTarget();
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        sMediaMask->clear(GL_COLOR_BUFFER_BIT);
+        // the scene's depth, as the held overlays test against it under FSR (fs_render_taa_overlays)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth.getDepth(), 0);
+        {
+            FSTAA::JitterScope jitter(true);
+            LLGLDepthTest depth_test(GL_TRUE, GL_FALSE, GL_LEQUAL);
+            LLGLDisable blend(GL_BLEND);
+            LLGLDisable cull(GL_CULL_FACE);
+            LLGLEnable offset(GL_POLYGON_OFFSET_FILL);
+            FSReverseZ::polygonOffset(-1.f, -4.f);  // the face is the surface in that depth: toward the camera
+            gGL.setColorMask(true, false);
+
+            gGL.matrixMode(LLRender::MM_PROJECTION);
+            gGL.pushMatrix();
+            gGL.loadMatrix(gGLProjection);
+            gGL.matrixMode(LLRender::MM_MODELVIEW);
+            gGL.pushMatrix();
+            gGLLastMatrix = NULL;
+            gGL.loadMatrix(gGLModelView);
+
+            gDebugProgram.bind();
+            gGL.diffuseColor4f(1.f, 1.f, 1.f, 1.f);
+            for (LLFace* face : faces)
+            {
+                LLDrawable* drawable = face->getDrawable();
+                gGL.pushMatrix();
+                gGL.multMatrix((GLfloat*)(drawable->isActive() ? drawable->getRenderMatrix().mMatrix
+                                                               : drawable->getRegion()->mRenderMatrix.mMatrix));
+                LLVertexBuffer* vb = face->getVertexBuffer();
+                vb->setBuffer();
+                vb->draw(LLRender::TRIANGLES, face->getIndicesCount(), face->getIndicesStart());
+                gGL.popMatrix();
+            }
+            gDebugProgram.unbind();
+
+            gGL.matrixMode(LLRender::MM_PROJECTION);
+            gGL.popMatrix();
+            gGL.matrixMode(LLRender::MM_MODELVIEW);
+            gGL.popMatrix();
+            gGLLastMatrix = NULL;
+            FSReverseZ::polygonOffset(0.f, 0.f);
+            gGL.setColorMask(true, true);
+        }
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+        sMediaMask->flush();
+        LLVertexBuffer::unbind();
+        sMediaMaskFrame = LLFrameTimer::getFrameCount();
+    }
+    bool media_mask_active()
+    {
+        static LLCachedControl<bool> media_mask(gSavedSettings, "FSRenderFSRMediaMask", true);
+        return media_mask && FSFSR::frameActive();
+    }
+
+    LLTrace::BlockTimerStatHandle FTM_FS_FSR_MEDIA_MASK("FS FSR Media Mask");
+    FSFrameHooks::Registration sMediaMaskHook(FSFramePoint::PostHDRScene, -100, "FS FSR Media Mask", FTM_FS_FSR_MEDIA_MASK,
+                                              &build_media_mask, &media_mask_active);
 
     LLTrace::BlockTimerStatHandle FTM_FS_FSR_REACTIVE("FS FSR Reactive Mask");
     FSFrameHooks::Registration sReactiveMask(FSFramePoint::PostHDRScene, 0, "FS FSR Reactive Mask", FTM_FS_FSR_REACTIVE,
@@ -811,11 +999,44 @@ namespace FSFSR
             FSGLStream::flushScheduledOnRender();   // a held real frame reads the window copy released below
             release_gl();
         }
-        // frame generation off with FSR still on: its four targets (about 230 MB at 4K) go too
-        if (setting_on() && !frame_gen_setting() && (sFGWindow || sFGNoUi || sFGWithUi || sFGInterp))
+        // not wanted for another reason (unsupported, no HDR, the context failed, inputs missing): its targets go,
+        // but not the context state (release_gl would clear sCtxFailed and the context would be tried every frame)
+        if (!wanted() && (sOutput || sOutputPair || sReactive || sContrib[0] || sContrib[1] || sFGWindow || sFGWindowHeld || sFGNoUi ||
+                          sFGWithUi || sFGInterp))
+        {
+            FSGLStream::flushScheduledOnRender();
+            fsDeleteTarget(sOutput);
+            fsDeleteTarget(sOutputPair);
+            fsDeleteTarget(sReactive);
+            fsDeleteTarget(sMediaMask);
+            fsDeleteTarget(sContrib[0]);
+            fsDeleteTarget(sContrib[1]);
+            sContribFrame = 0;
+            fsDeleteTarget(sFGWindow);
+            fsDeleteTarget(sFGWindowHeld);
+            fsDeleteTarget(sFGNoUi);
+            sFGNoUiTaken = false;
+            fsDeleteTarget(sFGWithUi);
+            fsDeleteTarget(sFGInterp);
+            sFGPrepared = false;
+            sFGReset = true;
+            sFGShown = 0;
+        }
+        // FSRenderFSRReactive off: the mask and its two contribution images (by the setting, not this frame's
+        // reactiveWanted, so a snapshot frame doesn't free and remake them)
+        if (!reactive_setting() && (sReactive || sContrib[0] || sContrib[1]))
+        {
+            fsDeleteTarget(sReactive);
+            fsDeleteTarget(sContrib[0]);
+            fsDeleteTarget(sContrib[1]);
+            sContribFrame = 0;
+        }
+        // frame generation off with FSR still on: its five targets (about 265 MB at 4K) go too
+        if (setting_on() && !frame_gen_setting() && (sFGWindow || sFGWindowHeld || sFGNoUi || sFGWithUi || sFGInterp))
         {
             FSGLStream::flushScheduledOnRender();
             fsDeleteTarget(sFGWindow);
+            fsDeleteTarget(sFGWindowHeld);
             fsDeleteTarget(sFGNoUi);
             sFGNoUiTaken = false;
             fsDeleteTarget(sFGWithUi);
@@ -864,8 +1085,11 @@ namespace FSFSR
 
     bool reactiveWanted()
     {
-        static LLCachedControl<bool> reactive(gSavedSettings, "FSRenderFSRReactive", true);
-        return reactive && sFrameWanted;
+#if FS_HAVE_FSR3GL
+        return reactive_setting() && sFrameWanted;
+#else
+        return false;   // sFrameWanted is never true without fsr3gl
+#endif
     }
 
     void nextJitter(U32 render_width, F32& px_x, F32& px_y)
@@ -875,6 +1099,7 @@ namespace FSFSR
         const U32 out = FSFrameData::get().mOutputWidth;
         const U32 display_width = out ? out : (U32)std::lround((F32)render_width / llmax(sAppliedScale, 0.1f));
         const S32 phases = llmax(fsr3gl::getJitterPhaseCount(render_width, display_width), 1);
+        sJitterPhases = (U32)phases;
         sJitterIndex = (sJitterIndex + 1) % (U32)phases;
         fsr3gl::getJitterOffset((S32)sJitterIndex, phases, &px_x, &px_y);
         static LLCachedControl<F32> taa_bias(gSavedSettings, "FSRenderTAATextureBias", -0.5f);
@@ -888,10 +1113,15 @@ namespace FSFSR
         return sLodBias;
     }
 
+    U32 jitterPhases()
+    {
+        return sJitterPhases;
+    }
+
     bool frameGenWanted()
     {
 #if FS_HAVE_FSR3GL
-        return frame_gen_setting() && wanted();
+        return frame_gen_possible() && wanted();
 #else
         return false;
 #endif
@@ -1019,6 +1249,8 @@ namespace FSFSR
         {
             return skip(FG_SIZE);
         }
+        // this frame's W goes into the other target: the last one's is still to be presented from its own
+        std::swap(sFGWindow, sFGWindowHeld);
         if (fsEnsureTarget(sFGWindow, (U32)ww, (U32)wh, GL_RGBA8) == FSTargetResult::Failed ||
             fsEnsureTarget(sFGWithUi, dw, dh, GL_RGBA16F) == FSTargetResult::Failed ||
             fsEnsureTarget(sFGInterp, dw, dh, GL_RGBA16F) == FSTargetResult::Failed)

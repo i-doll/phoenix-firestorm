@@ -58,6 +58,7 @@ public:
     virtual ~LLFloaterGesture();
 
     virtual bool postBuild();
+    virtual void onOpen(const LLSD& key); // <FS:Trish/> FIRE-37088: Focus the filter on open
     virtual void done ();
     void refreshAll();
     void refreshForActiveSort(); // <FS:PP> FIRE-5646: Option to show only active gestures

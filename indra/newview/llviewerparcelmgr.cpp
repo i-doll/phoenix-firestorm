@@ -2181,6 +2181,15 @@ void LLViewerParcelMgr::optionallyStartMusic(const std::string &music_url, const
         // </FS>
                      && tentative_autoplay))
         {
+            // <FS:Trish> FIRE-9826, FIRE-9961: Parcel updates (crossing into a parcel with the same stream, or any
+            // property change on the agent's parcel) must not restart a stream that is already playing that URL.
+            // The user's own stream toggle does not come through here, so FIRE-8419 is unaffected.
+            if (gAudiop && music_url == viewer_audio->getNextStreamURI() && music_url == gAudiop->getInternetStreamURL())
+            {
+                LL_DEBUGS("ParcelMgr") << "Parcel music " << music_url << " is already playing" << LL_ENDL;
+            }
+            else
+            // </FS:Trish>
             if (gSavedSettings.getBOOL("MediaEnableFilter"))
             {
                 LLViewerParcelMedia::getInstance()->filterAudioUrl(music_url);

@@ -377,6 +377,13 @@ namespace
     // AfterPresent: a few of the queued textures
     void process(FSFrameHookContext&)
     {
+        if (!setting())
+        {
+            // switched off: the queue (it holds references to the images) and the programs and scratch textures go
+            // (textures already compressed stay as they are)
+            release_gl();
+            return;
+        }
         if (sPending.empty())
         {
             return;
@@ -438,7 +445,8 @@ namespace
 
     bool process_active()
     {
-        return !sPending.empty();
+        // and once more after it is switched off, to let go of what it holds
+        return !sPending.empty() || (!setting() && (sTried || sScratch[0].mTexture || sScratch[1].mTexture));
     }
 
     // LLImageGL::sFSNewTexture, main thread

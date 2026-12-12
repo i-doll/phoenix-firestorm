@@ -57,7 +57,10 @@
 void LLPipeline::generateGlow(LLRenderTarget* src)
 {
     LL_PROFILE_GPU_ZONE("glow generate");
-    if (sRenderGlow)
+    // <FS:Trish> [FIRE-35886, FIRE-33589] With zero iterations the blur loop never writes mGlow[1], so the last frame's glow stayed on screen; clear it instead
+    //if (sRenderGlow)
+    if (sRenderGlow && RenderGlowIterations > 0)
+    // </FS:Trish>
     {
         mGlow[2].bindTarget();
         mGlow[2].clear();

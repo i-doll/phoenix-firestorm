@@ -69,7 +69,7 @@ private:
     void clearTargetSelection();
     void operationCoro(Operation operation, uuid_vec_t targets,
         uuid_vec_t source_items, std::vector<std::string> delete_keys);
-    void fetchSourceInventoryCoro(LLUUID source_id);
+    void fetchSourceInventoryCoro(LLUUID source_id, U32 generation);
     void updateButtons();
     void setStatus(const std::string& status);
 
@@ -129,6 +129,7 @@ private:
     std::string mTargetOwnerFilter;
     LLHandle<LLContextMenu> mContextMenuHandle;
     LLUUID mSourceObjectID;
+    U32 mSourceFetchGen{ 0 }; // bumped per source fetch, so only the latest one fills the list
     LLUUID mBeaconObjectID;
     LLFrameTimer mCreatorRefreshTimer;
     LLFrameTimer mTargetFilterRefreshTimer;

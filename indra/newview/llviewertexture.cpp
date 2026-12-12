@@ -66,6 +66,7 @@
 #include <atomic> // <FS:Trish/>
 #include <thread> // <FS:Trish/>
 #include "fsrender/gpudriven/fsgddarena.h" // <FS:Trish/> fsVertexMemoryTick
+#include "fsrender/budget/fsvrampaging.h" // <FS:Trish/> FSVRAMPagingRecovery
 #include "llface.h"
 #include "llviewercamera.h"
 #include "lltextureentry.h"
@@ -1445,6 +1446,7 @@ void LLViewerTexture::updateClass()
         }
     }
     fsVertexMemoryTick(); // <FS:Trish/> FSVertexMemory, FSVBOPoolTightKeepSeconds, FSGDDArenaReleaseFreed
+    FSVRAMPaging::tick(); // <FS:Trish/> FSVRAMPagingRecovery, FSVRAMSupersampleGuard
     // </FS:Trish>
 
     // <FS:Trish> Backgrounded or minimized, memory is handed back whatever the headroom
@@ -2439,23 +2441,30 @@ void LLViewerFetchedTexture::fsApplyFastCacheRaw(LLPointer<LLImageRaw> raw, S32 
         {
             if (mBoostLevel == LLGLTexture::BOOST_ICON)
             {
-                // Shouldn't do anything usefull since texures in fast cache are 16x16,
-                // it is here in case fast cache changes.
-                S32 expected_width = mKnownDrawWidth > 0 ? mKnownDrawWidth : DEFAULT_ICON_DIMENSIONS;
-                S32 expected_height = mKnownDrawHeight > 0 ? mKnownDrawHeight : DEFAULT_ICON_DIMENSIONS;
+                // We are loading from fast cache, which contains 16x16 images, this check won't pass.
+                // it is here in case fast cache changes and for documentation.
+                S32 expected_width = llmax(mKnownDrawWidth, DEFAULT_ICON_DIMENSIONS);
+                S32 expected_height = llmax(mKnownDrawHeight, DEFAULT_ICON_DIMENSIONS);
                 if (mRawImage && (mRawImage->getWidth() > expected_width || mRawImage->getHeight() > expected_height))
                 {
-                    // scale oversized icon, no need to give more work to gl
+                    // Scale oversized icon, no need to give more work to gl
+                    // Since we got mRawImage from fast cache on this thread, no point making a copy.
+                    //
+                    // BOOST_ICON gets scaling because profile icons can have a bunch of different formats, not just j2c
+                    // Might need another pass to use discard for j2c and scaling for everything else.
                     mRawImage->scale(expected_width, expected_height);
                 }
             }
 
             if (mBoostLevel == LLGLTexture::BOOST_THUMBNAIL)
             {
-                if (mRawImage && (mRawImage->getWidth() > DEFAULT_THUMBNAIL_DIMENSIONS || mRawImage->getHeight() > DEFAULT_THUMBNAIL_DIMENSIONS))
+                // We are loading from fast cache, which contains 16x16 images, this check won't pass.
+                // it is here in case fast cache changes and for documentation.
+                if (mRawImage
+                    && (mRawImage->getWidth() > DEFAULT_THUMBNAIL_DIMENSIONS
+                        || mRawImage->getHeight() > DEFAULT_THUMBNAIL_DIMENSIONS))
                 {
-                    // Scale oversized thumbnail
-                    // thumbnails aren't supposed to go over DEFAULT_THUMBNAIL_DIMENSIONS
+                    // Scale oversized thumbnails to fixed dimensions.
                     mRawImage->scale(DEFAULT_THUMBNAIL_DIMENSIONS, DEFAULT_THUMBNAIL_DIMENSIONS);
                 }
             }
@@ -2827,10 +2836,17 @@ namespace
 {
     std::atomic<F32> sFSUploadRateBytes{ 0.f };     // set on the main thread, 0 = no limit
 
+    // No waiting once the viewer is shutting down or the texture thread is switched off: the paging
+    // scale and the rate stop being updated then, and the pool would give up on a sleeping thread
+    bool fs_pace_stop()
+    {
+        return LLApp::isExiting() || !LLImageGLThread::sEnabledTextures;
+    }
+
     // Texture thread only
     void fs_pace_thread_upload(S64 bytes)
     {
-        if (bytes <= 0)
+        if (bytes <= 0 || fs_pace_stop())
         {
             return;
         }
@@ -2842,6 +2858,10 @@ namespace
             LLTimer paging_wait;
             while (scale <= 0.f && paging_wait.getElapsedTimeF32() < 2.f)
             {
+                if (fs_pace_stop())
+                {
+                    return;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 scale = FSTextureInflow::sScale.load(std::memory_order_relaxed);
             }
@@ -2872,6 +2892,10 @@ namespace
             if (tokens >= (F64)bytes || tokens >= cap)
             {
                 tokens -= (F64)bytes;
+                return;
+            }
+            if (fs_pace_stop())
+            {
                 return;
             }
             const F64 wait = ((F64)llmin((F64)bytes, cap) - tokens) / rate;
@@ -3208,6 +3232,10 @@ void LLViewerFetchedTexture::processTextureStats()
         {
             if (mFullWidth > MAX_IMAGE_SIZE_DEFAULT || mFullHeight > MAX_IMAGE_SIZE_DEFAULT)
             {
+                // Note that some of the legacy icons are likely to be gifs and pngs, they do not support
+                // discard levels, and will be malformed, but they were not supposed to be uploaded at
+                // such a massive size, so just assume that this isn't an avatar icon/profile picture, and
+                // apply discard.
                 mDesiredDiscardLevel = 1; // MAX_IMAGE_SIZE_DEFAULT = 2048 and max size ever is 4096
             }
             else
@@ -3387,12 +3415,12 @@ bool LLViewerFetchedTexture::processFetchResults(S32& desired_discard, S32 curre
 
             if (mBoostLevel == LLGLTexture::BOOST_ICON)
             {
-                S32 expected_width = mKnownDrawWidth > 0 ? mKnownDrawWidth : DEFAULT_ICON_DIMENSIONS;
-                S32 expected_height = mKnownDrawHeight > 0 ? mKnownDrawHeight : DEFAULT_ICON_DIMENSIONS;
+                S32 expected_width = llmax(mKnownDrawWidth, DEFAULT_ICON_DIMENSIONS);
+                S32 expected_height = llmax(mKnownDrawHeight, DEFAULT_ICON_DIMENSIONS);
                 if (mRawImage && (mRawImage->getWidth() > expected_width || mRawImage->getHeight() > expected_height))
                 {
-                    // scale oversized icon, no need to give more work to gl
-                    // since we got mRawImage from thread worker and image may be in use (ex: writing cache), make a copy
+                    // Scale oversized icon, no need to give more work to gl
+                    // Since we got mRawImage from thread worker and image may be in use (ex: writing cache), make a copy
                     //
                     // BOOST_ICON gets scaling because profile icons can have a bunch of different formats, not just j2c
                     // Might need another pass to use discard for j2c and scaling for everything else.
@@ -3406,16 +3434,18 @@ bool LLViewerFetchedTexture::processFetchResults(S32& desired_discard, S32 curre
 
             if (mBoostLevel == LLGLTexture::BOOST_THUMBNAIL)
             {
-                S32 expected_width = mKnownDrawWidth > 0 ? mKnownDrawWidth : DEFAULT_THUMBNAIL_DIMENSIONS;
-                S32 expected_height = mKnownDrawHeight > 0 ? mKnownDrawHeight : DEFAULT_THUMBNAIL_DIMENSIONS;
-                if (mRawImage && (mRawImage->getWidth() > expected_width || mRawImage->getHeight() > expected_height))
+                if (mRawImage
+                    && (mRawImage->getWidth() > DEFAULT_THUMBNAIL_DIMENSIONS
+                        || mRawImage->getHeight() > DEFAULT_THUMBNAIL_DIMENSIONS))
                 {
-                    // scale oversized icon, no need to give more work to gl
-                    // since we got mRawImage from thread worker and image may be in use (ex: writing cache), make a copy
+                    // Scale oversized icon, no need to give more work to gl
+                    // Since we got mRawImage from thread worker and image may be in use (ex: writing cache), make a copy
                     //
-                    // Todo: probably needs to be remade to use discard, all thumbnails are supposed to be j2c,
-                    // so no need to scale, should be posible to use discard to scale image down.
-                    LLPointer<LLImageRaw> scaled = mRawImage->scaled(expected_width, expected_height);
+                    // Todo: probably needs to be remade to use discard, all inventory thumbnails
+                    // are supposed to be j2c, so no need to scale.
+                    // But profile picture also can use BOOST_THUMBNAIL and those are not j2c, so
+                    // will need to either detect the format or handle profile pictures differently.
+                    LLPointer<LLImageRaw> scaled = mRawImage->scaled(DEFAULT_THUMBNAIL_DIMENSIONS, DEFAULT_THUMBNAIL_DIMENSIONS);
                     if (scaled.notNull())
                     {
                         mRawImage = scaled;
@@ -4592,8 +4622,8 @@ void LLViewerFetchedTexture::saveRawImage()
     mSavedRawDiscardLevel = mRawDiscardLevel;
     if (mBoostLevel == LLGLTexture::BOOST_ICON)
     {
-        S32 expected_width = mKnownDrawWidth > 0 ? mKnownDrawWidth : DEFAULT_ICON_DIMENSIONS;
-        S32 expected_height = mKnownDrawHeight > 0 ? mKnownDrawHeight : DEFAULT_ICON_DIMENSIONS;
+        S32 expected_width = llmax(mKnownDrawWidth, DEFAULT_ICON_DIMENSIONS);
+        S32 expected_height = llmax(mKnownDrawHeight, DEFAULT_ICON_DIMENSIONS);
         if (mRawImage->getWidth() > expected_width || mRawImage->getHeight() > expected_height)
         {
             mSavedRawImage = new LLImageRaw(expected_width, expected_height, mRawImage->getComponents());

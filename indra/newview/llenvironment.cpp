@@ -1428,10 +1428,21 @@ void LLEnvironment::setEnvironment(LLEnvironment::EnvSelection_t env, const LLSe
 // <FS:Beq> FIRE-29926 - allow manually selected environments to have a user defined transition time.
 void LLEnvironment::setManualEnvironment(EnvSelection_t env, const LLUUID &assetId, S32 env_version)
 {
-    LLSettingsBase::Seconds transitionTime(static_cast<F64>(gSavedSettings.getF32("FSEnvironmentManualTransitionTime")));
-    setEnvironment(env, assetId, transitionTime, env_version);
+    //LLSettingsBase::Seconds transitionTime(static_cast<F64>(gSavedSettings.getF32("FSEnvironmentManualTransitionTime")));
+    //setEnvironment(env, assetId, transitionTime, env_version);
+    setEnvironment(env, assetId, getManualTransitionTime(), env_version); // <FS:Trish/> [FIRE-34227]
 }
 // </FS:Beq>
+
+// <FS:Trish> [FIRE-34227] Every manual environment change, including going back to the shared environment,
+// should use the user's transition time rather than the built in 5 second or instant ones.
+// static
+LLSettingsBase::Seconds LLEnvironment::getManualTransitionTime()
+{
+    static LLCachedControl<F32> manual_transition_time(gSavedSettings, "FSEnvironmentManualTransitionTime");
+    return LLSettingsBase::Seconds(static_cast<F64>(llmax((F32)manual_transition_time, 0.f)));
+}
+// </FS:Trish>
 
 void LLEnvironment::setEnvironment(EnvSelection_t env, const LLUUID &assetId, S32 env_version)
 {

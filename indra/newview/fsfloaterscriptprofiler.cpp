@@ -44,6 +44,8 @@
 #include "llvoavatar.h"
 #include "llworld.h"
 
+#include <unordered_set>
+
 namespace
 {
     constexpr F32 REQUEST_TIMEOUT = 5.f;    // seconds without an answer before the next request
@@ -169,9 +171,11 @@ void FSFloaterScriptProfiler::addIds(const uuid_vec_t& ids)
 
 void FSFloaterScriptProfiler::queueAll()
 {
+    // What is queued already, looked up once (a find over the queue per entry was quadratic)
+    std::unordered_set<LLUUID> queued(mQueue.begin(), mQueue.end());
     for (const auto& [id, entry] : mEntries)
     {
-        if (std::find(mQueue.begin(), mQueue.end(), id) == mQueue.end())
+        if (queued.insert(id).second)
         {
             mQueue.push_back(id);
         }
@@ -279,16 +283,22 @@ void FSFloaterScriptProfiler::draw()
         refreshList();
     }
 
+    std::string status;
     if (!bridge_ok)
     {
-        mStatus->setText(getString("no_bridge"));
+        status = getString("no_bridge");
     }
     else
     {
         LLStringUtil::format_map_t args;
         args["COUNT"] = llformat("%d", (S32)mEntries.size());
         args["PENDING"] = llformat("%d", (S32)mQueue.size() + (mInFlight.notNull() ? 1 : 0));
-        mStatus->setText(getString("status", args));
+        status = getString("status", args);
+    }
+    if (status != mStatusShown)
+    {
+        mStatus->setText(status);
+        mStatusShown = std::move(status);
     }
     LLFloater::draw();
 }

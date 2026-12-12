@@ -38,6 +38,8 @@
 
 #include "fsglstream.h"
 #include "fsreversez.h"
+#include "lldrawpool.h"
+#include "llenvironment.h"
 #include "llglslshader.h"
 #include "llrender.h"
 #include "llrendertarget.h"
@@ -62,8 +64,10 @@ namespace
         GLint mLocEyeToPrevClip = -1;
         GLint mLocValid = -1;
         GLint mLocScale = -1;
+        GLint mLocWaterPlane = -1;
     };
     Program sMotion;
+    Program sWater;     // the same file with FS_MV_WATER: the water's own motion, after the lighting
     Program sDebug;
 
     LLRenderTarget* sTarget = nullptr;  // RG16F at the render resolution
@@ -89,6 +93,7 @@ namespace
     void unload_programs()
     {
         unload(sMotion);
+        unload(sWater);
         unload(sDebug);
     }
 
@@ -101,7 +106,7 @@ namespace
     }
 
     // Once per shader load: the global defines (REVERSE_Z) are those the G-buffer was drawn with
-    bool ensure(Program& prog, const char* file, const char* what)
+    bool ensure(Program& prog, const char* file, const char* what, const char* define = nullptr)
     {
         if (prog.mTried)
         {
@@ -123,6 +128,10 @@ namespace
         {
             source += "#define REVERSE_Z 1\n";
         }
+        if (define)
+        {
+            source += std::string("#define ") + define + " 1\n";
+        }
         source += body;
         const GLuint program = FSShaderUtil::buildComputeProgram(source, "FSRenderMotionVectors", what);
         if (!program)
@@ -130,15 +139,24 @@ namespace
             return false;
         }
         prog.mProgram = program;
-        prog.mLocInput = glGetUniformLocation(program, &prog == &sMotion ? "depthMap" : "fs_mvd_motion");
-        prog.mLocSize = glGetUniformLocation(program, &prog == &sMotion ? "fs_mv_size" : "fs_mvd_size");
+        prog.mLocInput = glGetUniformLocation(program, &prog != &sDebug ? "depthMap" : "fs_mvd_motion");
+        prog.mLocSize = glGetUniformLocation(program, &prog != &sDebug ? "fs_mv_size" : "fs_mvd_size");
         prog.mLocInvDepthProj = glGetUniformLocation(program, "fs_mv_inv_depth_proj");
         prog.mLocProj = glGetUniformLocation(program, "fs_mv_proj");
         prog.mLocEyeToPrevClip = glGetUniformLocation(program, "fs_mv_eye_to_prev_clip");
         prog.mLocValid = glGetUniformLocation(program, "fs_mv_valid");
         prog.mLocScale = glGetUniformLocation(program, "fs_mvd_scale");
+        prog.mLocWaterPlane = glGetUniformLocation(program, "fs_mv_water_plane");
         glUseProgram(LLGLSLShader::sCurBoundShader);
         return true;
+    }
+
+    // Whether this view draws water, as LLDrawPoolWater decides it (fs_water_will_draw there)
+    bool water_drawn()
+    {
+        LLDrawPool* pool = gPipeline.findPool(LLDrawPool::POOL_WATER);
+        return pool && gPipeline.hasRenderType(LLPipeline::RENDER_TYPE_WATER) &&
+               !static_cast<LLFacePool*>(pool)->mDrawFace.empty() && pool->getNumPostDeferredPasses() > 0;
     }
 
     void bind_input(GLuint texture)
@@ -207,6 +225,46 @@ namespace
         sMadeFrame = frame.mFrame;
     }
 
+    // BeforeForward: the water's own motion. The water is drawn after the G-buffer, so the vectors made from its depth
+    // give a water pixel the motion of the ground or sky under it, which differs from the surface's whenever the
+    // camera moves sideways, and frame generation dragged the water with it (FSR and TAA reproject it the same way).
+    // Not at AfterGBuffer: the lighting's history filters (the SSGI walk, SSR, light caustics) reproject the ground,
+    // and want its motion. Only pixels still holding the camera motion of the ground are changed: a moving object or
+    // blended draw that wrote its own (fsmotionobjects.cpp) keeps it.
+    void water(FSFrameHookContext& ctx)
+    {
+        const FSFrameData& frame = FSFrameData::get();
+        if (sMadeFrame != frame.mFrame || !sTarget || !sMatrices.mValid || !water_drawn())
+        {
+            return;
+        }
+        LLRenderTarget& gbuffer = ctx.mPipe.mRT->deferredScreen;
+        const U32 width = sTarget->getWidth();
+        const U32 height = sTarget->getHeight();
+        if (!gbuffer.getDepth() || gbuffer.getWidth() != width || gbuffer.getHeight() != height ||
+            !ensure(sWater, "fsMotionVectorsC.glsl", "the water's motion vectors", "FS_MV_WATER"))
+        {
+            return;
+        }
+        // the water plane in this frame's eye space: dot(xyz, p) + w = 0
+        const glm::vec3 normal = glm::normalize(glm::vec3(sMatrices.mView * glm::vec4(0.f, 0.f, 1.f, 0.f)));
+        const glm::vec3 point(sMatrices.mView * glm::vec4(0.f, 0.f, LLEnvironment::instance().getWaterHeight(), 1.f));
+        const glm::vec4 plane(normal, -glm::dot(normal, point));
+
+        bind_input(gbuffer.getDepth());
+        glUseProgram(sWater.mProgram);
+        glUniform1i(sWater.mLocInput, (GLint)UNIT_INPUT);
+        glUniform2i(sWater.mLocSize, (GLint)width, (GLint)height);
+        glUniformMatrix4fv(sWater.mLocInvDepthProj, 1, GL_FALSE, glm::value_ptr(sMatrices.mInvDepthProj));
+        glUniformMatrix4fv(sWater.mLocProj, 1, GL_FALSE, glm::value_ptr(sMatrices.mProj));
+        glUniformMatrix4fv(sWater.mLocEyeToPrevClip, 1, GL_FALSE, glm::value_ptr(sMatrices.mEyeToPrevClip));
+        glUniform1i(sWater.mLocValid, 1);
+        glUniform4fv(sWater.mLocWaterPlane, 1, glm::value_ptr(plane));
+        glBindImageTexture(0, sTarget->getTexture(), 0, GL_FALSE, 0, GL_READ_WRITE, GL_RG16F);
+        glDispatchCompute((width + GROUP - 1) / GROUP, (height + GROUP - 1) / GROUP, 1);
+        finish_dispatch(GL_RG16F);
+    }
+
     // PostAfterFinishing: FSRenderMotionVectorsDebug, the vectors as colours in place of the image
     void debug(FSFrameHookContext& ctx)
     {
@@ -245,6 +303,7 @@ namespace
 
     LLTrace::BlockTimerStatHandle FTM_FS_MOTION_VECTORS("FS Motion Vectors");
     LLTrace::BlockTimerStatHandle FTM_FS_MOTION_VECTORS_DEBUG("FS Motion Vectors Debug");
+    LLTrace::BlockTimerStatHandle FTM_FS_MOTION_VECTORS_WATER("FS Motion Vectors Water");
     bool debug_active()
     {
         static LLCachedControl<bool> show(gSavedSettings, "FSRenderMotionVectorsDebug", false);
@@ -255,6 +314,12 @@ namespace
         return FSMotionVectors::enabled() || sTarget || sMotion.mProgram;  // once more after it is turned off, to free
     }
     FSFrameHooks::Registration sMake(FSFramePoint::AfterGBuffer, 0, "FS Motion Vectors", FTM_FS_MOTION_VECTORS, &make, &make_active);
+    bool water_active()
+    {
+        return sTarget != nullptr;
+    }
+    FSFrameHooks::Registration sWaterPass(FSFramePoint::BeforeForward, 0, "FS Motion Vectors Water", FTM_FS_MOTION_VECTORS_WATER,
+                                          &water, &water_active);
     // after FSR's upscale (PostAfterAntiAlias): FSR would accumulate the colours over frames and hide what the view is for
     FSFrameHooks::Registration sDebugView(FSFramePoint::PostAfterFinishing, 3000, "FS Motion Vectors Debug",
                                           FTM_FS_MOTION_VECTORS_DEBUG, &debug, &debug_active);

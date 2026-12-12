@@ -841,6 +841,14 @@
 			 name="double_click_sit"
 			 label="Double click sit on object"
 			 top_pad="10"/>
+			<check_box
+			 follows="top|left"
+			 height="16"
+			 layout="topleft"
+			 left="8"
+			 name="double_click_zoom"
+			 label="Double click zoom to object"
+			 top_pad="10"/>
 		</panel>
 	</tab_container>
 </floater>

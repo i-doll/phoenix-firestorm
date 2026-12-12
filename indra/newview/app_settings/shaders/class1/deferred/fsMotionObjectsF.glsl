@@ -46,15 +46,43 @@ in vec2 vary_texcoord0;
 in float vary_alpha;
 #endif
 
+#ifdef FS_MVO_IMPOSTOR
+// An impostor card: where the picture is, at the depth the G-buffer gave it (impostorF.glsl): the card's, or with
+// FSRenderImpostorDepth (fs_imp_depth.w > 0) the picture's own depth put back in front of or behind the card
+uniform sampler2D diffuseMap;
+uniform sampler2D fs_impostor_depth;
+uniform vec4 fs_imp_depth;
+in vec2 vary_texcoord0;
+#endif
+
 void main()
 {
+    float eye_depth = v_eye_depth;
+#ifdef FS_MVO_IMPOSTOR
+    if (texture(diffuseMap, vary_texcoord0).a < 0.01)
+    {
+        discard;
+    }
+    if (fs_imp_depth.w > 0.0)
+    {
+        float d = texture(fs_impostor_depth, vary_texcoord0).r;
+#ifdef REVERSE_Z
+        float imp_ndc = d;
+#else
+        float imp_ndc = 2.0 * d - 1.0;
+#endif
+        float z_capture = -fs_imp_depth.y / (imp_ndc + fs_imp_depth.x);
+        eye_depth += clamp(-z_capture - fs_imp_depth.z, -4.0, 4.0);
+    }
+#endif
 #ifdef FS_MVO_ALPHA
     // blended: where the texture is mostly opaque, the surface the eye sees moves with it. Rigged alpha down to almost
     // no alpha (FS_MVO_ALPHA_CUT, fsmotionobjects.cpp): the pixels it writes depth to
 #ifndef FS_MVO_ALPHA_CUT
 #define FS_MVO_ALPHA_CUT 0.5
 #endif
-    if (texture(diffuseMap, vary_texcoord0).a * vary_alpha * fs_mvo_alpha_factor < FS_MVO_ALPHA_CUT)
+    float fs_coverage = clamp(texture(diffuseMap, vary_texcoord0).a * vary_alpha * fs_mvo_alpha_factor, 0.0, 1.0);
+    if (fs_coverage < FS_MVO_ALPHA_CUT)
     {
         discard;
     }
@@ -82,7 +110,7 @@ void main()
     }
 #else
     // the G-buffer drew this triangle with other programs: allow for their rounding, not for another surface
-    if (sky || abs(stored - v_eye_depth) > tolerance)
+    if (sky || abs(stored - eye_depth) > tolerance)
     {
         discard;
     }
@@ -93,7 +121,8 @@ void main()
         motion = (v_prev.xy / v_prev.w - v_cur.xy / v_cur.w) * 0.5;
     }
 #ifdef FS_MVO_MASK
-    frag_color = vec4(1.0);    // FSMotionVectors::riggedAlphaMask: this pixel's motion is the rigged alpha's
+    // FSMotionVectors::riggedAlphaMask: this layer's coverage, blended (ONE, ONE_MINUS_SRC_COLOR) into the layers' total
+    frag_color = vec4(fs_coverage);
 #else
     frag_color = vec4(motion, 0.0, 0.0);
 #endif

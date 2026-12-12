@@ -107,6 +107,42 @@ namespace
         k.mDrawable = nullptr;
         k.mParent = nullptr;
     }
+
+    // An entry can hold the last reference to a dead group, and ~LLSpatialGroup calls onClearDrawMap, which
+    // changes these lists. Entries leaving a list wait here and are let go once no list is being walked or
+    // erased from (Scope), so that call never lands in the middle of an erase or a loop.
+    std::vector<Kept>& released()
+    {
+        static std::vector<Kept>* s = new std::vector<Kept>();
+        return *s;
+    }
+
+    void drop(std::vector<Kept>& list, size_t i)
+    {
+        released().push_back(std::move(list[i]));
+        list.erase(list.begin() + i);
+    }
+
+    struct Scope
+    {
+        static int& depth()
+        {
+            static int s = 0;
+            return s;
+        }
+        Scope() { ++depth(); }
+        ~Scope()
+        {
+            if (--depth() == 0)
+            {
+                while (!released().empty())
+                {
+                    std::vector<Kept> going;
+                    going.swap(released());
+                }   // destroyed here: a group going with it may call onClearDrawMap, which is safe now
+            }
+        }
+    };
 }
 
 bool FSLODFade::active()
@@ -213,22 +249,23 @@ void FSLODFade::capture(LLDrawable* drawable)
 
 void FSLODFade::commit(LLDrawable* drawable, bool changed)
 {
+    Scope scope; // <FS:Trish/> entries let go after the list changes (released)
     Kept& k = scratch();
     if (changed && !k.mInfos.empty() && k.mDrawable.get() == drawable)
     {
         std::vector<Kept>& list = pending();
         // a capture still waiting for the same object is older: this one replaces it
-        for (auto it = list.begin(); it != list.end(); ++it)
+        for (size_t i = 0; i < list.size(); ++i)
         {
-            if (it->mDrawable.get() == drawable)
+            if (list[i].mDrawable.get() == drawable)
             {
-                list.erase(it);
+                drop(list, i);
                 break;
             }
         }
         if (list.size() >= MAX_KEPT)
         {
-            list.erase(list.begin());
+            drop(list, 0);
         }
         k.mTime = (F32)gFrameTimeSeconds;
         list.push_back(std::move(k));
@@ -243,6 +280,7 @@ void FSLODFade::onClearDrawMap(LLSpatialGroup* group)
     {
         return;
     }
+    Scope scope; // <FS:Trish/> entries let go after the list changes (released)
     const F32 now = (F32)gFrameTimeSeconds;
     std::vector<Kept>& out = fading();
     for (size_t i = 0; i < list.size();)
@@ -250,7 +288,7 @@ void FSLODFade::onClearDrawMap(LLSpatialGroup* group)
         Kept& k = list[i];
         if (now - k.mTime > PENDING_TIMEOUT || !alive(k))
         {
-            list.erase(list.begin() + i);
+            drop(list, i);
             continue;
         }
         if (k.mGroup.get() != group)
@@ -259,11 +297,11 @@ void FSLODFade::onClearDrawMap(LLSpatialGroup* group)
             continue;
         }
         // an object already fading out of an earlier change: that older shape goes now
-        for (auto it = out.begin(); it != out.end(); ++it)
+        for (size_t j = 0; j < out.size(); ++j)
         {
-            if (it->mDrawable == k.mDrawable)
+            if (out[j].mDrawable == k.mDrawable)
             {
-                out.erase(it);
+                drop(out, j);
                 break;
             }
         }
@@ -276,7 +314,7 @@ void FSLODFade::onClearDrawMap(LLSpatialGroup* group)
         k.mTime = now;
         if (out.size() >= MAX_KEPT)
         {
-            out.erase(out.begin());
+            drop(out, 0);
         }
         out.push_back(std::move(k));
         list.erase(list.begin() + i);
@@ -322,6 +360,7 @@ void FSLODFade::pushFadingOut(LLCullResult* cull)
         return;
     }
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
+    Scope scope; // <FS:Trish/> entries let go after the loop (released)
 
     const F32 now = (F32)gFrameTimeSeconds;
     const F32 length = duration();
@@ -330,7 +369,7 @@ void FSLODFade::pushFadingOut(LLCullResult* cull)
         Kept& k = list[i];
         if (now - k.mTime >= length || !alive(k))
         {
-            list.erase(list.begin() + i);
+            drop(list, i);
             continue;
         }
         ++i;
@@ -366,8 +405,15 @@ void FSLODFade::pushFadingOut(LLCullResult* cull)
 
 void FSLODFade::clear()
 {
-    pending().clear();
-    fading().clear();
+    Scope scope; // <FS:Trish/> entries let go after both lists are empty (released)
+    for (std::vector<Kept>* list : { &pending(), &fading() })
+    {
+        for (Kept& k : *list)
+        {
+            released().push_back(std::move(k));
+        }
+        list->clear();
+    }
     fade_in().clear();
     clear_kept(scratch());
 }

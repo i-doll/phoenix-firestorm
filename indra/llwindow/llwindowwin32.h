@@ -48,6 +48,8 @@ inline constexpr DWORD WM_POST_UNINSTALL_MSG_UPDATE = 2;
 
 typedef void (*LLW32MsgCallback)(const MSG &msg);
 
+struct LLImeCompositionSnapshot;
+
 class LLWindowWin32 : public LLWindow
 {
 public:
@@ -131,7 +133,7 @@ public:
 
     F32 getSystemUISize() const override;
 
-    bool getVideoMemoryInfo(U64& used_bytes, U64& budget_bytes) override; // <FS:Trish/> FSTextureUseDXGIVRAM
+    bool getVideoMemoryInfo(U64& used_bytes, U64& budget_bytes, U64* non_local_bytes = nullptr) override; // <FS:Trish/> FSTextureUseDXGIVRAM, FSVRAMPagingRecovery
 
     LLWindowCallbacks::DragNDropResult completeDragNDropRequest( const LLCoordGL gl_coord, const MASK mask, LLWindowCallbacks::DragNDropAction action, const std::string url );
     LLWindowCallbacks::DragNDropResult completeDropFilesRequest( const LLCoordGL gl_coord, const MASK mask, LLWindowCallbacks::DragNDropAction action, const std::vector<std::string>& files ); // <FS:Trish/> Drag and drop files to upload
@@ -191,7 +193,7 @@ protected:
     void    fillCompositionLogfont(LOGFONT *logfont);
     U32     fillReconvertString(const LLWString &text, S32 focus, S32 focus_length, RECONVERTSTRING *reconvert_string);
     void    handleStartCompositionMessage();
-    void    handleCompositionMessage(U32 indexes);
+    void    handleCompositionMessage(const LLImeCompositionSnapshot& snapshot);
     bool    handleImeRequests(WPARAM request, LPARAM param, LRESULT *result);
     void    updateImeCache(); // <FS:Trish/> IME cache (0a60e89c347)
 

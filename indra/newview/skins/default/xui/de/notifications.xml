@@ -2252,6 +2252,8 @@ Tausende Regionen werden verändert und der Spaceserver wird dadurch stark belas
 	</notification>
 	<notification label="Grundbesitz auswählen" name="EstateTrustedExperienceAdd">
 		Nur für diesen Grundbesitz oder für [ALL_ESTATES] zur Schlüsselliste hinzufügen?
+
+Achtung: Jeder, der ein Schlüssel-Erlebnis angenommen hat, kann den Grundbesitz betreten, auch wenn er für die Öffentlichkeit gesperrt ist. Damit ein Erlebnis hier nur Skripts ausführen kann, ohne den Grundbesitz zu öffnen, fügen Sie es stattdessen zur Erlaubnisliste hinzu.
 		<usetemplate canceltext="Abbrechen" name="yesnocancelbuttons" notext="Alle Grundbesitze" yestext="Dieser Grundbesitz"/>
 	</notification>
 	<notification label="Grundbesitz auswählen" name="EstateTrustedExperienceRemove">

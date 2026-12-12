@@ -820,13 +820,16 @@ namespace
         {
             std::vector<FSPoolFree>& list = pool.mFree[cls];
             const size_t capacity = fs_pool_capacity(cls);
-            while (!list.empty() && pool.mKeptBytes > limit)
+            // oldest first, erased once at the end (one at a time from the front was quadratic)
+            size_t dropped = 0;
+            while (dropped < list.size() && pool.mKeptBytes > limit)
             {
-                release.push_back(list.front().mData);
-                list.erase(list.begin());
+                release.push_back(list[dropped].mData);
+                ++dropped;
                 pool.mKeptBytes -= capacity;
                 ++pool.mReleased;
             }
+            list.erase(list.begin(), list.begin() + dropped);
         }
     }
 

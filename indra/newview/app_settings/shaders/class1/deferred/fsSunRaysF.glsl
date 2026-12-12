@@ -125,7 +125,8 @@ void main()
 
     // Steps are spaced quadratically: close to the camera, where shafts are large on screen,
     // they are fine, and they spread out with distance where the shadow cascades are coarse
-    // anyway. Each sample at u along [0, 1] covers 2 u march_dist / steps meters.
+    // anyway. Sample i covers its whole stratum, (2 i + 1) march_dist / steps^2 meters, so the
+    // weights sum to march_dist whatever the per pixel offset and the offset adds no brightness noise.
     int steps = max(ray_steps, 1);
     float inv_steps = 1.0 / float(steps);
     float jitter = stepOffset(gl_FragCoord.xy);
@@ -142,7 +143,7 @@ void main()
     {
         float u = (float(i) + jitter) * inv_steps;
         float t = march_dist * u * u;
-        float dt = 2.0 * march_dist * u * inv_steps;
+        float dt = march_dist * float(2 * i + 1) * inv_steps * inv_steps;
         float sigma = ray_density * heightScale(t * rise);
 
         // Light scattered at distance t reaches the camera dimmed by the air in between

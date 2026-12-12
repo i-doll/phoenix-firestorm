@@ -690,6 +690,7 @@ https://www.firestormviewer.org/support for help fixing this problem.
   <!-- LSL Usage Hover Tips -->
     <!-- Text validator error messages -->
     <string name="Validator_InvalidNumericString">Invalid numeric string: "[STR]"</string>
+    <string name="Validator_NumberTooLarge">Number too large: "[STR]" (the most is [MAX])</string>
     <string name="Validator_ShouldNotBeMinus">Invalid initial character: '[CH]' (shouldn't be a minus)</string>
     <string name="Validator_ShouldNotBeMinusOrZero">Invalid initial character: '[CH]' (shouldn't be either a minus or a zero)</string>
     <string name="Validator_ShouldBeDigit">Invalid character [NR]: '[CH]' (should only be a digit)</string>

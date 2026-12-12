@@ -56,8 +56,6 @@
 #include <cmath>
 #include <vector>
 
-extern bool gCubeSnapshot;
-
 namespace
 {
     const LLStaticHashedString sInterior("fs_height_fog_interior");
@@ -76,6 +74,7 @@ namespace
     constexpr F32 MAX_INTERVAL = 1.f;
     constexpr F32 MOVE_RECAST = 4.f;        // moved this far since the last cast: cast again sooner
     constexpr F32 JUMP_SNAP = 16.f;         // moved this far (teleport, camera jump): no smoothing
+    constexpr F32 CAST_BUDGET = 0.004f;     // a cast past this (s) stops and keeps the last result (a dense build)
 
     struct Candidate
     {
@@ -315,10 +314,23 @@ namespace
 
         Values target;
 
-        if (!cands.empty())
+        // Every ray checks the time first: past CAST_BUDGET the cast stops, its partial result is dropped and the
+        // last one stays (one frame's hitch at most, in a dense build where the 16 rays each walk thousands of faces)
+        bool aborted = cost.getElapsedTimeF32() > CAST_BUDGET;
+        auto ray = [&](const LLVector3& start, const LLVector3& end) -> F32
+        {
+            if (aborted || cost.getElapsedTimeF32() > CAST_BUDGET)
+            {
+                aborted = true;
+                return -1.f;
+            }
+            return cast_ray(cands, start, end);
+        };
+
+        if (!cands.empty() && !aborted)
         {
             // Straight up
-            const F32 up = cast_ray(cands, pos, pos + LLVector3(0.f, 0.f, range));
+            const F32 up = ray(pos, pos + LLVector3(0.f, 0.f, range));
 
             // Level and 45 degrees up
             F32 level[NUM_LEVEL];
@@ -327,7 +339,7 @@ namespace
             for (S32 i = 0; i < NUM_LEVEL; ++i)
             {
                 const F32 a = F_TWO_PI * (F32)i / (F32)NUM_LEVEL;
-                level[i] = cast_ray(cands, pos, pos + LLVector3(cosf(a), sinf(a), 0.f) * range);
+                level[i] = ray(pos, pos + LLVector3(cosf(a), sinf(a), 0.f) * range);
                 if (level[i] >= 0.f)
                 {
                     ++level_hits;
@@ -340,7 +352,7 @@ namespace
                 const F32 a = F_TWO_PI * ((F32)i + 0.5f) / (F32)NUM_DIAGONAL;
                 LLVector3 dir(cosf(a), sinf(a), 1.f);
                 dir.normalize();
-                const F32 d = cast_ray(cands, pos, pos + dir * range);
+                const F32 d = ray(pos, pos + dir * range);
                 if (d >= 0.f)
                 {
                     ++diag_hits;
@@ -399,7 +411,7 @@ namespace
             for (S32 i = 0; i < NUM_SUN; ++i)
             {
                 const LLVector3 start = pos + side * (0.75f * (F32)(i - 1));
-                if (cast_ray(cands, start, start + light * radius) >= 0.f)
+                if (ray(start, start + light * radius) >= 0.f)
                 {
                     ++sun_hits;
                 }
@@ -412,13 +424,25 @@ namespace
             target.mSun = llclamp((F32)sun_hits / (F32)NUM_SUN * strength, 0.f, 1.f);
         }
 
+        if (aborted)
+        {
+            // over budget: the last result stays (outdoors before any), tried again after the longest interval
+            // (mLastCastPos too, so moving on doesn't retry it every few frames)
+            LL_WARNS_ONCE("Rendering") << "FSRenderHeightFogInteriors: a cast ran past its budget (" << cands.size()
+                                       << " objects near the camera); the last result is kept" << LL_ENDL;
+            sState.mLastCastPos = pos;
+            sState.mCastTimer.reset();
+            sState.mHaveCast = true;
+            sState.mInterval = MAX_INTERVAL;
+            return;
+        }
         sState.mTarget = target;
         sState.mLastCastPos = pos;
         sState.mCastTimer.reset();
         sState.mHaveCast = true;
 
-        // Budget: a cast that took t seconds is repeated no sooner than 100 t later, so the
-        // casts take at most about 1% of the frame time (and run at most 4 times a second)
+        // A cast that took t seconds is repeated no sooner than 100 t later (clamped to 0.25 s to 1 s). With the
+        // interval's cap that is about 1% of the time only for casts under 10 ms; CAST_BUDGET bounds the rest.
         sState.mInterval = llclamp(cost.getElapsedTimeF32() * 100.f, MIN_INTERVAL, MAX_INTERVAL);
     }
 
@@ -511,8 +535,7 @@ void FSFogInterior::uploadUniforms(LLGLSLShader& shader)
 // GPU data: one R32F 2D texture of ROOF_SIZE x ROOF_SIZE texels, linear, repeating, read by the
 // programs that sample the reflection probes on texture unit 48. The unit lies outside what LLRender
 // and the shader manager hand out; the shader names it with a layout binding (and gets it as a sampler
-// uniform too, for GLSL below 4.20). Other raw units: see fsaerialperspective.cpp and fsspd.cpp
-// (40, 41, 43, 44, 45, 46, 47).
+// uniform too, for GLSL below 4.20). The other raw texture units are listed in fsaerialperspective.cpp.
 //
 // The map is toroidal in global coordinates: the cell at global metres (x, y) is texel (x mod 128,
 // y mod 128), so as the camera moves only the tiles that come into the window are cleared and cast.
@@ -554,6 +577,7 @@ namespace
     {
         std::vector<F32> mHeights;
         RoofTile mTiles[ROOF_TILES * ROOF_TILES];
+        bool mTileDirty[ROOF_TILES * ROOF_TILES] = {};  // changed since the last upload (roof_upload sends only these)
         LLTimer mClock;
         LLVector3d mCamGlobal;
         F64 mBandZ = 0.0;
@@ -593,6 +617,7 @@ namespace
         {
             tile = RoofTile();
         }
+        std::fill(std::begin(sRoof.mTileDirty), std::end(sRoof.mTileDirty), false);
         sRoof.mHaveBand = false;
         sRoof.mDirty = false;
         sRoof.mLastFrame = U32_MAX;
@@ -655,6 +680,7 @@ namespace
         roof_restore_unpack_buffer(unpack_buffer);
 
         sRoof.mDirty = false;
+        std::fill(std::begin(sRoof.mTileDirty), std::end(sRoof.mTileDirty), false);
         return true;
     }
 
@@ -664,13 +690,40 @@ namespace
         {
             return;
         }
+        // Only the tiles that changed (a frame casts a few, the window's edge clears a row): each a ROOF_TILE square
+        // read out of the whole map through the unpack row length. Past a quarter of the map, the map at once.
+        S32 dirty = 0;
+        for (bool d : sRoof.mTileDirty)
+        {
+            dirty += d ? 1 : 0;
+        }
         const GLint unpack_buffer = roof_unbind_unpack_buffer();
         glActiveTexture(GL_TEXTURE0 + ROOF_UNIT);
         glBindTexture(GL_TEXTURE_2D, sRoof.mTexture);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ROOF_SIZE, ROOF_SIZE, GL_RED, GL_FLOAT, sRoof.mHeights.data());
+        if (dirty == 0 || dirty > ROOF_TILES * ROOF_TILES / 4)
+        {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ROOF_SIZE, ROOF_SIZE, GL_RED, GL_FLOAT, sRoof.mHeights.data());
+        }
+        else
+        {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, ROOF_SIZE);
+            for (S32 slot = 0; slot < ROOF_TILES * ROOF_TILES; ++slot)
+            {
+                if (!sRoof.mTileDirty[slot])
+                {
+                    continue;
+                }
+                const S32 x = (slot % ROOF_TILES) * ROOF_TILE;
+                const S32 y = (slot / ROOF_TILES) * ROOF_TILE;
+                glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, ROOF_TILE, ROOF_TILE, GL_RED, GL_FLOAT,
+                                &sRoof.mHeights[(size_t)(y * ROOF_SIZE + x)]);
+            }
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        }
         glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
         roof_restore_unpack_buffer(unpack_buffer);
         sRoof.mDirty = false;
+        std::fill(std::begin(sRoof.mTileDirty), std::end(sRoof.mTileDirty), false);
     }
 
     void roof_clear_tile(S32 slot_x, S32 slot_y)
@@ -680,6 +733,7 @@ namespace
             F32* row = &sRoof.mHeights[(size_t)((slot_y * ROOF_TILE + cy) * ROOF_SIZE + slot_x * ROOF_TILE)];
             std::fill(row, row + ROOF_TILE, ROOF_OPEN);
         }
+        sRoof.mTileDirty[slot_y * ROOF_TILES + slot_x] = true;
         sRoof.mDirty = true;
     }
 
@@ -735,6 +789,7 @@ namespace
 
         tile.mCast = true;
         tile.mCastTime = sRoof.mClock.getElapsedTimeF32();
+        sRoof.mTileDirty[slot] = true;
         sRoof.mDirty = true;
     }
 
@@ -885,7 +940,16 @@ void FSFogInterior::uploadProbeInteriorMask(LLGLSLShader& shader)
     to_map[3][0] = (F32)(off_x / ROOF_MAP_M);
     to_map[3][1] = (F32)(off_y / ROOF_MAP_M);
     to_map[3][2] = (F32)origin.mdV[VZ];
-    const glm::mat4 view_to_map = to_map * glm::inverse(glm::make_mat4(gGLModelView));
+    // the inverse once per view: this runs for every program that samples the probes, in every pass
+    static glm::mat4 s_view(0.f);
+    static glm::mat4 s_inv_view(1.f);
+    const glm::mat4 view = glm::make_mat4(gGLModelView);
+    if (view != s_view)
+    {
+        s_view = view;
+        s_inv_view = glm::inverse(view);
+    }
+    const glm::mat4 view_to_map = to_map * s_inv_view;
 
     // The main camera in the same units: the window is centred on it, in reflection probe passes too
     const F32 cam_u = (F32)((sRoof.mCamGlobal.mdV[VX] - origin.mdV[VX] + off_x) / ROOF_MAP_M);

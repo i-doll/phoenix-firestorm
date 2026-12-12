@@ -148,6 +148,17 @@ bool LLFloaterScriptDebug::postBuild()
 LLFloater* LLFloaterScriptDebug::addOutputWindow(const LLUUID& object_id, bool show /* = false */)
 // </FS:Ansariel> Script debug icon
 {
+    // <FS:Trish> [FIRE-20040] An output window the user tore off has no host; showing it with the floater host set would re-dock it
+    if (LLFloater* existing = LLFloaterReg::findInstance("script_debug_output", object_id); existing && !existing->getHost())
+    {
+        if (show || gSavedSettings.getS32("ShowScriptErrorsLocation") != 0)
+        {
+            LLFloaterReg::showInstance("script_debug_output", object_id, false);
+        }
+        return existing;
+    }
+    // </FS:Trish>
+
     LLMultiFloater* host = LLFloaterReg::showTypedInstance<LLMultiFloater>("script_debug", LLSD());
     if (!host)
         return NULL;

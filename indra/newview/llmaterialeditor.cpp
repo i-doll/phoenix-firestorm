@@ -33,6 +33,7 @@
 #include "llappviewer.h"
 #include "llcolorswatch.h"
 #include "llcombobox.h"
+#include "lldbstrings.h"
 #include "llfloaterreg.h"
 #include "llfilesystem.h"
 #include "llgltfmateriallist.h"
@@ -185,11 +186,25 @@ public:
     LLMaterialEditorTaskMoveObserver(
         const LLUUID& asset_id,
         const LLUUID& dest_folder_id,
+        const std::string& item_name,
         LLPointer<LLInventoryCallback> cb)
         : mDestFolderID(dest_folder_id),
+        mItemName(item_name),
+        mWatchByName(asset_id.isNull()),
         mCallback(cb)
     {
-        watchAsset(asset_id);
+        if (mWatchByName)
+        {
+            // Default materials have a null asset id, so they can't
+            // be tracked via LLInventoryAddItemByAssetObserver. Fall back to
+            // watching the destination folder for a new item with a matching
+            // name instead.
+            gInventory.addObserver(this);
+        }
+        else
+        {
+            watchAsset(asset_id);
+        }
     }
 
     virtual ~LLMaterialEditorTaskMoveObserver()
@@ -199,6 +214,41 @@ public:
 
     virtual void changed(U32 mask) override
     {
+        if (mWatchByName)
+        {
+            if (!(mask & LLInventoryObserver::ADD) ||
+                !(mask & LLInventoryObserver::CREATE) ||
+                !(mask & LLInventoryObserver::UPDATE_CREATE))
+            {
+                return;
+            }
+
+            const uuid_set_t& added = gInventory.getAddedIDs();
+            for (uuid_set_t::const_iterator it = added.begin(); it != added.end(); ++it)
+            {
+                LLViewerInventoryItem* item = gInventory.getItem(*it);
+                // A lot of things can have a null assey UUID, so needs extra safeties.
+                if (item
+                    && item->getParentUUID() == mDestFolderID
+                    && item->getName() == mItemName
+                    && item->getType() == LLAssetType::AT_MATERIAL
+                    && item->getAssetUUID().isNull())
+                {
+                    gInventory.removeObserver(this);
+
+                    // Fire the callback
+                    if (mCallback)
+                    {
+                        mCallback->fire(item->getUUID());
+                    }
+
+                    delete this;
+                    return;
+                }
+            }
+            return;
+        }
+
         // Call base class to populate mAddedItems
         LLInventoryAddItemByAssetObserver::changed(mask);
 
@@ -234,7 +284,9 @@ protected:
 
 private:
     LLUUID mDestFolderID;
+    std::string mItemName;
     std::string mNewName;
+    bool mWatchByName;
     LLPointer<LLInventoryCallback> mCallback;
 };
 
@@ -1351,7 +1403,7 @@ bool LLMaterialEditor::decodeAsset(const std::vector<char>& buffer)
 
                     tinygltf::Model model_in;
 
-                    if (loader.LoadASCIIFromString(&model_in, &error_msg, &warn_msg, data.c_str(), static_cast<unsigned int>(data.length()), ""))
+                    if (LLTinyGLTFHelper::loadModelFromUntrustedString(data, model_in, warn_msg, error_msg))
                     {
                         // assets are only supposed to have one item
                         // *NOTE: This duplicates some functionality from
@@ -1425,7 +1477,9 @@ const std::string LLMaterialEditor::buildMaterialDescription()
     // str() - error: lvalue reference to type 'basic_string<...>' cannot bind to a
     // temporary of type 'basic_string<...>'
     std::string inv_desc = desc.str();
-    LLInventoryObject::correctInventoryName(inv_desc);
+    LLInventoryItem::correctInventoryDescription(inv_desc);
+    LLStringUtil::trim(inv_desc);
+    LLStringUtil::truncate(inv_desc, DB_INV_ITEM_DESC_STR_LEN);
 
     // trim last char if it's a ',' in case there is no normal texture
     // present and the code above inserts one
@@ -2027,6 +2081,7 @@ void LLMaterialEditor::onSaveAsMsgCallback(const LLSD& notification, const LLSD&
                             LLMaterialEditorTaskMoveObserver* observer = new LLMaterialEditorTaskMoveObserver(
                                 item->getAssetUUID(),
                                 parent_id,
+                                item->getName(),
                                 cb
                             );
                             gInventory.addObserver(observer);

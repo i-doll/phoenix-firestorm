@@ -102,7 +102,7 @@ static LLTrace::BlockTimerStatHandle FTM_CULL("Object Culling");
 // are drawn the frame they come into it, whatever a query from a frame or two before found.
 // The groups of the region partitions holding your avatar's bridge and its attachments' bridges, with all their
 // parents (an occluded parent culls its whole branch), for the main camera this frame. LLPipeline::doOcclusion
-// issues no query for them. Only compared, never followed.
+// issues no query for them. Only compared, never followed; sorted once filled, for a binary search per group there.
 static std::vector<const LLSpatialGroup*> sFSKeepSelfGroups;
 
 static void fs_keep_self_group(LLDrawable* drawable)
@@ -137,11 +137,16 @@ static void fs_keep_self_group(LLDrawable* drawable)
 
 static void fs_keep_self_loaded(LLCamera& camera)
 {
+    // Only the main camera's cull refills the list: the shadow, probe and impostor culls run between it and
+    // doOcclusion, and clearing it there left the list empty by the time doOcclusion read it
+    if (gCubeSnapshot || LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD || LLPipeline::sShadowRender ||
+        LLPipeline::sReflectionRender || LLPipeline::sImpostorRender)
+    {
+        return;
+    }
     sFSKeepSelfGroups.clear();
     static LLCachedControl<bool> keep_self_loaded(gSavedSettings, "FSRenderKeepSelfLoaded", true);
-    if (!keep_self_loaded || !isAgentAvatarValid() || gAgentAvatarp->mDrawable.isNull() || gCubeSnapshot ||
-        LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD || LLPipeline::sShadowRender ||
-        LLPipeline::sReflectionRender || LLPipeline::sImpostorRender || gShiftFrame)
+    if (!keep_self_loaded || !isAgentAvatarValid() || gAgentAvatarp->mDrawable.isNull() || gShiftFrame)
     {
         return;
     }
@@ -188,6 +193,7 @@ static void fs_keep_self_loaded(LLCamera& camera)
             }
         }
     }
+    std::sort(sFSKeepSelfGroups.begin(), sFSKeepSelfGroups.end());
 }
 // </FS:Trish>
 
@@ -403,11 +409,16 @@ void LLPipeline::markOccluder(LLSpatialGroup* group)
             group->setOcclusionState(LLSpatialGroup::ACTIVE_OCCLUSION);
 
             if (parent &&
+                parent->getParent() && // <FS:Trish/> never the root: its cull doesn't check occlusion, so an occluded result hid the whole partition for good
                 !parent->isOcclusionState(LLSpatialGroup::ACTIVE_OCCLUSION) &&
                 parent->getElementCount() == 0 &&
                 parent->needsUpdate())
             {
-                sCull->pushOcclusionGroup(group);
+                // <FS:Trish> Queue the parent, not the group again: only queued groups get ACTIVE_OCCLUSION cleared
+                // in doOcclusion, so the parent stayed marked for good and never got a query of its own
+                //sCull->pushOcclusionGroup(group);
+                sCull->pushOcclusionGroup(parent);
+                // </FS:Trish>
                 parent->setOcclusionState(LLSpatialGroup::ACTIVE_OCCLUSION);
             }
         }
@@ -472,7 +483,7 @@ void LLPipeline::doOcclusion(LLCamera& camera)
                 // <FS:Trish> FSRenderKeepSelfLoaded: no query for the groups holding your own avatar
                 //group->doOcclusion(&camera);
                 if (sFSKeepSelfGroups.empty() || LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD ||
-                    std::find(sFSKeepSelfGroups.begin(), sFSKeepSelfGroups.end(), group) == sFSKeepSelfGroups.end())
+                    !std::binary_search(sFSKeepSelfGroups.begin(), sFSKeepSelfGroups.end(), (const LLSpatialGroup*)group))
                 {
                     group->doOcclusion(&camera);
                 }

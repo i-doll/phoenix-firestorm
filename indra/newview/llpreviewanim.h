@@ -56,6 +56,11 @@ protected:
     bool    mDidStart;
     // <FS:Ansariel> Improved animation preview
     //LLTextBox* pAdvancedStatsTextBox;
+
+    // <FS:Trish> FIRE-33029: Fill the stats once the animation asset has loaded
+    bool updateAdvancedStats(LLMotion* motion);
+    bool    mAdvancedStatsLoaded = false;
+    // </FS:Trish>
 };
 
 #endif  // LL_LLPREVIEWANIM_H

@@ -15,6 +15,7 @@
 uniform sampler2D fs_foam_depth; // opaque scene depth, copied before any alpha was drawn (lldrawpoolwater.cpp)
 uniform mat4 inv_proj;
 uniform vec3 eyeVec;            // camera position, agent space
+uniform vec2 fs_water_world_xy; // agent space origin's global position, wrapped (lldrawpoolwater.cpp)
 uniform vec4 fs_foam_params;    // x strength (0 = off), y band width in metres, z animation phase (s), w 1 detailed foam, 0 flat
 
 float fsFoamHash(vec2 p)
@@ -132,7 +133,7 @@ vec4 fsWaterFoamDetail(vec2 view_offset, float cover, vec2 flow, float footprint
     cover = min(cover, 1.0);
     float fp = footprint >= 0.0 ? min(footprint, 1.0) : 1.0; // NaN at the horizon: all averaged
     float t = fs_foam_params.z;
-    vec2 p = view_offset + eyeVec.xy + flow;
+    vec2 p = view_offset + eyeVec.xy + fs_water_world_xy + flow;
     vec2 r = vec2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y); // turned, so the grids don't line up
 
     // Each layer fades to its average as its features get too small for the pixels
@@ -237,7 +238,7 @@ float fsWaterFoam(vec2 screen_tc, vec3 pos, vec3 up, vec2 view_offset)
     // along the line where something meets the surface.
     float gap = abs(dot(scene.xyz - pos, up));
 
-    vec2 w = view_offset + eyeVec.xy;
+    vec2 w = view_offset + eyeVec.xy + fs_water_world_xy;
     float t = fs_foam_params.z;
 
     // The band follows the terrain's contour, which on a smooth beach is a straight line. Its

@@ -83,6 +83,7 @@ public:
     void requestAttachmentDetails();
     void onRemoveItem();
     void onEditAttachment();
+    void onTouchAttachment();
     void onRemoveAttachment();
 
     void updateMenuItemsVisibility() {};

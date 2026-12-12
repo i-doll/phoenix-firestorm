@@ -56,7 +56,9 @@ namespace FSWaterPPR
     // After the water's SSR pass
     void unbind();
 
-    void releaseTargets();
+    // Every frame, before anything can skip the water's SSR pass: the images go once the setting is off (build
+    // isn't reached when SSR, the probes or the water's program are off, or no water is in view)
+    void releaseIfOff();
     void releaseGL();
 }
 

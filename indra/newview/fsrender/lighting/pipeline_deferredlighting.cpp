@@ -231,7 +231,25 @@ void LLPipeline::fsLightSunShadowAndAO(FSLightingFrame& f)
             LLGLSLShader& sun_shader = skip_ssao ? gDeferredSunProbeProgram : gDeferredSunProgram;
             // <FS:Trish> Half-resolution GTAO; zero-strength SSAO skips it as it skips stock SSAO
             // (PCSS keeps the SSAO program then, its AO term unused)
-            LLRenderTarget* fs_gtao_half = (skip_ssao || RenderSSAOFactor == 0.f) ? nullptr : fs_render_gtao_half(deferred_light_target);
+            //LLRenderTarget* fs_gtao_half = (skip_ssao || RenderSSAOFactor == 0.f) ? nullptr : fs_render_gtao_half(deferred_light_target);
+            // FSRenderGTAOFromSSGI: from the bent normal and indirect light walk when it carries GTAO (attachment 2 of its
+            // target), run here early for the soften pass to take; only with the soften pass's atmospherics on, which
+            // is where that walk's result is read
+            LLRenderTarget* fs_gtao_half = nullptr;
+            U32 fs_gtao_index = 0;
+            if (!(skip_ssao || RenderSSAOFactor == 0.f))
+            {
+                if (RenderDeferredAtmospheric)
+                {
+                    fs_gtao_half = fs_render_gtao_from_indirect(deferred_light_target, f.screen_target, f.fs_indirect);
+                    f.fs_indirect_done = f.fs_indirect != nullptr;
+                    fs_gtao_index = fs_gtao_half ? 2 : 0;
+                }
+                if (!fs_gtao_half)
+                {
+                    fs_gtao_half = fs_render_gtao_half(deferred_light_target);
+                }
+            }
             // </FS:Trish>
             // <FS:Trish> FSRenderShadowScreenFilter: the light map plus penumbra target pair, made
             // before the program binds its textures
@@ -260,7 +278,7 @@ void LLPipeline::fsLightSunShadowAndAO(FSLightingFrame& f)
                 static LLStaticHashedString sGTAOIntensity("fs_gtao_intensity");
                 sun_shader.uniform1f(sGTAORadius, llclamp((F32)fs_gtao_radius, 0.05f, 10.f));
                 sun_shader.uniform1f(sGTAOIntensity, llclamp((F32)fs_gtao_intensity, 0.1f, 8.f));
-                fs_bind_gtao_half(sun_shader, fs_gtao_half);
+                fs_bind_gtao_half(sun_shader, fs_gtao_half, fs_gtao_index);
             }
             // </FS:Trish>
 
@@ -468,7 +486,8 @@ void LLPipeline::fsLightSoften(FSLightingFrame& f)
 
         // <FS:Trish> Bent normals and indirect light, before the soften program; the passes nest
         // their own targets and return to the screen
-        LLRenderTarget* fs_indirect = fs_render_indirect(screen_target);
+        // (already run in the AO stage when GTAO came from it, FSRenderGTAOFromSSGI)
+        LLRenderTarget* fs_indirect = f.fs_indirect_done ? f.fs_indirect : fs_render_indirect(screen_target);
         // </FS:Trish>
         FSLightCaustics::render(*this, nullptr); // <FS:Trish/> FSRenderLightCaustics: its own target, back to the screen
 

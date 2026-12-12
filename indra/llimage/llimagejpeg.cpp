@@ -32,7 +32,8 @@
 #include "llexception.h"
 
 #if !LL_ARM64
-jmp_buf LLImageJPEG::sSetjmpBuffer ;
+//jmp_buf LLImageJPEG::sSetjmpBuffer ;
+thread_local jmp_buf LLImageJPEG::sSetjmpBuffer; // <FS:Trish/> [FIRE-35562] One buffer per decode thread
 #endif
 LLImageJPEG::LLImageJPEG(S32 quality)
 :   LLImageFormatted(IMG_CODEC_JPEG),

@@ -65,6 +65,8 @@ in vec2 emissive_uv;
 
 void mirrorClip(vec3 pos);
 vec4 encodeNormal(vec3 n, float env, float gbuffer_flag);
+vec4 encodeNormalGeo(vec3 n, vec3 geometric_normal, float gbuffer_flag); // <FS:Trish/>
+vec4 packORM(vec3 orm); // <FS:Trish/>
 
 vec3 linear_to_srgb(vec3 c);
 vec3 srgb_to_linear(vec3 c);
@@ -260,8 +262,13 @@ void main()
     frag_color = color;
 #else
     frag_data[0] = max(vec4(basecolor.rgb, 0.0), vec4(0));
-    frag_data[1] = max(vec4(orm.rgb,0.0), vec4(0));
-    frag_data[2] = encodeNormal(norm, 0, GBUFFER_FLAG_HAS_PBR);
+    // <FS:Trish> As pbropaqueF: blue carries the geometric normal on PBR pixels (horizon occlusion, AO, light blur read it),
+    // and roughness is packed into green and alpha
+    //frag_data[1] = max(vec4(orm.rgb,0.0), vec4(0));
+    //frag_data[2] = encodeNormal(norm, 0, GBUFFER_FLAG_HAS_PBR);
+    frag_data[1] = packORM(max(orm.rgb, vec3(0)));
+    frag_data[2] = encodeNormalGeo(norm, normalize(vary_normal) * (gl_FrontFacing ? 1.0 : -1.0), GBUFFER_FLAG_HAS_PBR);
+    // </FS:Trish>
 
 //#if defined(HAS_EMISSIVE)
     frag_data[3] = max(vec4(emissive,0), vec4(0));

@@ -55,6 +55,9 @@
 // [/RLVa:KB]
 #include "lltextbox.h"
 #include "llresmgr.h"
+#include "llselectmgr.h"
+#include "lltoolmgr.h"
+#include "llviewerobjectlist.h"
 
 // Context menu and Gear menu helper.
 static void edit_outfit()
@@ -225,6 +228,7 @@ protected:
     {
         LLUICtrl::CommitCallbackRegistry::ScopedRegistrar registrar;
 
+        registrar.add("Wearing.TouchAttach", boost::bind(&LLPanelWearing::onTouchAttachment, mPanelWearing));
         registrar.add("Wearing.EditItem", boost::bind(&LLPanelWearing::onEditAttachment, mPanelWearing));
         registrar.add("Wearing.Detach", boost::bind(&LLPanelWearing::onRemoveAttachment, mPanelWearing));
         LLContextMenu* menu = createFromFile("menu_wearing_tab.xml");
@@ -237,7 +241,8 @@ protected:
     void updateMenuItemsVisibility(LLContextMenu* menu)
     {
         menu->setItemVisible("touch_attach", true);
-        menu->setItemEnabled("touch_attach", 1 == mUUIDs.size());
+        LLViewerObject* attach_obj = (1 == mUUIDs.size()) ? gObjectList.findObject(mUUIDs.front()) : nullptr;
+        menu->setItemEnabled("touch_attach", attach_obj && attach_obj->flagHandleTouch() && (!RlvActions::isRlvEnabled() || RlvActions::canTouch(attach_obj))); // <FS:Trish/> RLVa touch restriction
         menu->setItemVisible("edit_item", true);
         menu->setItemEnabled("edit_item", 1 == mUUIDs.size());
         menu->setItemVisible("take_off", false);
@@ -644,6 +649,35 @@ void LLPanelWearing::onEditAttachment()
         LLSelectMgr::getInstance()->deselectAll();
         LLSelectMgr::getInstance()->selectObjectAndFamily(mAttachmentsMap[item->getUUID()]);
         handle_object_edit();
+    }
+}
+
+void LLPanelWearing::onTouchAttachment()
+{
+    LLScrollListItem* item = mTempItemsList->getFirstSelected();
+    if (!item)
+    {
+        return;
+    }
+    LLViewerObject* attach_obj = mAttachmentsMap[item->getUUID()];
+    if (attach_obj && attach_obj->flagHandleTouch() && (!RlvActions::isRlvEnabled() || RlvActions::canTouch(attach_obj))) // <FS:Trish/> RLVa touch restriction
+    {
+        // same as handle_attachment_touch, which needs an inventory item
+        LLSelectMgr::getInstance()->deselectAll();
+        LLObjectSelectionHandle sel = LLSelectMgr::getInstance()->selectObjectAndFamily(attach_obj);
+        if (!LLToolMgr::getInstance()->inBuildMode())
+        {
+            struct SetTransient : public LLSelectedNodeFunctor
+            {
+                bool apply(LLSelectNode* node)
+                {
+                    node->setTransient(true);
+                    return true;
+                }
+            } f;
+            sel->applyToNodes(&f);
+        }
+        handle_object_touch();
     }
 }
 

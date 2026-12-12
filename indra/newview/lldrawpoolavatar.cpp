@@ -59,6 +59,7 @@
 // void drawBoxOutline(const LLVector3& pos,const LLVector3& size); // llspatialpartition.cpp
 // </FS:Zi>
 #include "llnetmap.h"
+#include "fsrender/gbuffer/fsmotionvectors.h" // <FS:Trish/> FSRenderMotionVectorsObjects: impostor cards
 
 
 static U32 sShaderLevel = 0;
@@ -965,6 +966,11 @@ void LLDrawPoolAvatar::renderAvatars(LLVOAvatar* single_avatar, S32 pass)
                 sVertexProgram->uniform4f(s_imp_depth, 0.f, 0.f, 0.f, 0.f);
                 gGL.getTexUnit(fs_depth_unit)->unbind(LLTexUnit::TT_TEXTURE);
             }
+            // FSRenderMotionVectorsObjects: the card's own motion (a no-op outside the main view's G-buffer)
+            if (LLPipeline::sRenderDeferred)
+            {
+                FSMotionVectors::noteImpostorDraw(avatarp, fs_depth_unit >= 0);
+            }
             // </FS:Trish>
         }
         // <FS:Trish> FSRenderFadeLOD: an avatar the rank cut just turned from impostor to fully drawn
@@ -990,6 +996,7 @@ void LLDrawPoolAvatar::renderAvatars(LLVOAvatar* single_avatar, S32 pass)
                 sVertexProgram->uniform1f(s_impostor_fade, fade);
                 avatarp->renderImpostor(avatarp->getMutedAVColor(), sDiffuseChannel);
                 sVertexProgram->uniform1f(s_impostor_fade, 0.f);
+                FSMotionVectors::noteImpostorDraw(avatarp, false);
             }
         }
         // </FS:Trish>

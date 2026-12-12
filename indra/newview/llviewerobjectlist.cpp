@@ -220,9 +220,14 @@ void LLViewerObjectList::cacheMotionState(LLViewerObject* objectp)
     if (now - mFSMotionPruneTime > 60.0)
     {
         mFSMotionPruneTime = now;
+        // A spin goes too once untouched for 3 hours and its object is gone (left behind, deleted), so the
+        // spins of a long session don't pile up; a spinner still in the list keeps its entry however long
         for (auto it = mCachedMotionStates.begin(); it != mCachedMotionStates.end(); )
         {
-            it = (now - it->second.mTime > 1800.0 && it->second.mAngularVelocity.isExactlyZero()) ? mCachedMotionStates.erase(it) : std::next(it);
+            const F64 age = now - it->second.mTime;
+            const bool stale = it->second.mAngularVelocity.isExactlyZero() ? age > 1800.0
+                                                                           : age > 10800.0 && !findObject(it->first);
+            it = stale ? mCachedMotionStates.erase(it) : std::next(it);
         }
     }
     const bool at_rest = velocity.isExactlyZero() && acceleration.isExactlyZero() && angular_velocity.isExactlyZero();

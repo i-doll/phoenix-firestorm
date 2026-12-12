@@ -2257,6 +2257,8 @@ URL:[UNTRUSTED_URL]
 	</notification>
 	<notification label="選擇領地" name="EstateTrustedExperienceAdd">
 		僅針對這個領地或針對 [ALL_ESTATES] 將它新增到金鑰清單？
+
+警告：任何已接受金鑰體驗的人都能進入這個領地，即使它不對外開放。若只想讓體驗在此執行腳本而不開放領地，請改為將它新增到允許清單。
 		<usetemplate canceltext="取消" name="yesnocancelbuttons" notext="全部領地" yestext="這個領地"/>
 	</notification>
 	<notification label="選擇領地" name="EstateTrustedExperienceRemove">
