@@ -899,7 +899,13 @@ namespace
 
     IDMCPGateResult gate_take(const boost::json::object& args, IDMCPGatePhase)
     {
-        return rlv_take(findRoot(args), argBool(args, "copy", false));
+        LLViewerObject* root = findRoot(args);
+        const bool copy = argBool(args, "copy", false);
+        // enable_object_take_copy checks copy permission before @unsit, so a no-copy object
+        // reports that (from invoke) rather than the RLV restriction.
+        bool unknown = false;
+        if (copy && root && !takeRefusal(root, nullptr, true, unknown).empty()) return IDMCPGateResult();
+        return rlv_take(root, copy);
     }
 
     // handle_take's checks on a destination folder.
