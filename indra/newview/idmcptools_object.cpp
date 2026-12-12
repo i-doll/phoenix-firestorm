@@ -1099,6 +1099,11 @@ namespace
         flags["phantom"]     = p->flagPhantom();
         flags["physics"]     = p->flagUsePhysics();
         flags["temporary"]   = p->flagTemporaryOnRez();
+        // What the region says you may do with the prim; the menus decide from these.
+        flags["you_own"]     = p->permYouOwner();
+        flags["copy"]        = p->permCopy();
+        flags["modify"]      = p->permModify();
+        flags["move"]        = p->permMove();
         l["flags"] = std::move(flags);
 
         if (pr)

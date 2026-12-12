@@ -312,6 +312,15 @@ namespace
         }
         LLViewerInventoryItem* item = agentItem(LLUUID(sid));
         if (!check_object_item(item, call)) return;
+        // Just after accepting a gift the item can still name the giver as owner. The rez would
+        // then ask the region to use the item up (allowCopyBy fails), even when it is copyable.
+        if (item->getPermissions().getOwner() != gAgent.getID())
+        {
+            idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
+                           "the item's permissions haven't updated since you received it; call inventory.refresh "
+                           "on it and rez again, or a copyable item would be used up");
+            return;
+        }
         if (item->getFlags() & LLInventoryItemFlags::II_FLAGS_OBJECT_HAS_MULTIPLE_ITEMS)
         {
             idmcp_tool_err(call, IDMCP_ERR_INVALID_PARAMS,
