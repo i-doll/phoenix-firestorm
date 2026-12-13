@@ -47,6 +47,7 @@
 #include "fsrender/shadows/fsshadowcasterculling.h"
 
 #include "gltfscenemanager.h"
+#include "idweatherfog.h" // <ID:Weather/>
 #include "llspatialpartition.h"
 #include "llformat.h"
 #include "llframetimer.h"
@@ -137,6 +138,12 @@ namespace
         static LLCachedControl<bool> sun_rays(gSavedSettings, "FSRenderSunRays", false);
         static LLCachedControl<bool> underwater_rays(gSavedSettings, "FSRenderUnderwaterRays", false);
         static LLCachedControl<bool> volumetric_fog(gSavedSettings, "FSRenderVolumetricFog", false);
+        // <ID:Weather>
+        if (idWeatherFogWantsVolume())
+        {
+            return true;
+        }
+        // </ID:Weather>
         return sun_rays || underwater_rays || volumetric_fog;
     }
 }

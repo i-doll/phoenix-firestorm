@@ -33,6 +33,7 @@
 #include "fstaajitter.h"
 #include "fsrender/gbuffer/fsvrs.h" // <FS:Trish/> FSRenderVRSLighting
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
+#include "idweatherfog.h" // <ID:Weather/>
 
 // ---- pipeline.cpp lines 15202-15897 (from LLPipeline::doAtmospherics) ----
 
@@ -91,6 +92,7 @@ void LLPipeline::doAtmospherics()
         haze_shader.uniform4fv(LLShaderMgr::WATER_WATERPLANE, 1, LLDrawPoolAlpha::sWaterPlane.mV);
         FSFogInterior::uploadUniforms(haze_shader); // <FS:Trish/> height fog kept out of the rooms around the main camera
         FSWindField::uploadHeightFogUniforms(haze_shader); // <FS:Trish/> height fog patches drifting with the wind (FSRenderWindEffects)
+        idWeatherFogUploadHaze(&haze_shader); // <ID:Weather/>
         FSAerialPerspective::uploadUniforms(haze_shader); // <FS:Trish/> FSRenderAerialPerspectiveLUT
 
         LLGLDepthTest depth(GL_FALSE);

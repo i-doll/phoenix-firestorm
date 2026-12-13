@@ -32,6 +32,7 @@
 #include "fsblocktimer.h"
 #include "fsrender/shadows/fspointlightshadows.h"
 #include "fsrender/environment/fswindfield.h"
+#include "idweatherfog.h" // <ID:Weather/>
 
 #include "llagent.h"
 #include "lldrawpoolalpha.h"
@@ -920,6 +921,13 @@ void FSClusteredLights::setAirUniforms(LLGLSLShader& shader, bool use_fog)
     static LLCachedControl<F32> fog_base(gSavedSettings, "FSRenderHeightFogBaseHeight", 0.f);
     static LLCachedControl<bool> fog_base_absolute(gSavedSettings, "FSRenderHeightFogBaseAbsolute", false);
     static LLCachedControl<bool> fog_sky_haze(gSavedSettings, "FSRenderHeightFogSkyHaze", true);
+
+    // <ID:Weather>
+    if (idWeatherFogAirUniforms(&shader, use_fog))
+    {
+        return;
+    }
+    // </ID:Weather>
 
     // Only while the fog itself is drawn (its define is set once the shaders were rebuilt)
     if (!use_fog || !fog_on || !LLGLSLShader::sGlobalDefines.count("FS_HEIGHT_FOG"))

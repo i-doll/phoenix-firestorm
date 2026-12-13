@@ -154,6 +154,21 @@ struct IDWeatherWind
     void advance(F32 dt, F32 lo, F32 hi, const LLVector2* chosen_heading, const LLVector2& region_wind);
 };
 
+struct IDFogLook
+{
+    bool mOn = false;
+    IDFogTier mTier = IDFogTier::Height;
+    F32 mSigma = 0.f;
+    F32 mFalloff = 1.f;
+    LLColor3 mColour = LLColor3::white;
+    bool mOwnHue = false;
+    F32 mAnisotropy = 0.f;
+    F32 mGroundZ = 0.f;
+    LLVector3 mNoise;
+};
+
+bool idWeatherFogOn();
+
 struct IDBoltSegment
 {
     LLVector3 mA, mB;
@@ -254,6 +269,7 @@ public:
     LLColor3 surfaceFlash() const { return flashLight() * 0.7f; }
     LLVector4 auroraLook() const;
     F32 auroraNight() const;
+    const IDFogLook& fogLook() const { return mFogLook; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -262,6 +278,8 @@ private:
     void refreshInEffect();
     void advanceWet(F32 dt, F64 now);
     void cleanOnArrival();
+    void updateFog(F32 dt);
+    void checkFogDefines();
 
     boost::signals2::scoped_connection mEnabledConnection;
     bool mSyncingEnabled = false;
@@ -281,6 +299,9 @@ private:
     F32 mWindScale = 1.f;
     IDThunder mThunder;
     LLVector4 mLightningLight{ 0.f, 0.f, 0.f, 0.f };
+    IDFogLook mFogLook;
+    F64 mFogDrift[2] = { 0.0, 0.0 };
+    U8 mFogDefinesAsked = 0xff;
 };
 
 #endif // ID_WEATHER_H

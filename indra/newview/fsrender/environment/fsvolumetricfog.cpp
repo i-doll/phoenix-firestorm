@@ -78,6 +78,7 @@
 #include "fsrender/core/fsshaderutil.h"
 
 #include "fsrender/environment/fsfoginterior.h"
+#include "idweatherfog.h" // <ID:Weather/>
 
 #include "fsglstream.h"
 #include "fsreversez.h"
@@ -593,8 +594,12 @@ namespace FSVolumetricFog
     {
         static LLCachedControl<bool> setting(gSavedSettings, "FSRenderVolumetricFog", false);
         static LLCachedControl<bool> height_fog(gSavedSettings, "FSRenderHeightFog", false);
-        return setting && height_fog && gGLManager.mGLVersion >= 4.3f && glBindImageTexture && glMemoryBarrier &&
-            glTexStorage3D;
+        // <ID:Weather>
+        //return setting && height_fog && gGLManager.mGLVersion >= 4.3f && glBindImageTexture && glMemoryBarrier &&
+        //    glTexStorage3D;
+        return ((setting && height_fog) || idWeatherFogWantsVolume()) && gGLManager.mGLVersion >= 4.3f &&
+            glBindImageTexture && glMemoryBarrier && glTexStorage3D;
+        // </ID:Weather>
     }
 
     void render()
@@ -715,6 +720,7 @@ namespace FSVolumetricFog
             shader.uniform4f(s_proj, sProj[0], sProj[1], sProj[2], sProj[3]);
             shader.uniform4f(s_depth, depth_params[0], depth_params[1], depth_params[2], depth_params[3]);
             shader.uniform4f(s_inject, shadowed ? 1.f : 0.f, sky, FS_VFOG_FADE_START, light_strength);
+            shader.uniform4f(s_inject, shadowed ? 1.f : 0.f, sky, FS_VFOG_FADE_START, idWeatherFogLightStrength(light_strength)); // <ID:Weather/>
             shader.uniform1i(s_light_count, (GLint)light_count);
             if (light_count > 0)
             {

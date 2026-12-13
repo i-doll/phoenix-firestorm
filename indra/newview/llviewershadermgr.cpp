@@ -42,6 +42,7 @@ extern U32 gFrameCount; // <FS:Trish/> FSRenderCreaseAO: the noise offset while 
 #include "fstaajitter.h" // <FS:Trish/> FSRenderTAATextureBias
 
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
+#include "idweatherfog.h" // <ID:Weather/>
 #include "llfeaturemanager.h"
 #include "llviewershadermgr.h"
 #include "llviewercontrol.h"
@@ -1098,6 +1099,12 @@ static bool hashShaderSources(HBXXH128& hash, const std::string& root, const std
 // when the caller should retry; each retry reverts more, so this ends.
 static bool fsRecoverFromShaderFailure(const char* phase)
 {
+    // <ID:Weather>
+    if (idWeatherFogShaderFailed())
+    {
+        return true;
+    }
+    // </ID:Weather>
     return fs_revert_shader_settings_after_failure(phase);
 }
 // </FS:Trish>
@@ -1745,6 +1752,18 @@ std::string LLViewerShaderMgr::loadBasicShaders()
         attribs["FS_VOLUMETRIC_FOG"] = "1";
     }
     // </FS:Trish>
+
+    // <ID:Weather>
+    if (idWeatherFogWanted())
+    {
+        attribs["FS_HEIGHT_FOG"] = "1";
+        attribs["ID_WEATHER_FOG"] = "1";
+        if (idWeatherFogWantsVolume())
+        {
+            attribs["FS_VOLUMETRIC_FOG"] = "1";
+        }
+    }
+    // </ID:Weather>
 
     // <FS:Trish> FSRenderAerialPerspectiveLUT: the haze pass and the forward alpha read the sky's haze from a table
     // baked once per frame (fsAerialPerspectiveF.glsl, fsaerialperspective.cpp). Needs OpenGL 4.3, from which the
@@ -6085,6 +6104,12 @@ static void fs_upload_height_fog_uniforms(LLGLSLShader& shader)
     {
         return;
     }
+    // <ID:Weather>
+    if (idWeatherFogUploadHeightFog(&shader))
+    {
+        return;
+    }
+    // </ID:Weather>
 
     static LLCachedControl<F32> density(gSavedSettings, "FSRenderHeightFogDensity", 0.003f);
     static LLCachedControl<F32> falloff(gSavedSettings, "FSRenderHeightFogFalloff", 0.02f);

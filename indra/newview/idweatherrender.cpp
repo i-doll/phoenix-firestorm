@@ -17,6 +17,7 @@
 #include "fsreversez.h"
 #include "idheadless.h"
 #include "idweather.h"
+#include "idweatherfog.h"
 #include "llagent.h"
 #include "lldrawable.h"
 #include "lldrawpoolalpha.h"
@@ -53,6 +54,8 @@
 #include <atomic>
 #include <cmath>
 #include <vector>
+
+extern bool gCubeSnapshot;
 
 namespace
 {
@@ -2314,4 +2317,71 @@ void IDWeatherRender::releaseAurora()
     mAuroraSky.release();
     mAuroraDrawn = false;
     mAuroraIdle = 0;
+}
+
+bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
+{
+    static LLStaticHashedString s_fog("fs_height_fog");
+    static LLStaticHashedString s_colour("fs_height_fog_color");
+    static LLStaticHashedString s_scatter("fs_height_fog_scatter");
+    static LLStaticHashedString s_view("id_fog_view");
+    if (!idWeatherFogOn())
+    {
+        shader->uniform4f(s_view, 0.f, 0.f, 0.f, 0.f);
+        static LLCachedControl<bool> user_fog(gSavedSettings, "FSRenderHeightFog", false);
+        if (user_fog)
+        {
+            return false;
+        }
+        shader->uniform4f(s_fog, 0.f, 0.f, 0.f, 0.f);
+        return true;
+    }
+
+    LLEnvironment& environment = LLEnvironment::instance();
+    if (!environment.getCurrentEnvironmentInstance())
+    {
+        return true;
+    }
+    const IDFogLook& look = IDWeather::instance().fogLook();
+    LLViewerCamera& camera = *LLViewerCamera::getInstance();
+    const LLVector3 eye = camera.getOrigin();
+    const bool main_view = !gCubeSnapshot && !LLPipeline::sReflectionRender;
+    shader->uniform4f(s_fog, look.mSigma, look.mFalloff, look.mGroundZ - environment.getWaterHeight(), 1.f);
+    shader->uniform4f(s_colour, look.mColour.mV[VRED], look.mColour.mV[VGREEN], look.mColour.mV[VBLUE], look.mOwnHue ? 0.f : 1.f);
+    shader->uniform2f(s_scatter, look.mAnisotropy, llmax(camera.getFar(), 64.f));
+    shader->uniform4f(s_view, eye.mV[VX], eye.mV[VY], eye.mV[VZ], main_view ? 1.f : 0.f);
+    return true;
+}
+
+bool idWeatherFogAirUniforms(LLGLSLShader* shader, bool use_fog)
+{
+    if (!idWeatherFogOn())
+    {
+        return false;
+    }
+    static LLStaticHashedString s_air_fog("fs_air_fog");
+    static LLStaticHashedString s_air_plane("fs_air_plane");
+    LLEnvironment& environment = LLEnvironment::instance();
+    if (!use_fog || !LLGLSLShader::sFSHeightFog || !environment.getCurrentEnvironmentInstance())
+    {
+        shader->uniform4f(s_air_fog, 0.f, 0.f, 0.f, 0.f);
+        shader->uniform4f(s_air_plane, 0.f, 0.f, 1.f, 0.f);
+        return true;
+    }
+    const IDFogLook& look = IDWeather::instance().fogLook();
+    const F32 base = look.mGroundZ - environment.getWaterHeight();
+    const LLVector4& water = LLDrawPoolAlpha::sWaterPlane;
+    shader->uniform4f(s_air_fog, look.mSigma, look.mFalloff, 0.f, 1.f);
+    shader->uniform4f(s_air_plane, water.mV[VX], water.mV[VY], water.mV[VZ], water.mV[VW] - base);
+    return true;
+}
+
+void idWeatherFogUploadHaze(LLGLSLShader* shader)
+{
+    if (!idWeatherFogOn())
+    {
+        return;
+    }
+    static LLStaticHashedString s_wind("fs_fog_wind");
+    shader->uniform4f(s_wind, 0.f, 0.f, 0.f, 0.f);
 }

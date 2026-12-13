@@ -9,12 +9,16 @@
 
 #include "idweather.h"
 
+#include "fsrender/environment/fsvolumetricfog.h"
 #include "idheadless.h"
 #include "idweatheraudio.h"
+#include "idweatherfog.h"
 #include "llagent.h"
 #include "llagentcamera.h"
 #include "llappviewer.h"
 #include "llframetimer.h"
+#include "llgl.h"
+#include "llglslshader.h"
 #include "lldir.h"
 #include "lldiriterator.h"
 #include "llenvironment.h"
@@ -22,6 +26,8 @@
 #include "llsdserialize.h"
 #include "llviewercontrol.h"
 #include "llviewerregion.h"
+#include "llviewershadermgr.h"
+#include "pipeline.h"
 #include "rlvactions.h"
 
 #include <algorithm>
@@ -1299,22 +1305,229 @@ void IDWeather::update()
     IDWeatherAudio::instance().update();
     mWindScale = 0.15f + 0.85f * IDWeatherAudio::instance().windOpenness();
 
-    if (!windInEffect())
+    if (windInEffect())
     {
+        const IDWeatherSettings& s = inEffect();
+        LLVector2 chosen;
+        const LLVector2* chosen_ptr = nullptr;
+        if (!s.mWindFollowRegion)
+        {
+            const F32 a = s.mWindFrom * F_PI / 180.f;
+            chosen.set(-std::sin(a), -std::cos(a));
+            chosen_ptr = &chosen;
+        }
+        const LLVector2 region(gWindVec.mV[VX], gWindVec.mV[VY]);
+        mWind.advance(dt, s.mWindMin, s.mWindMax, chosen_ptr, region);
+    }
+
+    updateFog(dt);
+    checkFogDefines();
+}
+
+namespace
+{
+    constexpr F64 FOG_DRIFT_WRAP = 3072.0;
+    constexpr F64 FOG_NOISE_PERIOD = 96.0;
+    constexpr F64 FOG_NOISE_RISE = 0.05;
+    constexpr F32 FOG_NEAR_WHITE = 0.02f;
+    constexpr U8 FOG_DEFINE_HEIGHT = 1;
+    constexpr U8 FOG_DEFINE_VOLUME = 2;
+    constexpr U8 FOG_DEFINE_WEATHER = 4;
+    constexpr U8 FOG_DEFINES_NONE = 0xff;
+
+    bool sFogShadersFailed = false;
+    bool sFogOn = false;
+
+    F64 wrapPositive(F64 v, F64 period)
+    {
+        const F64 r = std::fmod(v, period);
+        return r < 0.0 ? r + period : r;
+    }
+
+    bool nearWhite(const LLColor3& c)
+    {
+        return c.mV[VX] >= 1.f - FOG_NEAR_WHITE && c.mV[VY] >= 1.f - FOG_NEAR_WHITE && c.mV[VZ] >= 1.f - FOG_NEAR_WHITE;
+    }
+
+    LLColor3 linearColour(const LLColor3& srgb)
+    {
+        const LLColor4 c = idWeatherLinearTint(srgb, 1.f);
+        return LLColor3(c.mV[VRED], c.mV[VGREEN], c.mV[VBLUE]);
+    }
+
+    F64 utcSecondsOfDay()
+    {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        return static_cast<F64>(((ms % 86400000) + 86400000) % 86400000) / 1000.0;
+    }
+
+    const IDWeatherSettings& fogSettings()
+    {
+        if (IDWeather::instanceExists())
+        {
+            return IDWeather::instance().inEffect();
+        }
+        static const IDWeatherSettings stored = []
+        {
+            IDWeatherSettings s = fromLLSD(gSavedSettings.getLLSD("IDWeatherState"));
+            s.mEnabled = gSavedSettings.getBOOL("IDWeatherEnabled");
+            return idWeatherInEffect(s);
+        }();
+        return stored;
+    }
+
+    bool fogVolumeCaps()
+    {
+        return gGLManager.mGLVersion >= 4.3f && glBindImageTexture && glMemoryBarrier && glTexStorage3D;
+    }
+}
+
+bool idWeatherFogWanted()
+{
+    if (gIDHeadless || sFogShadersFailed)
+    {
+        return false;
+    }
+    const IDWeatherSettings& s = fogSettings();
+    return s.mEnabled && s.mFogOn;
+}
+
+bool idWeatherFogWantsVolume()
+{
+    return idWeatherFogWanted() && fogSettings().mFogTier != IDFogTier::Height && fogVolumeCaps();
+}
+
+bool idWeatherFogOn()
+{
+    return sFogOn;
+}
+
+F32 idWeatherFogLightStrength(F32 user)
+{
+    if (!sFogOn)
+    {
+        return user;
+    }
+    const IDFogTier tier = IDWeather::instance().fogLook().mTier;
+    if (tier == IDFogTier::Height)
+    {
+        return user;
+    }
+    if (tier == IDFogTier::Volume)
+    {
+        return 0.f;
+    }
+    return user > 0.f ? user : 1.f;
+}
+
+bool idWeatherFogShaderFailed()
+{
+    if (sFogShadersFailed || !LLGLSLShader::sGlobalDefines.count("ID_WEATHER_FOG"))
+    {
+        return false;
+    }
+    sFogShadersFailed = true;
+    LL_WARNS("Weather") << "Shaders failed to load with the weather fog; it stays off until the viewer restarts." << LL_ENDL;
+    return true;
+}
+
+void IDWeather::updateFog(F32 dt)
+{
+    IDFogLook& look = mFogLook;
+    sFogOn = idWeatherFogWanted();
+    if (!sFogOn)
+    {
+        look = IDFogLook();
         return;
     }
 
-    const IDWeatherSettings& s = inEffect();
-    LLVector2 chosen;
-    const LLVector2* chosen_ptr = nullptr;
-    if (!s.mWindFollowRegion)
+    const IDWeatherSettings& e = inEffect();
+    look.mOn = true;
+    look.mTier = idWeatherFogWantsVolume() ? e.mFogTier : IDFogTier::Height;
+
+    LLVector2 wind = windInEffect() ? mWind.mNow : LLVector2(gWindVec.mV[VX], gWindVec.mV[VY]);
+    if (!std::isfinite(wind.mV[VX]) || !std::isfinite(wind.mV[VY]))
     {
-        const F32 a = s.mWindFrom * F_PI / 180.f;
-        chosen.set(-std::sin(a), -std::cos(a));
-        chosen_ptr = &chosen;
+        wind.setZero();
     }
-    const LLVector2 region(gWindVec.mV[VX], gWindVec.mV[VY]);
-    mWind.advance(dt, s.mWindMin, s.mWindMax, chosen_ptr, region);
+    const F64 step = static_cast<F64>(llclamp(e.mFogDrift, 0.f, 1.f) * std::min(std::max(dt, 0.f), 0.25f));
+    for (S32 i = 0; i < 2; ++i)
+    {
+        mFogDrift[i] = wrapPositive(mFogDrift[i] + static_cast<F64>(wind.mV[i]) * step, FOG_DRIFT_WRAP);
+    }
+
+    LLEnvironment& environment = LLEnvironment::instance();
+    const F32 d = llclamp(e.mFogDensity, 0.f, 1.f);
+    F32 sigma = 0.0015f + 0.1185f * d * d;
+    if (e.mFogFromSky)
+    {
+        if (const LLSettingsSky::ptr_t sky = environment.getCurrentSky())
+        {
+            sigma *= llclamp(sqrtf(llmax(sky->getHazeDensity(), 0.f) / 0.7f), 0.5f, 2.f);
+        }
+    }
+    look.mSigma = sigma;
+    look.mFalloff = 1.f / llclamp(e.mFogHeight, 1.f, 60.f);
+
+    const LLColor3& fall = idWeatherSnowing(e) ? e.mSnowTint : e.mRainTint;
+    if (e.mFogFollowsFall && e.mEnabled && e.mPrecipitationOn && !nearWhite(fall))
+    {
+        look.mColour = linearColour(fall);
+        look.mOwnHue = true;
+    }
+    else if (!e.mFogFollowSky)
+    {
+        look.mColour = linearColour(e.mFogColour);
+        look.mOwnHue = true;
+    }
+    else
+    {
+        look.mColour = LLColor3::white;
+        look.mOwnHue = false;
+    }
+    look.mAnisotropy = llclamp(e.mFogAnisotropy, 0.f, 0.9f);
+    look.mGroundZ = environment.getCurrentEnvironmentInstance() ? environment.getWaterHeight() : 0.f;
+
+    LLVector3d corner;
+    if (const LLViewerRegion* region = gAgent.getRegion())
+    {
+        corner = region->getOriginGlobal();
+    }
+    look.mNoise.set(static_cast<F32>(wrapPositive(corner.mdV[VX], FOG_NOISE_PERIOD) - mFogDrift[0]),
+                    static_cast<F32>(wrapPositive(corner.mdV[VY], FOG_NOISE_PERIOD) - mFogDrift[1]),
+                    static_cast<F32>(-wrapPositive(utcSecondsOfDay() * FOG_NOISE_RISE, FOG_NOISE_PERIOD)));
+}
+
+void IDWeather::checkFogDefines()
+{
+    const LLGLSLShader::defines_map_t& loaded = LLGLSLShader::sGlobalDefines;
+    const bool loaded_weather = loaded.count("ID_WEATHER_FOG") != 0;
+    if (!mFogLook.mOn && !loaded_weather)
+    {
+        mFogDefinesAsked = FOG_DEFINES_NONE;
+        return;
+    }
+
+    static LLCachedControl<bool> user_fog(gSavedSettings, "FSRenderHeightFog", false);
+    const bool weather = mFogLook.mOn;
+    const bool volume = idWeatherFogWantsVolume() || (user_fog && FSVolumetricFog::wanted());
+    const U8 want = ((weather || user_fog) ? FOG_DEFINE_HEIGHT : 0) | (volume ? FOG_DEFINE_VOLUME : 0) |
+                    (weather ? FOG_DEFINE_WEATHER : 0);
+    const U8 have = (loaded.count("FS_HEIGHT_FOG") ? FOG_DEFINE_HEIGHT : 0) |
+                    (loaded.count("FS_VOLUMETRIC_FOG") ? FOG_DEFINE_VOLUME : 0) | (loaded_weather ? FOG_DEFINE_WEATHER : 0);
+    if (want == have)
+    {
+        mFogDefinesAsked = FOG_DEFINES_NONE;
+        return;
+    }
+    if (want == mFogDefinesAsked || !gPipeline.mShadersLoaded || !LLViewerShaderMgr::sInitialized ||
+        LLViewerShaderMgr::sSkipReload)
+    {
+        return;
+    }
+    mFogDefinesAsked = want;
+    handleSetShaderChanged(LLSD());
 }
 
 void IDWeather::initSingleton()
