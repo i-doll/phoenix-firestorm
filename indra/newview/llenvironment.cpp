@@ -1967,6 +1967,7 @@ void LLEnvironment::updateSettingsUniforms()
             boost(mSkyUniforms[LLGLSLShader::SG_ANY], LLShaderMgr::AMBIENT, flash * 0.7f);
             boost(mSkyUniforms[LLGLSLShader::SG_ANY], LLShaderMgr::BLUE_HORIZON, flash * 0.12f);
             boost(mSkyUniforms[LLGLSLShader::SG_SKY], LLShaderMgr::SUNLIGHT_COLOR, flash * 1.8f);
+            boost(mSkyUniforms[LLGLSLShader::SG_SKY], LLShaderMgr::MOONLIGHT_COLOR, flash * 1.8f);
             boost(mSkyUniforms[LLGLSLShader::SG_SKY], LLShaderMgr::CLOUD_COLOR, flash * 0.8f);
         }
         // </ID:Weather>

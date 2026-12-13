@@ -850,7 +850,7 @@ void IDWeatherAudio::updateThunder()
     }
 
     const F64 now = LLFrameTimer::getElapsedSeconds();
-    if (!weather.inEffect().mThunder)
+    if (!weather.inEffect().mThunder && !weather.thunder().rumbling(now))
     {
         mThunderReady = false;
     }

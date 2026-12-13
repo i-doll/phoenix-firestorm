@@ -84,7 +84,7 @@ void LLPipeline::bindShadowMaps(LLGLSLShader& shader)
 
     // <ID:Weather> Lightning on lit surfaces (zero while nothing flashes), kept out of sheltered rooms in the sun light pass
     static LLStaticHashedString s_id_flash("id_flash");
-    const LLColor3 flash = IDWeather::instance().surfaceFlash();
+    const LLColor3 flash = sImpostorRender ? LLColor3::black : IDWeather::instance().surfaceFlash();
     shader.uniform3fv(s_id_flash, 1, flash.mV);
     if (flash != LLColor3::black)
     {
