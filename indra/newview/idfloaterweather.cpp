@@ -439,7 +439,7 @@ void IDFloaterWeather::layoutGround()
     for (const WindRow& row : mWindRows)
     {
         const LLRect& rect = row.mView->getRect();
-        row.mView->setOrigin(rect.mLeft, height - (row.mTopOffset - shift) - rect.getHeight());
+        row.mView->translate(0, height - (row.mTopOffset - shift) - rect.getHeight() - rect.mBottom);
     }
 }
 
