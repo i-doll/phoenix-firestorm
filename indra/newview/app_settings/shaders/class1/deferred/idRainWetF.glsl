@@ -36,6 +36,7 @@ float ndcZFromScreenDepth(float d);
 
 float idRainWetMemory(vec3 agent);
 float idRainShelteredSlanted(vec3 agent_pos);
+float idSheltered(vec3 agent_pos);
 bool idRainSnowing();
 bool idRainPuddlesFrozen();
 float idRainTerrain(vec2 agent_xy);
@@ -59,6 +60,8 @@ uniform sampler2D id_snow_rough_map;   // rgb normal, a height, of snow broken u
 uniform sampler2D id_snow_trail_map;   // r how deep the snow is pressed, g the snow pushed aside
 uniform vec4 id_snow_trail;            // xy map corner (agent), z extent (0 = no trail), w fallen now
 uniform float id_snow_trail_kept;      // how much of the map's depth is kept since it was drawn
+uniform vec2 id_sand_level;            // x how much sand blows 0..1, y the gust 0..1
+uniform vec4 id_rain_wind;             // zw wind now (m/s)
 
 const float ID_SNOW_TILE = 1.6;
 const float ID_SNOW_GRAIN_TILE = 0.21;
@@ -395,6 +398,34 @@ vec4 idSnowCover(vec3 agent, vec3 n, vec2 q, float dist, out vec3 sn)
     return vec4(base, cover * min(tint.a, 1.0));
 }
 
+const vec3 ID_SAND_COLOUR = vec3(0.62, 0.49, 0.32);
+const float ID_SAND_REACH = 40.0;
+
+// Wisps of blowing sand running downwind over level open ground (Aurora sand_snakes): its albedo's alpha
+float idSandSnakes(vec3 agent, vec3 n, vec2 q, float dist)
+{
+    float sand = id_sand_level.x;
+    vec2 w = id_rain_wind.zw;
+    float speed = length(w);
+    if (sand <= 0.0 || speed < 1.0 || n.z < 0.7 || dist > ID_SAND_REACH || idSheltered(agent + n * 0.05) > 0.5)
+    {
+        return 0.0;
+    }
+    vec2 dir = w / speed;
+    float t = id_wet_time.x;
+    float along = dot(q, dir);
+    float across = dot(q, vec2(-dir.y, dir.x));
+    float wave = across * 1.1 + 0.6 * sin(along * 0.25);
+    float flow = along * 0.18 - t * speed * 0.0225;
+    float a = idSnowNoise(vec2(flow, wave));
+    float b = idSnowNoise(vec2(flow * 1.7 + 3.0, wave * 1.6 + 7.0));
+    float wisp = smoothstep(0.55, 0.95, a * 0.75 + b * 0.25);
+    float footprint = dist * 1.15 * id_wet_screen.w / max(abs(dot(normalize(id_wet_cam.xyz - agent), n)), 0.1);
+    float alpha = wisp * sand * (0.5 + 0.5 * id_sand_level.y) * 0.6 * (1.0 - smoothstep(18.0, 32.0, dist))
+        * (1.0 - smoothstep(0.15, 0.4, footprint));
+    return alpha < 0.003 ? 0.0 : alpha;
+}
+
 void main()
 {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -435,7 +466,8 @@ void main()
     float far = id_wet_look.y;
     float snow_far = id_snow_far.x;
     bool snow_on = snow_far > 0.0 && !idSnowHidden() && (id_wet_cover.x > 0.0 || id_wet_cover.y > 0.0) && dist <= snow_far;
-    if (dist > far && !snow_on)
+    bool sand_on = id_sand_level.x > 0.0 && dist <= ID_SAND_REACH;
+    if (dist > far && !snow_on && !sand_on)
     {
         discard;
     }
@@ -460,7 +492,7 @@ void main()
             reach = up * open * (1.0 - smoothstep(far * 0.75, far, dist));
         }
     }
-    if (reach < 0.01 && !snow_on)
+    if (reach < 0.01 && !snow_on && !sand_on)
     {
         discard;
     }
@@ -469,6 +501,7 @@ void main()
     float metal = pbr ? spec.b : 0.0;
     vec2 q = agent.xy - id_wet_anchor;
     float env = norm.b;
+    float wisps = sand_on ? idSandSnakes(agent, n, q, dist) : 0.0;
     vec3 spec_lin = pbr ? vec3(0.0) : srgb_to_linear(spec.rgb);
 
     float a = 0.0;
@@ -584,14 +617,14 @@ void main()
     vec3 sn = n;
     vec4 snow = snow_on ? idSnowCover(agent, n, q, dist, sn) : vec4(0.0);
     float shown = snow.a;
-    if (a <= 0.0 && shown <= 0.002)
+    if (a <= 0.0 && shown <= 0.002 && wisps <= 0.0)
     {
         discard;
     }
 
-    vec3 out_base = mix(mix(base, wet_base, a), snow.rgb, shown);
-    float out_rough = mix(mix(rough, wet_rough, a), 0.85, shown);
-    float out_metal = mix(mix(metal, wet_metal, a), 0.0, shown);
+    vec3 out_base = mix(mix(mix(base, wet_base, a), snow.rgb, shown), ID_SAND_COLOUR, wisps);
+    float out_rough = mix(mix(mix(rough, wet_rough, a), 0.85, shown), 0.85, wisps);
+    float out_metal = mix(mix(mix(metal, wet_metal, a), 0.0, shown), 0.0, wisps);
     vec4 out_norm = norm;
     if (puddle > 0.01 || shown > 0.002)
     {
@@ -608,8 +641,8 @@ void main()
     else
     {
         frag_data[0] = vec4(linear_to_srgb(out_base), albedo.a);
-        frag_data[1] = vec4(linear_to_srgb(mix(mix(spec_lin, wet_spec, a), vec3(0.0), shown)), 1.0 - out_rough);
-        out_norm.b = mix(mix(env, wet_env, a), 0.0, shown);
+        frag_data[1] = vec4(linear_to_srgb(mix(mix(mix(spec_lin, wet_spec, a), vec3(0.0), shown), vec3(0.0), wisps)), 1.0 - out_rough);
+        out_norm.b = mix(mix(mix(env, wet_env, a), 0.0, shown), 0.0, wisps);
     }
     frag_data[2] = out_norm;
 }

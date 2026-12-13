@@ -13,7 +13,7 @@ uniform sampler2D id_wet_map;   // the previous step
 uniform vec4 id_wet_rect;       // xy corner (agent), z extent (m), w level
 uniform vec4 id_wet_step;       // xy previous corner (agent), z dt (s) or -1 when fresh, w soak
 uniform vec4 id_rain_look;
-uniform vec4 id_wet_cover;      // x snow falling 0..1, y snow lying in the open 0..1, z flags
+uniform vec4 id_wet_cover;      // x snow (or blowing sand) building 0..1, y snow lying in the open 0..1, z flags
 
 float idShelterHeight(vec2 agent_xy);
 float idRainReachedHeight(vec2 agent_xy, float near_z);
@@ -52,7 +52,7 @@ void main()
     bool seen = top > -1.0e8 && surface > -1.0e8;
     bool snowing = id_wet_cover.x > 0.0;
     float share = seen ? 1.0 - smoothstep(0.05, 1.5, top - surface) : 1.0;
-    bool piled = !known || (wet_h < -1.0e8 && top > -1.0e8) || (snowing && falling > 0.0);
+    bool piled = !known || (wet_h < -1.0e8 && top > -1.0e8) || snowing;
     if (piled && seen && (snowing || id_wet_cover.y > 0.0 || snow_depth > 0.0))
     {
         share *= idSnowPile(xy, surface, top - surface);
@@ -88,9 +88,9 @@ void main()
     {
         amount *= exp(-dt / 120.0);
     }
-    if (snowing && falling > 0.0)
+    if (snowing)
     {
-        snow_depth += max(share - snow_depth, 0.0) * (1.0 - exp(-dt * falling / 600.0));
+        snow_depth += max(share - snow_depth, 0.0) * (1.0 - exp(-dt * id_wet_cover.x / 600.0));
         snow_depth = max(snow_depth, id_wet_cover.y * share);
     }
     else if ((flags & 1) != 0)

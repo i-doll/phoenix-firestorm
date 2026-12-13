@@ -1522,10 +1522,12 @@ void IDWeatherRender::updateWet()
 
     IDWeather& weather = IDWeather::instance();
     const IDWeatherSettings& effect = weather.inEffect();
+    const IDRainLook& look = weather.rainLook();
     const F32 snowing = weather.rainWet().mSnowRate;
-    const bool footprints = !gIDHeadless && effect.mEnabled && effect.mSnowFootprints && effect.mSnowSettles &&
+    const F32 snow_falling = look.mSnowing ? llclamp(look.mFall, 0.f, 1.f) : 0.f;
+    const bool footprints = !gIDHeadless && effect.mEnabled && effect.mSnowFootprints && weather.groundSettles() &&
                             (snowing > 0.f || weather.snowLying());
-    weather.trail().press(LLFrameTimer::getFrameDeltaTimeF32(), footprints, snowing);
+    weather.trail().press(LLFrameTimer::getFrameDeltaTimeF32(), footprints, snow_falling);
     updateTrail();
 
     const F64 now = LLFrameTimer::getElapsedSeconds();
@@ -1711,9 +1713,10 @@ bool IDWeatherRender::bindWet(LLGLSLShader& shader)
 
 bool IDWeatherRender::wetSurfacesWanted() const
 {
-    const IDRainWet& wet = IDWeather::instance().rainWet();
-    return !gIDHeadless && wet.mActive && (wet.mLevel > 0.f || snowWanted()) && mWetDrawn && mWet[mWetLatest].isComplete() &&
-           gIDRainWetProgram.isComplete() && glCopyImageSubData != nullptr;
+    const IDWeather& weather = IDWeather::instance();
+    const IDRainWet& wet = weather.rainWet();
+    return !gIDHeadless && wet.mActive && (wet.mLevel > 0.f || snowWanted() || weather.sandBlowing() > 0.f) && mWetDrawn &&
+           mWet[mWetLatest].isComplete() && gIDRainWetProgram.isComplete() && glCopyImageSubData != nullptr;
 }
 
 void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
@@ -1728,6 +1731,7 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     static LLStaticHashedString s_snow_far("id_snow_far");
     static LLStaticHashedString s_snow_sun("id_snow_sun");
     static LLStaticHashedString s_snow_tint("id_rain_tint_snow");
+    static LLStaticHashedString s_sand("id_sand_level");
     static LLCachedControl<bool> debug(gSavedSettings, "IDWeatherWetDebug", false);
 
     ViewTerms terms;
@@ -1805,7 +1809,9 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     sun.normalize();
     shader.uniform4f(s_snow_far, snow ? settings.mSnowDistance : 0.f, snow_detail ? 1.f : 0.f, 0.f, 0.f);
     shader.uniform3f(s_snow_sun, sun.mV[VX], sun.mV[VY], sun.mV[VZ]);
-    shader.uniform4fv(s_snow_tint, 1, look.mSnowTint.mV);
+    static const LLColor4 SAND_LINEAR(0.62f, 0.49f, 0.32f, 1.f);
+    shader.uniform4fv(s_snow_tint, 1, weather.lyingSand() ? SAND_LINEAR.mV : look.mSnowTint.mV);
+    shader.uniform2f(s_sand, weather.sandBlowing(), weather.weatherGust());
     bindTrail(shader, snow);
 
     pipe.mScreenTriangleVB->setBuffer();
@@ -1961,7 +1967,7 @@ namespace
 bool IDWeatherRender::snowWanted() const
 {
     const IDWeather& weather = IDWeather::instance();
-    return shelterWanted() && weather.inEffect().mSnowSettles &&
+    return shelterWanted() && weather.groundSettles() &&
            (weather.rainWet().mSnowRate > 0.f || weather.snowLying());
 }
 

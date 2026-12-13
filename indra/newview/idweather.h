@@ -252,12 +252,16 @@ public:
     const IDWeatherWind& wind() const { return mWind; }
     bool windInEffect() const;
     LLVector3 effectWind() const;
+    F32 weatherGust() const;
+    F32 sandBlowing() const;
     const IDRainLook& rainLook() const { return mRainLook; }
     F64 rainClock() const { return mRainClock; }
     const IDRainWet& rainWet() const { return mRainWet; }
     void cleanGround();
     void fillSnow();
     bool snowLying() const;
+    bool lyingSand() const { return mLyingSand; }
+    bool groundSettles() const;
     U32 groundEpoch() const { return mGroundEpoch; }
     IDWeatherTrail& trail() { return mTrail; }
     const IDWeatherTrail& trail() const { return mTrail; }
@@ -292,6 +296,7 @@ private:
     IDRainLook mRainLook;
     F64 mRainClock = 0.0;
     IDRainWet mRainWet;
+    bool mLyingSand = false;
     U32 mGroundEpoch = 0;
     IDWeatherTrail mTrail;
     bool mTeleporting = false;

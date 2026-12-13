@@ -153,7 +153,7 @@ float idRainLightAtten(float d_over_radius, float falloff)
 
 uniform sampler2D id_wet_map;     // RGBA32F: x reached height (agent z; 1e9 unknown, -1e9 assumed open), y wetness, z snow depth (0..2, 1 a full cover), w topmost surface
 uniform vec4 id_wet_rect;         // xy corner (agent), z extent (m), w level (standing water)
-uniform vec4 id_wet_cover;        // x snow falling 0..1, y snow lying in the open 0..1, z flags: 1 rain falls, 2 puddles may freeze, 8 snow hidden, 16 lying snow keeps
+uniform vec4 id_wet_cover;        // x snow (or blowing sand) building 0..1, y snow lying in the open 0..1, z flags: 1 rain falls, 2 puddles may freeze, 8 snow hidden, 16 lying snow keeps
 uniform sampler2D id_ground_map;  // R32F terrain height, agent z; <= -1e3 no ground
 uniform vec4 id_ground_rect;      // xy corner (agent), z extent (0 = none)
 

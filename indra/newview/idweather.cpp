@@ -665,6 +665,28 @@ bool IDWeather::windInEffect() const
     return s.mEnabled && s.mWindOn;
 }
 
+F32 IDWeather::weatherGust() const
+{
+    if (!windInEffect())
+    {
+        return 0.f;
+    }
+    const IDWeatherSettings& s = inEffect();
+    const F32 lo = llclamp(s.mWindMin, 0.f, 1.f);
+    const F32 hi = llclamp(s.mWindMax, 0.f, 1.f);
+    return mWind.mGust * llclamp(std::fabs(hi - lo) * 4.f, 0.f, 1.f);
+}
+
+F32 IDWeather::sandBlowing() const
+{
+    const IDWeatherSettings& s = inEffect();
+    if (!(s.mEnabled && s.mDebrisOn && s.mDebrisKind == IDDebrisKind::Sand) || mRainLook.mRain > 0.f)
+    {
+        return 0.f;
+    }
+    return llclamp(s.mDebrisDensity, 0.f, 1.f);
+}
+
 LLVector3 IDWeather::effectWind() const
 {
     return LLVector3(mWind.mNow.mV[VX], mWind.mNow.mV[VY], 0.f) * mWindScale;
@@ -1108,6 +1130,7 @@ void IDWeather::cleanGround()
     const U32 start = mRainWet.mStart;
     mRainWet = IDRainWet();
     mRainWet.mStart = start;
+    mLyingSand = false;
     ++mGroundEpoch;
 }
 
@@ -1125,6 +1148,11 @@ void IDWeather::fillSnow()
 bool IDWeather::snowLying() const
 {
     return mRainWet.mSnow > WET_DRY;
+}
+
+bool IDWeather::groundSettles() const
+{
+    return inEffect().mSnowSettles || mLyingSand;
 }
 
 void IDWeather::cleanOnArrival()
@@ -1158,14 +1186,25 @@ void IDWeather::advanceWet(F32 dt, F64 now)
     dt = std::min(std::max(dt, 0.f), 1.f);
 
     const F32 rain = llclamp(mRainLook.mRain, 0.f, 1.f);
-    const F32 snow = llclamp(mRainLook.mSnowing ? mRainLook.mFall : 0.f, 0.f, 1.f);
+    const F32 snow_falling = llclamp(mRainLook.mSnowing ? mRainLook.mFall : 0.f, 0.f, 1.f);
+    const F32 sand = sandBlowing();
+    if (sand > 0.f && snow_falling <= 0.f)
+    {
+        mLyingSand = true;
+    }
+    else if (snow_falling > 0.f || !snowLying())
+    {
+        mLyingSand = false;
+    }
+    const bool settles = groundSettles();
+    const F32 snow = std::max(snow_falling, sand * 0.35f);
     if (!w.mActive && rain <= 0.f && snow <= 0.f)
     {
         return;
     }
     const bool ice = e.mIce && e.mPuddles;
     const bool frozen = ice && rain <= 0.f && (snow > 0.f || w.mSnow > 0.05f);
-    w.mKeeps = !e.mFallMelts;
+    w.mKeeps = !e.mFallMelts || sand > 0.f;
     w.mSnowRate = snow;
 
     if (!frozen)
@@ -1201,7 +1240,7 @@ void IDWeather::advanceWet(F32 dt, F64 now)
 
     const F64 rained_at = mRainLook.mFall > 0.f ? now : w.mRainedAt;
     const bool busy = rain > 0.f || snow > 0.f || w.mActive;
-    const F32 extent = busy ? wetExtentFor(std::max(e.mPuddleDistance, e.mSnowSettles ? e.mSnowDistance : 0.f)) : wetExtentFor(0.f);
+    const F32 extent = busy ? wetExtentFor(std::max(e.mPuddleDistance, settles ? e.mSnowDistance : 0.f)) : wetExtentFor(0.f);
     const bool active = rain > 0.f || snow > 0.f || w.mSoak > WET_DRY || w.mLevel > WET_DRY || w.mSnow > WET_DRY;
     if (!active)
     {
@@ -1229,7 +1268,7 @@ void IDWeather::advanceWet(F32 dt, F64 now)
     w.mOrigin.set(std::round(at.mdV[VX] / WET_SNAP) * WET_SNAP - extent * 0.5f,
                   std::round(at.mdV[VY] / WET_SNAP) * WET_SNAP - extent * 0.5f, 0.0);
     w.mFlags = (rain > 0.f ? 1.f : 0.f) + (ice ? 2.f : 0.f)
-                + (!e.mSnowSettles ? 8.f : 0.f) + (w.mKeeps ? 16.f : 0.f);
+                + (!settles ? 8.f : 0.f) + (w.mKeeps ? 16.f : 0.f);
     w.mRainedAt = rained_at;
 }
 
