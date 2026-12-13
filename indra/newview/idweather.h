@@ -128,7 +128,7 @@ struct IDRainWet
 {
     bool mActive = false;
     LLVector3d mOrigin;
-    bool mFresh = true;
+    U32 mStart = 0;             // counts fresh starts; kept across resets
     F32 mDt = 0.f;
     F32 mExtent = 128.f;
     F32 mLevel = 0.f;

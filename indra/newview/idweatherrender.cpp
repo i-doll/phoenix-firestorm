@@ -1083,8 +1083,8 @@ bool IDWeatherRender::wetWanted() const
 
 bool IDWeatherRender::groundWanted(F64 now) const
 {
-    const F64 rained_at = IDWeather::instance().rainWet().mRainedAt;
-    return !gIDHeadless && rained_at >= 0.0 && now >= rained_at && now - rained_at < GROUND_KEEP_SECONDS;
+    const IDRainWet& wet = IDWeather::instance().rainWet();
+    return !gIDHeadless && wet.mActive && wet.mRainedAt >= 0.0 && now >= wet.mRainedAt && now - wet.mRainedAt < GROUND_KEEP_SECONDS;
 }
 
 bool IDWeatherRender::wetActive()
@@ -1143,7 +1143,7 @@ void IDWeatherRender::updateWet()
         }
     }
 
-    const bool fresh = wet.mFresh || !mWetDrawn;
+    const bool fresh = !mWetDrawn || wet.mStart != mWetStart;
     const LLVector3 origin = gAgent.getPosAgentFromGlobal(wet.mOrigin);
     const LLVector3 prev = fresh ? origin : gAgent.getPosAgentFromGlobal(mWetOrigin);
     LLRenderTarget& from = mWet[mWetLatest];
@@ -1178,6 +1178,7 @@ void IDWeatherRender::updateWet()
     mWetDrawn = true;
     mWetOrigin = wet.mOrigin;
     mWetExtent = wet.mExtent;
+    mWetStart = wet.mStart;
 }
 
 void IDWeatherRender::updateGround(F64 now)

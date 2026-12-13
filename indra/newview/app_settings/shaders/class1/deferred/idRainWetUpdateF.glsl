@@ -43,7 +43,6 @@ void main()
     }
     float falling = id_rain_look.x;
     float heavy = idRainSnowing() ? 0.0 : id_rain_look.x;
-    // near_z is not used by the shelter lookups
     float top = idRainReachedHeight(xy, 0.0);
     float surface = idShelterHeight(xy);
     if (!known)

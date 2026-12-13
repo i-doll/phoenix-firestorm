@@ -720,7 +720,9 @@ namespace
 
 void IDWeather::cleanGround()
 {
+    const U32 start = mRainWet.mStart;
     mRainWet = IDRainWet();
+    mRainWet.mStart = start;
 }
 
 void IDWeather::cleanOnArrival()
@@ -801,13 +803,18 @@ void IDWeather::advanceWet(F32 dt, F64 now)
     if (!active)
     {
         const F64 keep = rained_at;
+        const U32 start = w.mStart;
         mRainWet = IDRainWet();
         mRainWet.mRainedAt = keep;
+        mRainWet.mStart = start;
         return;
     }
 
     const LLVector3d at = gAgentCamera.getCameraPositionGlobal();
-    w.mFresh = !w.mActive || extent != w.mExtent;
+    if (!w.mActive || extent != w.mExtent)
+    {
+        ++w.mStart;
+    }
     w.mActive = true;
     w.mDt = dt;
     w.mExtent = extent;

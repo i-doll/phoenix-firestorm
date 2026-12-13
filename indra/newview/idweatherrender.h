@@ -86,6 +86,7 @@ private:
     bool mWetDrawn = false;
     LLVector3d mWetOrigin;      // global corner the latest memory was drawn at
     F32 mWetExtent = 0.f;
+    U32 mWetStart = 0;          // IDRainWet::mStart the latest memory was drawn with
     F64 mWetFailedAt = -1.0;
 
     LLRenderTarget mGround;
