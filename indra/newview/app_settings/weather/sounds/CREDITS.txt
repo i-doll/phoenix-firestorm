@@ -1,0 +1,23 @@
+Rain sound loops
+
+Source recordings (from the Aurora Viewer rain assets):
+
+- "Light Rain" by Jeffreys2, https://freesound.org/people/Jeffreys2/sounds/137022/
+  CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/)
+- "Rain Indoor Cabin (loop)" by PhilllChabbb, https://freesound.org/people/PhilllChabbb/sounds/232731/
+  CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/)
+- "Ambiance Heavy Rain Loop" by DWOBoyle, https://freesound.org/people/DWOBoyle/sounds/136971/
+  Licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/).
+  Changed: levelled, looped, and the files rain-heavy-*.ogg and rain-muffled-heavy.ogg
+  are derived from it (mono downmix and start-point rotation; low-pass filtered
+  and made quieter).
+
+Files:
+
+- rain-light-0..3.ogg: Light Rain, mono, start point rotated.
+- rain-heavy-0..3.ogg: Ambiance Heavy Rain Loop, mono, start point rotated.
+- rain-roof.ogg: Rain Indoor Cabin, unchanged apart from re-encoding.
+- rain-roof-patter.ogg: Light Rain, rotated, low-passed and made quieter.
+- rain-muffled-light.ogg, rain-muffled-heavy.ogg: low-passed and made quieter.
+
+All are 48 kHz Ogg Vorbis (quality 4), rendered by scripts/weather/make_rain_sounds.sh.

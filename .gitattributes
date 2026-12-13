@@ -18,6 +18,7 @@
 # Viewer resources
 *.db2 binary
 *.llm binary
+*.ogg binary
 *.nib binary
 *.rtf binary
 *.ttf binary

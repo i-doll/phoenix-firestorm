@@ -131,6 +131,10 @@ class ViewerManifest(LLManifest,FSViewerManifest):
                 self.path("experimental_presets")
                 # </FS:Trish>
 
+                # <ID:Weather>
+                self.path("weather")
+                # </ID:Weather>
+
                 # ... and the entire windlight directory
                 self.path("windlight")
 
