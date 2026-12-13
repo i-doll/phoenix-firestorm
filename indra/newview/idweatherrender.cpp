@@ -21,10 +21,13 @@
 #include "lldrawable.h"
 #include "lldrawpoolalpha.h"
 #include "llenvironment.h"
+#include "lldir.h"
 #include "llface.h"
 #include "llframetimer.h"
 #include "llgltfmaterial.h"
 #include "llglslshader.h"
+#include "llimagegl.h"
+#include "llimagepng.h"
 #include "llmaterial.h"
 #include "llrender.h"
 #include "llspatialpartition.h"
@@ -41,9 +44,11 @@
 #include "llvovolume.h"
 #include "llworld.h"
 #include "pipeline.h"
+#include "workqueue.h"
 
 #include "glm/gtc/type_ptr.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <vector>
 
@@ -805,6 +810,7 @@ void IDWeatherRender::release()
     releaseWet();
     releaseGround();
     releaseWetSurfaces();
+    releaseSnowTextures();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -1489,4 +1495,189 @@ void IDWeatherRender::releaseGround()
     mGroundGeneration = 0;
     mGroundBuiltAt = -1.0;
     mGroundFailedAt = -1.0;
+}
+
+struct IDSnowTextureJob
+{
+    static constexpr size_t COUNT = 3;
+    std::string mPaths[COUNT];
+    std::vector<U8> mPixels[COUNT];
+    S32 mWidth[COUNT] = {};
+    S32 mHeight[COUNT] = {};
+    bool mOk[COUNT] = {};
+    std::atomic<bool> mDone{ false };
+};
+
+namespace
+{
+    constexpr const char* SNOW_TEXTURE_FILES[IDSnowTextureJob::COUNT] = {
+        "snow-normal-height.png", "snow-color-roughness.png", "snow-rough-normal-height.png"
+    };
+    // Flat normal, height 0.5; white colour (the shader divides the colour by 0.93) and full roughness
+    constexpr U8 SNOW_STAND_IN[IDSnowTextureJob::COUNT][4] = {
+        { 128, 128, 255, 128 }, { 237, 237, 237, 255 }, { 128, 128, 255, 128 }
+    };
+
+    void decodeSnowTexture(IDSnowTextureJob& job, size_t i)
+    {
+        LLPointer<LLImagePNG> png = new LLImagePNG();
+        if (!png->load(job.mPaths[i]))
+        {
+            return;
+        }
+        LLPointer<LLImageRaw> raw = new LLImageRaw();
+        if (!png->decode(raw, 0.f) || raw->getWidth() == 0 || raw->getHeight() == 0)
+        {
+            return;
+        }
+        const S8 components = raw->getComponents();
+        if (components != 3 && components != 4)
+        {
+            return;
+        }
+        const size_t texels = (size_t)raw->getWidth() * raw->getHeight();
+        const U8* src = raw->getData();
+        std::vector<U8>& out = job.mPixels[i];
+        out.resize(texels * 4);
+        for (size_t t = 0; t < texels; ++t)
+        {
+            for (S8 c = 0; c < 4; ++c)
+            {
+                out[t * 4 + c] = c < components ? src[t * components + c] : 255;
+            }
+        }
+        job.mWidth[i] = raw->getWidth();
+        job.mHeight[i] = raw->getHeight();
+        job.mOk[i] = true;
+    }
+
+    U32 uploadSnowTexture(const U8* pixels, S32 width, S32 height, bool mips)
+    {
+        U32 name = 0;
+        glGenTextures(1, &name);
+        if (!name)
+        {
+            return 0;
+        }
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, name);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        if (mips)
+        {
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        return name;
+    }
+}
+
+bool IDWeatherRender::snowWanted() const
+{
+    const IDWeather& weather = IDWeather::instance();
+    return shelterWanted() && weather.inEffect().mSnowSettles &&
+           (weather.rainWet().mSnowRate > 0.f || weather.snowLying());
+}
+
+bool IDWeatherRender::snowTexturesReady()
+{
+    if (mSnowTexReady)
+    {
+        return true;
+    }
+
+    if (!mSnowJob)
+    {
+        LL::WorkQueue::ptr_t queue = LL::WorkQueue::getInstance("General");
+        auto job = std::make_shared<IDSnowTextureJob>();
+        for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
+        {
+            job->mPaths[i] = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, "weather", "textures", SNOW_TEXTURE_FILES[i]);
+        }
+        if (queue && queue->post([job]()
+            {
+                for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
+                {
+                    decodeSnowTexture(*job, i);
+                }
+                job->mDone.store(true, std::memory_order_release);
+            }))
+        {
+            mSnowJob = job;
+        }
+        else
+        {
+            LL_WARNS("IDWeather") << "No General work queue; snow draws without its detail textures" << LL_ENDL;
+            for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
+            {
+                mSnowTex[i] = uploadSnowTexture(SNOW_STAND_IN[i], 1, 1, false);
+            }
+            mSnowTexReady = true;
+        }
+        return mSnowTexReady;
+    }
+
+    if (!mSnowJob->mDone.load(std::memory_order_acquire))
+    {
+        return false;
+    }
+
+    std::shared_ptr<IDSnowTextureJob> job = std::move(mSnowJob);
+    for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
+    {
+        if (job->mOk[i])
+        {
+            mSnowTex[i] = uploadSnowTexture(job->mPixels[i].data(), job->mWidth[i], job->mHeight[i], true);
+        }
+        else
+        {
+            LL_WARNS("IDWeather") << "Could not load " << job->mPaths[i] << "; snow draws without that detail" << LL_ENDL;
+            mSnowTex[i] = uploadSnowTexture(SNOW_STAND_IN[i], 1, 1, false);
+        }
+    }
+    mSnowTexReady = true;
+    return true;
+}
+
+bool IDWeatherRender::bindSnowTextures(LLGLSLShader& shader)
+{
+    if (gIDHeadless || !snowTexturesReady())
+    {
+        return false;
+    }
+    const LLShaderMgr::eGLSLReservedUniforms slots[IDSnowTextureJob::COUNT] = {
+        LLShaderMgr::ID_SNOW_DETAIL_MAP, LLShaderMgr::ID_SNOW_COLOR_MAP, LLShaderMgr::ID_SNOW_ROUGH_MAP
+    };
+    for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
+    {
+        const S32 channel = shader.enableTexture(slots[i], LLTexUnit::TT_TEXTURE);
+        if (channel > -1)
+        {
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mSnowTex[i], true);
+        }
+    }
+    return true;
+}
+
+void IDWeatherRender::unbindSnowTextures(LLGLSLShader& shader)
+{
+    shader.unbindTexture(LLShaderMgr::ID_SNOW_DETAIL_MAP);
+    shader.unbindTexture(LLShaderMgr::ID_SNOW_COLOR_MAP);
+    shader.unbindTexture(LLShaderMgr::ID_SNOW_ROUGH_MAP);
+}
+
+void IDWeatherRender::releaseSnowTextures()
+{
+    mSnowJob.reset();
+    for (U32& name : mSnowTex)
+    {
+        if (name)
+        {
+            LLImageGL::deleteTextures(1, &name);
+            name = 0;
+        }
+    }
+    mSnowTexReady = false;
 }

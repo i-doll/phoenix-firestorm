@@ -428,6 +428,11 @@ public:
         ID_RAIN_SCENE_MAP,                  //  "id_rain_scene_map" <ID:Weather/>
         ID_WET_MAP,                         //  "id_wet_map" <ID:Weather/>
         ID_GROUND_MAP,                      //  "id_ground_map" <ID:Weather/>
+        ID_SNOW_DETAIL_MAP,                 //  "id_snow_detail_map" <ID:Weather/>
+        ID_SNOW_COLOR_MAP,                  //  "id_snow_color_map" <ID:Weather/>
+        ID_SNOW_ROUGH_MAP,                  //  "id_snow_rough_map" <ID:Weather/>
+        ID_SNOW_TRAIL_MAP,                  //  "id_snow_trail_map" <ID:Weather/>
+        ID_SNOW_PRINTS_MAP,                 //  "id_snow_prints_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;
