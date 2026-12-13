@@ -53,6 +53,7 @@ private:
     void onLullsChanged();
     void onGustsChanged();
     void onTintChanged();
+    void onFogColourChanged();
     void editFloat(F32 v, F32 IDWeatherSettings::* field);
 
     std::string compassPoint(F32 degrees) const;
@@ -60,6 +61,7 @@ private:
     std::string amountWord(bool snow, F32 amount) const;
     std::string flakeWord(F32 size) const;
     std::string thunderWord(F32 level) const;
+    std::string fogWord(F32 level) const;
 
     LLTextBox*          mSummaryText = nullptr;
     LLCheckBoxCtrl*     mEnabledCheck = nullptr;
@@ -120,6 +122,20 @@ private:
     LLSliderCtrl*       mAuroraHeightSlider = nullptr;
     LLTextBox*          mAuroraHeightWord = nullptr;
     LLComboBox*         mAuroraColoursCombo = nullptr;
+    LLCheckBoxCtrl*     mFogCheck = nullptr;
+    LLComboBox*         mFogTierCombo = nullptr;
+    LLSliderCtrl*       mFogDensitySlider = nullptr;
+    LLTextBox*          mFogDensityWord = nullptr;
+    LLSliderCtrl*       mFogHeightSlider = nullptr;
+    LLTextBox*          mFogHeightWord = nullptr;
+    LLSliderCtrl*       mFogDriftSlider = nullptr;
+    LLTextBox*          mFogDriftWord = nullptr;
+    LLSliderCtrl*       mFogGlowSlider = nullptr;
+    LLTextBox*          mFogGlowWord = nullptr;
+    LLCheckBoxCtrl*     mFogFromSkyCheck = nullptr;
+    LLCheckBoxCtrl*     mFogFollowSkyCheck = nullptr;
+    LLColorSwatchCtrl*  mFogColourSwatch = nullptr;
+    LLCheckBoxCtrl*     mFogFollowsFallCheck = nullptr;
     LLPanel*            mWeatherPanel = nullptr;
 
     struct WindRow

@@ -44,12 +44,30 @@ namespace
     constexpr F32 DIRECTION_STEP = 5.f;
     constexpr S32 SNOW_ROWS_H = 52;
     constexpr F32 FOOTPRINTS_REACH_STEP = 8.f;
+    constexpr F32 FOG_HEIGHT_MIN = 1.f;
+    constexpr F32 FOG_HEIGHT_MAX = 60.f;
+    constexpr F32 FOG_ANISOTROPY_MAX = 0.9f;
+
+    F32 fogHeightMetres(F32 slider)
+    {
+        return std::exp(lerp(std::log(FOG_HEIGHT_MIN), std::log(FOG_HEIGHT_MAX), llclamp(slider, 0.f, 1.f)));
+    }
+
+    F32 fogHeightSlider(F32 metres)
+    {
+        const F32 lo = std::log(FOG_HEIGHT_MIN);
+        return llclamp((std::log(llclamp(metres, FOG_HEIGHT_MIN, FOG_HEIGHT_MAX)) - lo) / (std::log(FOG_HEIGHT_MAX) - lo), 0.f, 1.f);
+    }
+
     const char* const WIND_ROWS[] = { "wind_check", "follow_check", "wind_north_label", "wind_dial",
                                       "wind_summary", "lulls_slider", "lulls_word", "gusts_slider",
                                       "gusts_word", "from_slider", "thunder_label", "thunder_check",
                                       "thunder_frequency_slider", "thunder_frequency_word", "thunder_snow_note",
                                       "aurora_label", "aurora_check", "aurora_intensity_slider", "aurora_intensity_word", "aurora_north_label", "aurora_dial",
-                                      "aurora_direction_word", "aurora_height_slider", "aurora_height_word", "aurora_colours_label", "aurora_colours_combo", "aurora_note" };
+                                      "aurora_direction_word", "aurora_height_slider", "aurora_height_word", "aurora_colours_label", "aurora_colours_combo", "aurora_note",
+                                      "fog_label", "fog_check", "fog_tier_label", "fog_tier_combo", "fog_density_slider", "fog_density_word",
+                                      "fog_height_slider", "fog_height_word", "fog_drift_slider", "fog_drift_word", "fog_glow_slider", "fog_glow_word",
+                                      "fog_from_sky_check", "fog_follow_sky_check", "fog_colour_swatch", "fog_follows_fall_check" };
 
     F32 snapDirection(F32 degrees)
     {
@@ -124,6 +142,20 @@ bool IDFloaterWeather::postBuild()
     mAuroraHeightSlider = getChild<LLSliderCtrl>("aurora_height_slider");
     mAuroraHeightWord = getChild<LLTextBox>("aurora_height_word");
     mAuroraColoursCombo = getChild<LLComboBox>("aurora_colours_combo");
+    mFogCheck = getChild<LLCheckBoxCtrl>("fog_check");
+    mFogTierCombo = getChild<LLComboBox>("fog_tier_combo");
+    mFogDensitySlider = getChild<LLSliderCtrl>("fog_density_slider");
+    mFogDensityWord = getChild<LLTextBox>("fog_density_word");
+    mFogHeightSlider = getChild<LLSliderCtrl>("fog_height_slider");
+    mFogHeightWord = getChild<LLTextBox>("fog_height_word");
+    mFogDriftSlider = getChild<LLSliderCtrl>("fog_drift_slider");
+    mFogDriftWord = getChild<LLTextBox>("fog_drift_word");
+    mFogGlowSlider = getChild<LLSliderCtrl>("fog_glow_slider");
+    mFogGlowWord = getChild<LLTextBox>("fog_glow_word");
+    mFogFromSkyCheck = getChild<LLCheckBoxCtrl>("fog_from_sky_check");
+    mFogFollowSkyCheck = getChild<LLCheckBoxCtrl>("fog_follow_sky_check");
+    mFogColourSwatch = getChild<LLColorSwatchCtrl>("fog_colour_swatch");
+    mFogFollowsFallCheck = getChild<LLCheckBoxCtrl>("fog_follows_fall_check");
     mWeatherPanel = getChild<LLPanel>("weather_panel");
 
     mPanelHeight = mWeatherPanel->getRect().getHeight();
@@ -286,6 +318,49 @@ bool IDFloaterWeather::postBuild()
         edit([index](IDWeatherSettings& s) { s.mAuroraColours = static_cast<IDAuroraColours>(index); });
     });
 
+    mFogCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mFogCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mFogOn = on; });
+    });
+    mFogTierCombo->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const S32 index = llclamp(mFogTierCombo->getCurrentIndex(), 0, 2);
+        edit([index](IDWeatherSettings& s) { s.mFogTier = static_cast<IDFogTier>(index); });
+    });
+    mFogDensitySlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mFogDensitySlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mFogDensity);
+    });
+    mFogHeightSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(fogHeightMetres(mFogHeightSlider->getValueF32()), &IDWeatherSettings::mFogHeight);
+    });
+    mFogDriftSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mFogDriftSlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mFogDrift);
+    });
+    mFogGlowSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mFogGlowSlider->getValueF32(), 0.f, FOG_ANISOTROPY_MAX), &IDWeatherSettings::mFogAnisotropy);
+    });
+    mFogFromSkyCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mFogFromSkyCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mFogFromSky = on; });
+    });
+    mFogFollowSkyCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mFogFollowSkyCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mFogFollowSky = on; });
+    });
+    mFogColourSwatch->setCommitCallback([this](LLUICtrl*, const LLSD&) { onFogColourChanged(); });
+    mFogFollowsFallCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mFogFollowsFallCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mFogFollowsFall = on; });
+    });
+
     mStateConnection = IDWeather::instance().mChanged.connect([this]() { refreshFromState(); });
 
     refreshSaved();
@@ -406,6 +481,21 @@ void IDFloaterWeather::refreshFromState()
     mAuroraHeightWord->setText(llformat("%d %%", static_cast<S32>(std::lround(s.mAuroraHeight * 100.f))));
     mAuroraColoursCombo->setCurrentByIndex(static_cast<S32>(s.mAuroraColours));
 
+    mFogCheck->setValue(s.mFogOn);
+    mFogTierCombo->setCurrentByIndex(static_cast<S32>(s.mFogTier));
+    mFogDensitySlider->setValue(s.mFogDensity);
+    mFogDensityWord->setText(fogWord(s.mFogDensity));
+    mFogHeightSlider->setValue(fogHeightSlider(s.mFogHeight));
+    mFogHeightWord->setText(llformat("%d m", static_cast<S32>(std::lround(s.mFogHeight))));
+    mFogDriftSlider->setValue(s.mFogDrift);
+    mFogDriftWord->setText(llformat("%d %%", static_cast<S32>(std::lround(s.mFogDrift * 100.f))));
+    mFogGlowSlider->setValue(s.mFogAnisotropy);
+    mFogGlowWord->setText(llformat("%d %%", static_cast<S32>(std::lround(s.mFogAnisotropy / FOG_ANISOTROPY_MAX * 100.f))));
+    mFogFromSkyCheck->setValue(s.mFogFromSky);
+    mFogFollowSkyCheck->setValue(s.mFogFollowSky);
+    mFogColourSwatch->set(LLColor4(s.mFogColour, 1.f));
+    mFogFollowsFallCheck->setValue(s.mFogFollowsFall);
+
     mSnowSizeSlider->setVisible(mSnowing);
     mSnowSizeWord->setVisible(mSnowing);
     mThicknessSlider->setVisible(!mSnowing);
@@ -475,6 +565,16 @@ void IDFloaterWeather::updateEnabled()
     mAuroraDial->setEnabled(aurora);
     mAuroraHeightSlider->setEnabled(aurora);
     mAuroraColoursCombo->setEnabled(aurora);
+    mFogCheck->setEnabled(editable && s.mEnabled);
+    const bool fog = editable && s.mEnabled && s.mFogOn;
+    for (LLUICtrl* ctrl : { static_cast<LLUICtrl*>(mFogTierCombo), static_cast<LLUICtrl*>(mFogDensitySlider),
+                            static_cast<LLUICtrl*>(mFogHeightSlider), static_cast<LLUICtrl*>(mFogDriftSlider),
+                            static_cast<LLUICtrl*>(mFogGlowSlider), static_cast<LLUICtrl*>(mFogFromSkyCheck),
+                            static_cast<LLUICtrl*>(mFogFollowSkyCheck), static_cast<LLUICtrl*>(mFogFollowsFallCheck) })
+    {
+        ctrl->setEnabled(fog);
+    }
+    mFogColourSwatch->setEnabled(fog && !s.mFogFollowSky);
 }
 
 void IDFloaterWeather::layoutGround()
@@ -532,6 +632,11 @@ std::string IDFloaterWeather::flakeWord(F32 size) const
 std::string IDFloaterWeather::thunderWord(F32 level) const
 {
     return getString(level < 0.25f ? "thunder_seldom" : level < 0.7f ? "thunder_pace" : "thunder_often");
+}
+
+std::string IDFloaterWeather::fogWord(F32 level) const
+{
+    return getString(level < 0.2f ? "fog_mist" : level < 0.5f ? "fog_light" : level < 0.8f ? "fog_thick" : "fog_soup");
 }
 
 std::string IDFloaterWeather::windWord(F32 level) const
@@ -690,6 +795,13 @@ void IDFloaterWeather::onGustsChanged()
 void IDFloaterWeather::editFloat(F32 v, F32 IDWeatherSettings::* field)
 {
     edit([v, field](IDWeatherSettings& s) { s.*field = v; });
+}
+
+void IDFloaterWeather::onFogColourChanged()
+{
+    const LLColor4& c = mFogColourSwatch->get();
+    const LLColor3 colour(c.mV[VRED], c.mV[VGREEN], c.mV[VBLUE]);
+    edit([colour](IDWeatherSettings& s) { s.mFogColour = colour; });
 }
 
 void IDFloaterWeather::onTintChanged()
