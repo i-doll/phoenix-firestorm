@@ -1458,8 +1458,7 @@ bool IDWeatherRender::bindWaterRain(LLGLSLShader& shader)
     bindWetTime(shader);
     bindRainLook(shader);
     shader.uniform2f(s_anchor, terms.mAnchorAgent.mV[VX], terms.mAnchorAgent.mV[VY]);
-    bindShelter(shader);
-    return true;
+    return bindShelter(shader);
 }
 
 void IDWeatherRender::releaseWetSurfaces()
