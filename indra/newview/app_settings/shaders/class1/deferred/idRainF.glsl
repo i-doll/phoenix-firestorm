@@ -28,14 +28,10 @@ uniform vec4 id_rain_tint_rain;         // linear rgb, opacity
 uniform vec4 id_rain_tint_snow;
 uniform vec4 id_rain_style;             // x liquid thickness, y fall speed, z flutter
 uniform float id_rain_soft;             // how far (m) a drop fades into what is behind it
-uniform vec4 id_rain_light_pos[8];      // agent xyz, radius
-uniform vec4 id_rain_light_col[8];      // linear rgb, falloff
-uniform int id_rain_light_count;
 uniform int id_rain_mask;              // 1: only where a drop covers the pixel, for FSR's mask
 
 bool idRainSnowing();
 float idRainShelteredSlanted(vec3 agent_pos);
-float idRainLightAtten(float d_over_radius, float falloff);
 bool isFarDepth(float d);
 float ndcZFromScreenDepth(float d);
 
@@ -52,38 +48,9 @@ struct IDRainSky
 IDRainSky idRainSkyAt(vec3 agent);
 vec3 idRainFog(IDRainSky s, vec3 c);
 vec3 idRainSkyColor(vec3 dir_agent);
-
-// The sky on the horizon behind the drop (Aurora's sky_horizon)
-vec3 idRainHorizon(vec3 view)
-{
-    vec3 away = vec3(-view.xy, 0.0);
-    return idRainSkyColor(dot(away.xy, away.xy) > 1e-6 ? away : vec3(1.0, 0.0, 0.0));
-}
-
-// Aurora's sky_zenith * 0.55 + sky_horizon * 0.45
-vec3 idRainSkyLight(vec3 horizon)
-{
-    return idRainSkyColor(vec3(0.0, 0.0, 1.0)) * 0.55 + horizon * 0.45;
-}
-
-vec3 idRainLamps(vec3 world, vec3 view)
-{
-    vec3 sum = vec3(0.0);
-    for (int i = 0; i < id_rain_light_count; ++i)
-    {
-        vec3 to_l = id_rain_light_pos[i].xyz - world;
-        float dist = length(to_l);
-        float radius = id_rain_light_pos[i].w;
-        if (dist >= radius)
-        {
-            continue;
-        }
-        float atten = idRainLightAtten(dist / radius, id_rain_light_col[i].w);
-        float behind = max(dot(-view, to_l / max(dist, 1e-4)), 0.0);
-        sum += id_rain_light_col[i].rgb * atten * (0.06 + pow(behind, 8.0) * 1.1);
-    }
-    return sum;
-}
+vec3 idRainHorizon(vec3 view);
+vec3 idRainSkyLight(vec3 horizon);
+vec3 idRainLamps(vec3 world, vec3 view);
 
 // The fade into what is behind: 1 where nothing was drawn
 float idRainSoftFade(vec3 world, vec3 cam, float soft)

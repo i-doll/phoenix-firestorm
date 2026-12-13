@@ -720,6 +720,22 @@ namespace
     FSFrameHooks::Registration sDebris(FSFramePoint::AfterShadows, 15, "ID Weather Debris", FTM_ID_WEATHER_DEBRIS,
                                        [](FSFrameHookContext&) { IDWeatherRender::instance().updateDebris(); }, &debris_active);
 
+    // idWeatherDebrisV.glsl's layout binding for the pool, read as a buffer texture during the draw only
+    constexpr GLuint DEBRIS_POOL_UNIT = 57;
+    constexpr U32 DEBRIS_VERTICES = 12;
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_DEBRIS_DRAW("ID Weather Debris Draw");
+
+    bool debris_draw_active()
+    {
+        return IDWeatherRender::instance().debrisActive() && gIDDebrisProgram.isComplete();
+    }
+
+    // After the lightning, before the rain, so the rain's copy of the scene holds the debris
+    FSFrameHooks::Registration sDebrisDraw(FSFramePoint::PostHDRScene, -55, "ID Weather Debris Draw", FTM_ID_WEATHER_DEBRIS_DRAW,
+                                           [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderDebris(ctx.mPipe); },
+                                           &debris_draw_active, true);
+
     // The trail map: 2048 texels over the footprints' reach, its corner snapped to 32 texels
     constexpr U32 TRAIL_SIZE = 2048;
     constexpr F32 TRAIL_SNAP_TEXELS = 32.f;
@@ -807,21 +823,62 @@ namespace
         shader.uniform4f(s_time, clock, liquid, (F32)look.mQuality, 0.f);
     }
 
-    // Six vertices for instanced quads whose shaders place the corners themselves
-    LLPointer<LLVertexBuffer> quadVertices()
+    // Zero vertices for instanced quads whose shaders place the corners themselves
+    LLPointer<LLVertexBuffer> quadVertices(U32 count = 6)
     {
         LLPointer<LLVertexBuffer> vb = new LLVertexBuffer(LLVertexBuffer::MAP_VERTEX);
         LLStrider<LLVector3> pos;
-        if (!vb->allocateBuffer(6, 0) || !vb->getVertexStrider(pos))
+        if (!vb->allocateBuffer(count, 0) || !vb->getVertexStrider(pos))
         {
             return nullptr;
         }
-        for (U32 i = 0; i < 6; ++i)
+        for (U32 i = 0; i < count; ++i)
         {
             *pos++ = LLVector3::zero;
         }
         vb->unmapBuffer();
         return vb;
+    }
+
+    // The nearest point lights (agent xyz and radius; linear colour and falloff) for idRainLamps. Returns how many.
+    S32 gatherRainLights(LLPipeline& pipe, F32 (&light_pos)[RAIN_MAX_LIGHTS * 4], F32 (&light_col)[RAIN_MAX_LIGHTS * 4])
+    {
+        S32 light_count = 0;
+        static std::vector<LLDrawable*> nearby;
+        pipe.fsGetNearbyLights(nearby);
+        for (LLDrawable* drawable : nearby)
+        {
+            if (light_count >= (S32)RAIN_MAX_LIGHTS)
+            {
+                break;
+            }
+            LLVOVolume* volume = (drawable && !drawable->isDead()) ? drawable->getVOVolume() : nullptr;
+            // Point lights only: Aurora leaves the projectors out
+            if (!volume || volume->isLightSpotlight() || (volume->isAttachment() && !LLPipeline::sRenderAttachedLights))
+            {
+                continue;
+            }
+            // The reach the deferred light passes give it
+            const F32 radius = volume->getLightRadius() * 1.5f;
+            const LLColor3 color = volume->getLightLinearColor();
+            if (radius <= 0.001f || color.magVecSquared() < 0.001f)
+            {
+                continue;
+            }
+            const LLVector3 pos = volume->getRenderPosition();
+            F32* p = light_pos + light_count * 4;
+            F32* c = light_col + light_count * 4;
+            p[0] = pos.mV[VX];
+            p[1] = pos.mV[VY];
+            p[2] = pos.mV[VZ];
+            p[3] = radius;
+            c[0] = color.mV[VRED];
+            c[1] = color.mV[VGREEN];
+            c[2] = color.mV[VBLUE];
+            c[3] = volume->getLightFalloff(RAIN_LIGHT_FALLOFF);
+            ++light_count;
+        }
+        return light_count;
     }
 }
 
@@ -1225,41 +1282,7 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
 
     F32 light_pos[RAIN_MAX_LIGHTS * 4] = {};
     F32 light_col[RAIN_MAX_LIGHTS * 4] = {};
-    S32 light_count = 0;
-    static std::vector<LLDrawable*> nearby;
-    pipe.fsGetNearbyLights(nearby);
-    for (LLDrawable* drawable : nearby)
-    {
-        if (light_count >= (S32)RAIN_MAX_LIGHTS)
-        {
-            break;
-        }
-        LLVOVolume* volume = (drawable && !drawable->isDead()) ? drawable->getVOVolume() : nullptr;
-        // Point lights only: Aurora leaves the projectors out
-        if (!volume || volume->isLightSpotlight() || (volume->isAttachment() && !LLPipeline::sRenderAttachedLights))
-        {
-            continue;
-        }
-        // The reach the deferred light passes give it
-        const F32 radius = volume->getLightRadius() * 1.5f;
-        const LLColor3 color = volume->getLightLinearColor();
-        if (radius <= 0.001f || color.magVecSquared() < 0.001f)
-        {
-            continue;
-        }
-        const LLVector3 pos = volume->getRenderPosition();
-        F32* p = light_pos + light_count * 4;
-        F32* c = light_col + light_count * 4;
-        p[0] = pos.mV[VX];
-        p[1] = pos.mV[VY];
-        p[2] = pos.mV[VZ];
-        p[3] = radius;
-        c[0] = color.mV[VRED];
-        c[1] = color.mV[VGREEN];
-        c[2] = color.mV[VBLUE];
-        c[3] = volume->getLightFalloff(RAIN_LIGHT_FALLOFF);
-        ++light_count;
-    }
+    const S32 light_count = gatherRainLights(pipe, light_pos, light_col);
 
     gGL.flush();
     LLGLDepthTest depth(GL_FALSE, GL_FALSE);
@@ -3155,6 +3178,108 @@ void IDWeatherRender::updateDebris()
     mDebrisStepFrame = frame;
 }
 
+void IDWeatherRender::renderDebris(LLPipeline& pipe)
+{
+    static LLStaticHashedString s_view_proj("id_debris_view_proj");
+    static LLStaticHashedString s_pixel("id_debris_pixel");
+    static LLStaticHashedString s_mask("id_debris_mask");
+    static LLStaticHashedString s_light_pos("id_rain_light_pos");
+    static LLStaticHashedString s_light_col("id_rain_light_col");
+    static LLStaticHashedString s_light_count("id_rain_light_count");
+
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    LLRenderTarget& screen = pipe.mRT->screen;
+    if (!camera || !mDebrisBuffer || !mDebrisPool || !screen.isComplete() || !pipe.mRT->deferredScreen.getDepth() ||
+        camera->mProj[1][1] <= 0.f)
+    {
+        return;
+    }
+    if (mDebrisVB.isNull())
+    {
+        mDebrisVB = quadVertices(DEBRIS_VERTICES);
+        if (mDebrisVB.isNull())
+        {
+            LL_WARNS_ONCE("IDWeather") << "Weather debris: its vertex buffer could not be allocated, no debris shows" << LL_ENDL;
+            return;
+        }
+    }
+    if (!mDebrisTex)
+    {
+        glGenTextures(1, &mDebrisTex);
+        if (!mDebrisTex)
+        {
+            return;
+        }
+    }
+    glActiveTexture(GL_TEXTURE0 + DEBRIS_POOL_UNIT);
+    glBindTexture(GL_TEXTURE_BUFFER, mDebrisTex);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32UI, mDebrisBuffer);
+    glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
+
+    // FSR takes the scene jittered, and the debris with it
+    const bool fsr = FSFSR::frameActive();
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    if (fsr)
+    {
+        FSFrameData::viewJitter(jitter_x, jitter_y);
+    }
+    const glm::mat4 view_proj =
+        glm::mat4(FSFrameData::jittered(glm::dmat4(FSReverseZ::rasterProjection(camera->mProj)), jitter_x, jitter_y)) *
+        camera->mView;
+    const U32 width = screen.getWidth();
+    const U32 height = screen.getHeight();
+    const F32 pixel = 2.f / (camera->mProj[1][1] * (F32)height);
+
+    F32 light_pos[RAIN_MAX_LIGHTS * 4] = {};
+    F32 light_col[RAIN_MAX_LIGHTS * 4] = {};
+    const S32 light_count = gatherRainLights(pipe, light_pos, light_col);
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLEnable blend(GL_BLEND);
+
+    auto draw = [&](bool mask)
+    {
+        LLGLSLShader& shader = gIDDebrisProgram;
+        pipe.bindDeferredShader(shader);
+        bindRainCommon(shader, pipe, fsr);
+        shader.uniform1i(s_mask, mask ? 1 : 0);
+        shader.uniformMatrix4fv(s_view_proj, 1, GL_FALSE, glm::value_ptr(view_proj));
+        shader.uniform1f(s_pixel, pixel);
+        shader.uniform4fv(s_light_pos, RAIN_MAX_LIGHTS, light_pos);
+        shader.uniform4fv(s_light_col, RAIN_MAX_LIGHTS, light_col);
+        shader.uniform1i(s_light_count, light_count);
+
+        mDebrisVB->setBuffer();
+        gGL.syncMatrices();
+        glDrawArraysInstanced(GL_TRIANGLES, 0, DEBRIS_VERTICES, mDebrisPool);
+
+        pipe.unbindDeferredShader(shader);
+    };
+
+    screen.bindTarget();
+    gGL.setColorMask(true, true);
+    gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE_MINUS_SOURCE_ALPHA, LLRender::BF_ZERO, LLRender::BF_ONE_MINUS_SOURCE_ALPHA);
+    draw(false);
+    screen.flush();
+
+    // FSR's history holds no debris where it flies this frame: marked, it shows this frame there
+    if (LLRenderTarget* mask = fsr ? FSFSR::idMovingMask(width, height) : nullptr)
+    {
+        mask->bindTarget();
+        gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
+        glBlendEquationSeparate(GL_MAX, GL_MAX);
+        draw(true);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        mask->flush();
+    }
+
+    bindFogUnit(DEBRIS_POOL_UNIT, 0, GL_TEXTURE_BUFFER);
+    gGL.setSceneBlendType(LLRender::BT_ALPHA);
+}
+
 void IDWeatherRender::releaseDebris()
 {
     if (mDebrisBuffer)
@@ -3162,6 +3287,12 @@ void IDWeatherRender::releaseDebris()
         glDeleteBuffers(1, &mDebrisBuffer);
         mDebrisBuffer = 0;
     }
+    if (mDebrisTex)
+    {
+        glDeleteTextures(1, &mDebrisTex);
+        mDebrisTex = 0;
+    }
+    mDebrisVB = nullptr;
     if (mDebrisProgram)
     {
         glDeleteProgram(mDebrisProgram);

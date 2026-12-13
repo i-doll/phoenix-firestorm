@@ -111,13 +111,14 @@ public:
     void fogFlowRect(LLVector4& origin_cell, LLVector4& dims) const;
 
     // Leaves, sand, paper, embers or dust on the wind, while debris is on: a pool of particles in a shader storage buffer,
-    // stepped once a frame on the GPU after the shelter map, which they land on and stop against. Emptied on a kind or region
-    // change. Kept but not stepped or drawn while the camera is under water: debrisWanted() keeps the pool, debrisActive() says
-    // whether to step and draw it this frame. debrisBuffer() is 0 without a pool; debrisLook() gives the kind, the step's frame
-    // number, the pool and the flags.
+    // stepped once a frame on the GPU after the shelter map, which they land on and stop against, and drawn over the lit scene
+    // before the rain. Emptied on a kind or region change. Kept but not stepped or drawn while the camera is under water:
+    // debrisWanted() keeps the pool, debrisActive() says whether to step and draw it this frame. debrisBuffer() is 0 without a
+    // pool; debrisLook() gives the kind, the step's frame number, the pool and the flags.
     bool debrisWanted() const;
     bool debrisActive() const;
     void updateDebris();
+    void renderDebris(LLPipeline& pipe);
     void releaseDebris();
     GLuint debrisBuffer() const { return mDebrisBuffer; }
     U32 debrisPool() const { return mDebrisPool; }
@@ -262,6 +263,8 @@ private:
     U32 mDebrisBuffer = 0;      // the pool, four vec4 a particle (idWeatherDebrisC.glsl)
     U32 mDebrisPool = 0;
     U32 mDebrisProgram = 0;
+    U32 mDebrisTex = 0;         // the pool as an RGBA32UI buffer texture, for the draw
+    LLPointer<LLVertexBuffer> mDebrisVB;
     S32 mDebrisUniforms[6] = {};
     U32 mDebrisKind = 0;        // the kind the pool holds
     U32 mDebrisFrame = 0;

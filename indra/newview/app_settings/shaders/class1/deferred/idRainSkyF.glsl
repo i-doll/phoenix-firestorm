@@ -1,6 +1,6 @@
 /**
  * @file class1/deferred/idRainSkyF.glsl
- * @brief <ID> Weather: the sky's light and fog at a point, for the rain and snow shaders.
+ * @brief <ID> Weather: the sky's light, the lamps and the fog at a point, for the rain, snow and debris shaders.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -94,4 +94,42 @@ vec3 idRainSkyColor(vec3 dir_agent)
     vec3 below = blue_horizon * blue_weight * (sunlight + ambient) + haze_horizon * haze_weight * (sunlight * haze_glow + ambient);
     color += (below - color) * (1.0 - sqrt(sqrt(combined_haze)));
     return srgb_to_linear(clamp(color * 2.0, vec3(0.0), vec3(5.0))) * sky_hdr_scale;
+}
+
+uniform vec4 id_rain_light_pos[8];      // agent xyz, radius
+uniform vec4 id_rain_light_col[8];      // linear rgb, falloff
+uniform int id_rain_light_count;
+
+float idRainLightAtten(float d_over_radius, float falloff);
+
+// The sky on the horizon behind the drop (Aurora's sky_horizon)
+vec3 idRainHorizon(vec3 view)
+{
+    vec3 away = vec3(-view.xy, 0.0);
+    return idRainSkyColor(dot(away.xy, away.xy) > 1e-6 ? away : vec3(1.0, 0.0, 0.0));
+}
+
+// Aurora's sky_zenith * 0.55 + sky_horizon * 0.45
+vec3 idRainSkyLight(vec3 horizon)
+{
+    return idRainSkyColor(vec3(0.0, 0.0, 1.0)) * 0.55 + horizon * 0.45;
+}
+
+vec3 idRainLamps(vec3 world, vec3 view)
+{
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < id_rain_light_count; ++i)
+    {
+        vec3 to_l = id_rain_light_pos[i].xyz - world;
+        float dist = length(to_l);
+        float radius = id_rain_light_pos[i].w;
+        if (dist >= radius)
+        {
+            continue;
+        }
+        float atten = idRainLightAtten(dist / radius, id_rain_light_col[i].w);
+        float behind = max(dot(-view, to_l / max(dist, 1e-4)), 0.0);
+        sum += id_rain_light_col[i].rgb * atten * (0.06 + pow(behind, 8.0) * 1.1);
+    }
+    return sum;
 }

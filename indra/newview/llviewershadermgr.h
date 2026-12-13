@@ -329,6 +329,7 @@ extern LLGLSLShader         gIDRainSplashProgram;
 extern LLGLSLShader         gIDRainFarProgram;
 extern LLGLSLShader         gIDRainWetUpdateProgram;
 extern LLGLSLShader         gIDRainWetProgram;
+extern LLGLSLShader         gIDDebrisProgram;
 extern LLGLSLShader         gIDSnowPrintProgram;
 extern LLGLSLShader         gIDLightningProgram;
 extern LLGLSLShader         gIDAuroraFieldProgram;
