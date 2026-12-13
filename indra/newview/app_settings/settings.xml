@@ -29708,7 +29708,7 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSPerfTextureThreadUploadRate</key>
     <map>
       <key>Comment</key>
-      <string>Megabytes per second (with mipmaps) the texture thread uploads at most with FSPerfTextureUploadFullRoomMB or more of video memory free above the reserve; up to a tenth of a second of it at once. With less room the rate scales down to an eighth of this at 512 MB above the reserve, and while the GPU is paging nothing is uploaded (for up to 2 seconds at a time). At login the decoded texture cache can hand over gigabytes within seconds, and uploading them as fast as they come floods the driver and the GPU, which the desktop shares, so the whole PC stutters. The texture thread waits, the main thread doesn't. 0 = no limit (the paging wait still applies).</string>
+      <string>Megabytes per second (with mipmaps) the texture thread uploads at most with FSPerfTextureUploadFullRoomMB or more of video memory free above the reserve; up to a tenth of a second of it at once. With less room the rate scales down to an eighth of this at 512 MB above the reserve, and while the GPU is paging it stays at an eighth. At login the decoded texture cache can hand over gigabytes within seconds, and uploading them as fast as they come floods the driver and the GPU, which the desktop shares, so the whole PC stutters. The texture thread waits, the main thread doesn't. 0 = no limit.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>

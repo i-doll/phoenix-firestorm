@@ -2850,26 +2850,16 @@ namespace
         {
             return;
         }
-        // FSPerfTextureUploadFullRoomMB: while the GPU is paging nothing goes up, for up to 2 s at a time,
-        // then at the lowest rate so the queue can't stall for good; close to the reserve the rate scales down
+        // FSPerfTextureUploadFullRoomMB: close to the reserve the rate scales down, and while the GPU is paging
+        // it is at the lowest rate
+        // <ID> Paging no longer waits up to 2 s before every texture: the one texture thread then managed about
+        // 30 uploads a minute, and paging that couldn't end left textures waiting for many minutes
         F32 scale = FSTextureInflow::sScale.load(std::memory_order_relaxed);
         if (scale <= 0.f)
         {
-            LLTimer paging_wait;
-            while (scale <= 0.f && paging_wait.getElapsedTimeF32() < 2.f)
-            {
-                if (fs_pace_stop())
-                {
-                    return;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                scale = FSTextureInflow::sScale.load(std::memory_order_relaxed);
-            }
-            if (scale <= 0.f)
-            {
-                scale = 0.125f;
-            }
+            scale = 0.125f;
         }
+        // </ID>
         const F32 rate = sFSUploadRateBytes.load(std::memory_order_relaxed) * scale;
         if (rate <= 0.f)
         {
