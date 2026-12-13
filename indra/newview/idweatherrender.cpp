@@ -2672,6 +2672,7 @@ bool IDWeatherRender::allocateFogFlow()
     {
         return false;
     }
+    static_assert(sizeof(mFogFlowUniforms) / sizeof(mFogFlowUniforms[0]) == FLOW_UNIFORMS, "one location per flow uniform");
     for (S32 i = 0; i < FLOW_UNIFORMS; ++i)
     {
         mFogFlowUniforms[i] = glGetUniformLocation(mFogFlowProgram, FOG_FLOW_UNIFORM_NAMES[i]);
@@ -2802,9 +2803,16 @@ void IDWeatherRender::updateFogFlow()
     }
     else if (origin != mFogFlowOrigin)
     {
+        bool jumped = false;
         for (S32 k = 0; k < 3; ++k)
         {
             mFogFlowShift[k] += (S32)std::lround((origin.mdV[k] - mFogFlowOrigin.mdV[k]) / FOG_FLOW_CELL_M);
+            jumped = jumped || std::abs(mFogFlowShift[k]) >= FOG_FLOW_DIMS[k];
+        }
+        if (jumped)
+        {
+            mFogFlowShift[0] = mFogFlowShift[1] = mFogFlowShift[2] = 0;
+            mFogFlowFresh = true;
         }
         mFogWallsDue = true;
     }
