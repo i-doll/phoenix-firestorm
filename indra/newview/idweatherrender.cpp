@@ -553,6 +553,16 @@ namespace
     constexpr F64 GROUND_KEEP_SECONDS = 1500.0;
     constexpr F32 NO_GROUND = -1.0e4f;
 
+    // The trail map: 2048 texels over the footprints' reach, its corner snapped to 32 texels
+    constexpr U32 TRAIL_SIZE = 2048;
+    constexpr F32 TRAIL_SNAP_TEXELS = 32.f;
+    constexpr F64 TRAIL_REDRAW_SECONDS = 0.5;
+    // Fallen snow (s at full fall) that leaves a print 1/e of its depth (idSnowPrintV.glsl)
+    constexpr F32 TRAIL_PRINT_AGE = 240.f;
+    constexpr U32 PRINTS_PER_ROW = 128;
+    constexpr U32 PRINT_ROWS = IDWeatherTrail::MAX_PRINTS / PRINTS_PER_ROW;
+    static_assert(sizeof(IDSnowPrint) == 8 * sizeof(F32), "a print is two RGBA32F texels");
+
     void bindRainLook(LLGLSLShader& shader)
     {
         static LLStaticHashedString s_wind("id_rain_wind");
@@ -606,6 +616,23 @@ namespace
         const F32 clock = (F32)fmod(weather.rainClock(), RAIN_CLOCK_WRAP);
         const F32 liquid = look.mSnowing ? 0.f : llclamp(look.mRain, 0.f, 1.f);
         shader.uniform4f(s_time, clock, liquid, (F32)look.mQuality, 0.f);
+    }
+
+    // Six vertices for instanced quads whose shaders place the corners themselves
+    LLPointer<LLVertexBuffer> quadVertices()
+    {
+        LLPointer<LLVertexBuffer> vb = new LLVertexBuffer(LLVertexBuffer::MAP_VERTEX);
+        LLStrider<LLVector3> pos;
+        if (!vb->allocateBuffer(6, 0) || !vb->getVertexStrider(pos))
+        {
+            return nullptr;
+        }
+        for (U32 i = 0; i < 6; ++i)
+        {
+            *pos++ = LLVector3::zero;
+        }
+        vb->unmapBuffer();
+        return vb;
     }
 }
 
@@ -811,6 +838,7 @@ void IDWeatherRender::release()
     releaseGround();
     releaseWetSurfaces();
     releaseSnowTextures();
+    releaseTrail();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -943,19 +971,12 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
 
     if (mRainVB.isNull())
     {
-        LLPointer<LLVertexBuffer> vb = new LLVertexBuffer(LLVertexBuffer::MAP_VERTEX);
-        LLStrider<LLVector3> pos;
-        if (!vb->allocateBuffer(6, 0) || !vb->getVertexStrider(pos))
+        mRainVB = quadVertices();
+        if (mRainVB.isNull())
         {
             LL_WARNS_ONCE("IDWeather") << "Rain: its vertex buffer could not be allocated, no rain falls" << LL_ENDL;
             return;
         }
-        for (U32 i = 0; i < 6; ++i)
-        {
-            *pos++ = LLVector3::zero;
-        }
-        vb->unmapBuffer();
-        mRainVB = vb;
     }
 
     const U32 width = screen.getWidth();
@@ -1151,6 +1172,10 @@ bool IDWeatherRender::wetActive()
     {
         releaseGround();
     }
+    if (mTrail.isComplete() || mPrintsTex || mTrailDrawn)
+    {
+        releaseTrail();
+    }
     return false;
 }
 
@@ -1171,6 +1196,7 @@ void IDWeatherRender::updateWet()
     const bool footprints = !gIDHeadless && effect.mEnabled && effect.mSnowFootprints && effect.mSnowSettles &&
                             (snowing > 0.f || weather.snowLying());
     weather.trail().press(LLFrameTimer::getFrameDeltaTimeF32(), footprints, snowing);
+    updateTrail();
 
     const F64 now = LLFrameTimer::getElapsedSeconds();
     updateGround(now);
@@ -1450,10 +1476,12 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     shader.uniform4f(s_snow_far, snow ? settings.mSnowDistance : 0.f, snow_detail ? 1.f : 0.f, 0.f, 0.f);
     shader.uniform3f(s_snow_sun, sun.mV[VX], sun.mV[VY], sun.mV[VZ]);
     shader.uniform4fv(s_snow_tint, 1, look.mSnowTint.mV);
+    bindTrail(shader, snow);
 
     pipe.mScreenTriangleVB->setBuffer();
     pipe.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
+    shader.unbindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP);
     if (snow_detail)
     {
         unbindSnowTextures(shader);
@@ -1712,4 +1740,187 @@ void IDWeatherRender::releaseSnowTextures()
         mipped = false;
     }
     mSnowTexReady = false;
+}
+
+void IDWeatherRender::updateTrail()
+{
+    static LLStaticHashedString s_trail("id_snow_trail");
+    static LLStaticHashedString s_first("id_snow_print_first");
+
+    const IDWeather& weather = IDWeather::instance();
+    const IDWeatherSettings& effect = weather.inEffect();
+    if (!snowWanted() || !effect.mSnowFootprints || !gIDSnowPrintProgram.isComplete())
+    {
+        if (mTrail.isComplete() || mPrintsTex || mTrailDrawn)
+        {
+            releaseTrail();
+        }
+        return;
+    }
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    if (!mTrail.isComplete() || !mPrintsTex || mTrailVB.isNull())
+    {
+        if (mTrailFailedAt >= 0.0 && now - mTrailFailedAt < FAILED_RETRY_SECONDS && now >= mTrailFailedAt)
+        {
+            return;
+        }
+        releaseTrail();
+        if (mTrail.allocate(TRAIL_SIZE, TRAIL_SIZE, GL_RG16F))
+        {
+            glGenTextures(1, &mPrintsTex);
+        }
+        mTrailVB = quadVertices();
+        if (!mTrail.isComplete() || !mPrintsTex || mTrailVB.isNull())
+        {
+            LL_WARNS("IDWeather") << "Footprints: the trail map could not be allocated, the snow takes no prints" << LL_ENDL;
+            releaseTrail();
+            mTrailFailedAt = now;
+            return;
+        }
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mPrintsTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, PRINTS_PER_ROW * 2, PRINT_ROWS, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        mTrailFailedAt = -1.0;
+    }
+
+    const IDWeatherTrail& trail = weather.trail();
+    const U32 epoch = trail.epoch();
+    const U32 total = trail.total();
+    const U32 held = trail.held();
+    if (total > 0 && (!mPrintsUploaded || epoch != mPrintsEpoch || total != mPrintsTotal))
+    {
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mPrintsTex);
+        auto upload = [&trail](U32 first_row, U32 rows)
+        {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)first_row, PRINTS_PER_ROW * 2, (GLsizei)rows, GL_RGBA, GL_FLOAT,
+                            trail.print(first_row * PRINTS_PER_ROW).mV);
+        };
+        if (!mPrintsUploaded || epoch != mPrintsEpoch || total - mPrintsTotal >= IDWeatherTrail::MAX_PRINTS)
+        {
+            upload(0, PRINT_ROWS);
+        }
+        else
+        {
+            const U32 first_row = (mPrintsTotal % IDWeatherTrail::MAX_PRINTS) / PRINTS_PER_ROW;
+            const U32 last_row = ((total - 1) % IDWeatherTrail::MAX_PRINTS) / PRINTS_PER_ROW;
+            if (first_row <= last_row)
+            {
+                upload(first_row, last_row - first_row + 1);
+            }
+            else
+            {
+                upload(first_row, PRINT_ROWS - first_row);
+                upload(0, last_row + 1);
+            }
+        }
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+    }
+    mPrintsUploaded = true;
+    mPrintsEpoch = epoch;
+    mPrintsTotal = total;
+
+    const F32 extent = llclamp(effect.mSnowFootprintsReach, 16.f, 128.f);
+    const F32 snap = extent / (F32)TRAIL_SIZE * TRAIL_SNAP_TEXELS;
+    const LLVector3 at = trail.centre();
+    const LLVector2 corner(floorf((at.mV[VX] - extent * 0.5f) / snap) * snap, floorf((at.mV[VY] - extent * 0.5f) / snap) * snap);
+    if (mTrailDrawn && epoch == mTrailEpoch && total == mTrailTotal && held == mTrailHeld && corner == mTrailCorner &&
+        extent == mTrailExtent && (held == 0 || (now >= mTrailDrawnAt && now - mTrailDrawnAt < TRAIL_REDRAW_SECONDS)))
+    {
+        return;
+    }
+
+    const F32 fallen = trail.fallen();
+    LLGLSLShader& shader = gIDSnowPrintProgram;
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLDisable scissor(GL_SCISSOR_TEST);
+    LLGLEnable blend(GL_BLEND);
+    gGL.setColorMask(true, true);
+
+    mTrail.bindTarget();
+    const GLfloat nothing[4] = { 0.f, 0.f, 0.f, 0.f };
+    glClearBufferfv(GL_COLOR, 0, nothing);
+    if (held > 0)
+    {
+        gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
+        glBlendEquationSeparate(GL_MAX, GL_MAX);
+
+        shader.bind();
+        bindShelter(shader);
+        const S32 channel = shader.enableTexture(LLShaderMgr::ID_SNOW_PRINTS_MAP, LLTexUnit::TT_TEXTURE);
+        if (channel > -1)
+        {
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mPrintsTex);
+        }
+        shader.uniform4f(s_trail, corner.mV[VX], corner.mV[VY], extent, fallen);
+        shader.uniform1i(s_first, (S32)((total - held) % IDWeatherTrail::MAX_PRINTS));
+
+        mTrailVB->setBuffer();
+        gGL.syncMatrices();
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)held);
+
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_PRINTS_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+        shader.unbind();
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        gGL.setSceneBlendType(LLRender::BT_ALPHA);
+    }
+    mTrail.flush();
+
+    mTrailDrawn = true;
+    mTrailEpoch = epoch;
+    mTrailTotal = total;
+    mTrailHeld = held;
+    mTrailCorner = corner;
+    mTrailExtent = extent;
+    mTrailFallen = fallen;
+    mTrailDrawnAt = now;
+}
+
+void IDWeatherRender::bindTrail(LLGLSLShader& shader, bool snow)
+{
+    static LLStaticHashedString s_trail("id_snow_trail");
+    static LLStaticHashedString s_kept("id_snow_trail_kept");
+
+    if (!snow || !mTrailDrawn || !mTrail.isComplete())
+    {
+        shader.uniform4f(s_trail, 0.f, 0.f, 0.f, 0.f);
+        return;
+    }
+    const S32 channel = shader.bindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP, &mTrail, false, LLTexUnit::TFO_BILINEAR);
+    if (channel > -1)
+    {
+        gGL.getTexUnit(channel)->setTextureAddressMode(LLTexUnit::TAM_CLAMP);
+    }
+    const F32 fallen = IDWeather::instance().trail().fallen();
+    shader.uniform4f(s_trail, mTrailCorner.mV[VX], mTrailCorner.mV[VY], mTrailExtent, fallen);
+    shader.uniform1f(s_kept, expf(-llmax(fallen - mTrailFallen, 0.f) / TRAIL_PRINT_AGE));
+}
+
+void IDWeatherRender::releaseTrail()
+{
+    mTrail.release();
+    mTrailVB = nullptr;
+    if (mPrintsTex)
+    {
+        LLImageGL::deleteTextures(1, &mPrintsTex);
+        mPrintsTex = 0;
+    }
+    mPrintsUploaded = false;
+    mPrintsEpoch = 0;
+    mPrintsTotal = 0;
+    mTrailDrawn = false;
+    mTrailEpoch = 0;
+    mTrailTotal = 0;
+    mTrailHeld = 0;
+    mTrailExtent = 0.f;
+    mTrailFallen = 0.f;
+    mTrailDrawnAt = -1.0;
 }

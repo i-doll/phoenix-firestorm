@@ -285,6 +285,7 @@ LLGLSLShader            gIDRainSplashProgram;
 LLGLSLShader            gIDRainFarProgram;
 LLGLSLShader            gIDRainWetUpdateProgram;
 LLGLSLShader            gIDRainWetProgram;
+LLGLSLShader            gIDSnowPrintProgram;
 // </ID:Weather>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -2383,6 +2384,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDRainFarProgram.unload();
         gIDRainWetUpdateProgram.unload();
         gIDRainWetProgram.unload();
+        gIDSnowPrintProgram.unload();
         // </ID:Weather>
 
         for (auto i = 0; i < 4; ++i)
@@ -4821,6 +4823,20 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDRainWetProgram.mName << " failed to build, the ground never looks wet" << LL_ENDL;
             gIDRainWetProgram.unload();
+        }
+
+        gIDSnowPrintProgram.mName = "deferred/idSnowPrintV.glsl";
+        gIDSnowPrintProgram.mShaderFiles.clear();
+        gIDSnowPrintProgram.clearPermutations();
+        gIDSnowPrintProgram.mShaderFiles.push_back(make_pair("deferred/idSnowPrintV.glsl", GL_VERTEX_SHADER));
+        gIDSnowPrintProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_VERTEX_SHADER));
+        gIDSnowPrintProgram.mShaderFiles.push_back(make_pair("deferred/idSnowPrintF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowPrintProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowPrintProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDSnowPrintProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDSnowPrintProgram.mName << " failed to build, the snow takes no prints" << LL_ENDL;
+            gIDSnowPrintProgram.unload();
         }
     }
     // </ID:Weather>

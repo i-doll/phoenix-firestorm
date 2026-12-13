@@ -12,6 +12,7 @@
 #include "llrendertarget.h"
 #include "llsingleton.h"
 #include "llvertexbuffer.h"
+#include "v2math.h"
 #include "v3dmath.h"
 #include "v3math.h"
 
@@ -78,6 +79,11 @@ public:
 
 private:
     void releaseSnowTextures();
+    // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
+    // trail's ring when it changes, the map moves, or every half second while it holds prints.
+    void updateTrail();
+    void bindTrail(LLGLSLShader& shader, bool snow);
+    void releaseTrail();
     bool wetWanted() const;
     bool groundWanted(F64 now) const;
     void updateGround(F64 now);
@@ -131,6 +137,22 @@ private:
     U32 mSnowTex[SNOW_TEXTURES] = {};  // detail, colour and roughness, rough detail
     bool mSnowMipped[SNOW_TEXTURES] = {};
     bool mSnowTexReady = false;
+
+    LLRenderTarget mTrail;          // RG16F: r how deep the snow is pressed, g the snow pushed aside
+    LLPointer<LLVertexBuffer> mTrailVB;
+    U32 mPrintsTex = 0;             // RGBA32F, the trail's ring of prints, two texels each
+    bool mPrintsUploaded = false;
+    U32 mPrintsEpoch = 0;
+    U32 mPrintsTotal = 0;           // the trail's total() at the last upload
+    bool mTrailDrawn = false;
+    U32 mTrailEpoch = 0;
+    U32 mTrailTotal = 0;
+    U32 mTrailHeld = 0;
+    LLVector2 mTrailCorner;         // agent
+    F32 mTrailExtent = 0.f;
+    F32 mTrailFallen = 0.f;         // the trail's fallen() when the map was drawn
+    F64 mTrailDrawnAt = -1.0;
+    F64 mTrailFailedAt = -1.0;
 
     LLRenderTarget mWetGBuffer[3];  // attachments 0-2 of the G-buffer, read while it is written
     F64 mWetGBufferFailedAt = -1.0;

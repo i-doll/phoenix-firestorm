@@ -55,9 +55,14 @@ uniform vec3 id_snow_sun;              // the light that shades the scene, agent
 uniform vec4 id_rain_tint_snow;        // linear rgb, a opacity
 uniform sampler2D id_snow_detail_map;  // rgb normal, a height
 uniform sampler2D id_snow_color_map;   // rgb colour, a roughness
+uniform sampler2D id_snow_rough_map;   // rgb normal, a height, of snow broken up by prints
+uniform sampler2D id_snow_trail_map;   // r how deep the snow is pressed, g the snow pushed aside
+uniform vec4 id_snow_trail;            // xy map corner (agent), z extent (0 = no trail), w fallen now
+uniform float id_snow_trail_kept;      // how much of the map's depth is kept since it was drawn
 
 const float ID_SNOW_TILE = 1.6;
 const float ID_SNOW_GRAIN_TILE = 0.21;
+const float ID_SNOW_ROUGH_TILE = 0.9;
 const float ID_SNOW_TEXELS = 512.0;
 
 const vec3 ID_WET_LUM = vec3(0.2126, 0.7152, 0.0722);
@@ -222,7 +227,24 @@ vec4 idWetDebugColor(vec3 agent)
 // x how far the snow is pressed down, yz its tilt
 vec3 idSnowPressed(vec2 xy)
 {
-    return vec3(0.0);
+    float extent = id_snow_trail.z;
+    if (extent <= 0.0)
+    {
+        return vec3(0.0);
+    }
+    vec2 uv = (xy - id_snow_trail.xy) / extent;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+    {
+        return vec3(0.0);
+    }
+    float size = float(textureSize(id_snow_trail_map, 0).x);
+    float o = 0.75 / size;
+    float ll = textureLod(id_snow_trail_map, uv + vec2(-o, -o), 0.0).r;
+    float rl = textureLod(id_snow_trail_map, uv + vec2(o, -o), 0.0).r;
+    float lh = textureLod(id_snow_trail_map, uv + vec2(-o, o), 0.0).r;
+    float rh = textureLod(id_snow_trail_map, uv + vec2(o, o), 0.0).r;
+    float per = 0.03125 * size / extent / 3.0;
+    return vec3((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per) * id_snow_trail_kept;
 }
 
 struct IDSnowLies
@@ -321,6 +343,36 @@ vec4 idSnowCover(vec3 agent, vec3 n, vec2 q, float dist, out vec3 sn)
     {
         sn = normalize(sn + vec3(print.yz * 10.0 * min(lying, 1.0), 0.0));
         height = mix(height, 0.0, pressed * 0.6);
+    }
+    if (detail && id_snow_trail.z > 0.0 && dist < 45.0)
+    {
+        vec2 tuv = (agent.xy - id_snow_trail.xy) / id_snow_trail.z;
+        if (all(greaterThanEqual(tuv, vec2(0.0))) && all(lessThanEqual(tuv, vec2(1.0))))
+        {
+            float pushed = textureLod(id_snow_trail_map, tuv, 0.0).g * id_snow_trail_kept;
+            float much = clamp(max(pushed * 2.2, pressed * 1.8), 0.0, 1.0) * min(lying, 1.0) * (1.0 - smoothstep(25.0, 45.0, dist));
+            if (much > 0.01)
+            {
+                float rough_lod = max(log2(footprint / (ID_SNOW_ROUGH_TILE / ID_SNOW_TEXELS)), 0.0);
+                vec4 rt = textureLod(id_snow_rough_map, q / ID_SNOW_ROUGH_TILE, rough_lod);
+                vec3 bump = vec3(rt.xy * 2.0 - vec2(1.0), 0.0);
+                float wall = smoothstep(0.6, 1.8, length(print.yz) * 10.0 * min(lying, 1.0)) * smoothstep(0.02, 0.15, pressed);
+                if (wall > 0.01)
+                {
+                    vec4 by_x = textureLod(id_snow_rough_map, vec2(q.y, agent.z) / ID_SNOW_ROUGH_TILE, rough_lod);
+                    vec4 by_y = textureLod(id_snow_rough_map, vec2(q.x, agent.z) / ID_SNOW_ROUGH_TILE, rough_lod);
+                    float k = print.y * print.y / max(dot(print.yz, print.yz), 1e-8);
+                    vec2 bx = by_x.xy * 2.0 - vec2(1.0);
+                    vec2 by = by_y.xy * 2.0 - vec2(1.0);
+                    vec3 side = mix(vec3(by.x, 0.0, by.y), vec3(0.0, bx.x, bx.y), k);
+                    bump = mix(bump, side, wall);
+                    rt = mix(rt, mix(by_y, by_x, k), wall);
+                }
+                float on = smoothstep(0.0, 0.3, much - (1.0 - rt.w) * 0.35);
+                sn = normalize(sn + bump * mix(1.8, 0.8, smoothstep(0.05, 0.4, pressed)) * on);
+                height = mix(height, rt.w, on * 0.8);
+            }
+        }
     }
     float low_sun = 1.0 - smoothstep(0.1, 0.5, id_snow_sun.z);
     sn = normalize(mix(sn, up_n, mix(0.55, 0.25, smoothstep(0.05, 0.4, pressed)) * low_sun));
