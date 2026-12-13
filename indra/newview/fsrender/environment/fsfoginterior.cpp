@@ -30,6 +30,7 @@
 #include "fsrender/environment/fsfoginterior.h"
 #include "fsrender/core/fsframedata.h" // render-architecture: FSFrameData::isScenePass
 #include "fsrender/environment/fsvolumetricfog.h"
+#include "idweatherfog.h" // <ID:Weather/>
 
 #include "llagent.h"
 #include "lldrawable.h"
@@ -508,7 +509,10 @@ void FSFogInterior::uploadUniforms(LLGLSLShader& shader)
     FSVolumetricFog::uploadUniforms(shader);
 
     static LLCachedControl<bool> enabled(gSavedSettings, "FSRenderHeightFogInteriors", false);
-    if (!enabled || !FSFrameData::isScenePass())
+    // <ID:Weather>
+    //if (!enabled || !FSFrameData::isScenePass())
+    if (!enabled || !FSFrameData::isScenePass() || idWeatherFogWanted())
+    // </ID:Weather>
     {
         // The plain fog: zero start, no sheltered stretch
         shader.uniform4f(sInterior, 0.f, 0.f, 0.f, 0.f);
