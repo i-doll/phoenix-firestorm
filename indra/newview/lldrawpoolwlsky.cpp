@@ -47,6 +47,7 @@
 #include "llsettingsvo.h"
 #include "llviewercontrol.h"
 #include "llagent.h" // <FS:Trish/> FSRenderSeaHorizon
+#include "idweather.h" // <ID:Weather/>
 
 extern bool gCubeSnapshot;
 
@@ -263,6 +264,10 @@ void LLDrawPoolWLSky::renderSkyHazeDeferred(const LLVector3& camPosLocal, F32 ca
             sky_shader->uniform4f(s_sea_horizon, sea.mV[VX], sea.mV[VY], sea.mV[VZ], sea.mV[VW]);
         }
         // </FS:Trish>
+        // <ID:Weather>
+        static LLStaticHashedString s_id_lightning("id_lightning");
+        sky_shader->uniform4fv(s_id_lightning, 1, IDWeather::instance().lightningGlow().mV);
+        // </ID:Weather>
 
         /// Render the skydome
         renderDome(origin, camHeightLocal, sky_shader);

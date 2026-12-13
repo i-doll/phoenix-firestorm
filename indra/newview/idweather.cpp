@@ -613,6 +613,16 @@ LLColor3 IDWeather::flashLight() const
     return LLColor3(0.8f, 0.85f, 1.f) * k;
 }
 
+LLVector4 IDWeather::lightningGlow() const
+{
+    LLVector4 glow = mLightningLight;
+    if (gIDHeadless || gCubeSnapshot)
+    {
+        glow.mV[VW] = 0.f;
+    }
+    return glow;
+}
+
 bool IDWeather::windInEffect() const
 {
     if (gIDHeadless)

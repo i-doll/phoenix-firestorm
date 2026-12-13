@@ -12,6 +12,7 @@
 #include "idcloudnoise.h"
 
 #include "idvolumetriccloudsettings.h"
+#include "idweather.h"
 #include "llagent.h"
 #include "llappviewer.h"
 #include "lldir.h"
@@ -1286,6 +1287,8 @@ void IDVolumetricClouds::composite(LLRenderTarget& scene, LLRenderTarget* depth_
 {
     LL_PROFILE_GPU_ZONE("cloud composite");
     static LLStaticHashedString s_haze_compensate("id_haze_compensate");
+    static LLStaticHashedString s_lightning("id_lightning");
+    static LLStaticHashedString s_eye_to_world("id_eye_to_world");
 
     LLGLSLShader& shader = gIDCloudsCompositeProgram;
     gPipeline.bindDeferredShader(shader, nullptr, depth_src);
@@ -1296,6 +1299,13 @@ void IDVolumetricClouds::composite(LLRenderTarget& scene, LLRenderTarget* depth_
     shader.uniform3fv(LLShaderMgr::LIGHTNORM, 1, environment.getClampedLightNorm().mV);
     shader.uniform4fv(LLShaderMgr::WATER_WATERPLANE, 1, LLDrawPoolAlpha::sWaterPlane.mV);
     shader.uniform1i(s_haze_compensate, haze_compensate ? 1 : 0);
+    const LLVector4 lightning = IDWeather::instance().lightningGlow();
+    shader.uniform4fv(s_lightning, 1, lightning.mV);
+    if (lightning.mV[VW] > 0.001f)
+    {
+        const glm::mat4 eye_to_world(glm::mat3(glm::inverse(get_current_modelview())));
+        shader.uniformMatrix4fv(s_eye_to_world, 1, GL_FALSE, glm::value_ptr(eye_to_world));
+    }
 
     gGL.setColorMask(true, true);
     LLGLEnable blend(GL_BLEND);

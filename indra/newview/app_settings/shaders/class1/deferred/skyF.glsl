@@ -69,6 +69,7 @@ uniform int cube_snapshot;
 uniform float fs_moon_corona;   // strength, 0 when off or while the moon isn't the light
 uniform vec4 fs_twilight;       // xyz the sun's direction (sky space, y up), w strength through twilight, 0 otherwise
 uniform vec4 fs_sea_horizon;    // rgb the water fog colour, w 1 to draw the sea below the horizon, 0 otherwise
+uniform vec4 id_lightning;      // <ID:Weather/> xy toward the flash (agent axes), z its elevation sine, w strength
 
 vec3 srgb_to_linear(vec3 c);
 vec3 linear_to_srgb(vec3 c);
@@ -143,6 +144,24 @@ vec3 fsTwilight(vec3 dir, vec3 color)
     return color;
 }
 
+// <ID:Weather> The lightning lights the clouds where it struck: brightest toward it at the cloud
+// base's height seen from here, with a faint flash all round. dir is in agent axes, z up.
+vec3 idLightningGlow(vec3 dir)
+{
+    if (id_lightning.w <= 0.001)
+    {
+        return vec3(0.0);
+    }
+    float flat_len = length(dir.xy);
+    float toward = flat_len > 1e-4 ? max(dot(dir.xy / flat_len, id_lightning.xy), 0.0) : 0.0;
+    float around = toward * toward * toward;
+    float dz = (dir.z - id_lightning.z) / 0.3;
+    float height = exp(-dz * dz);
+    float above = smoothstep(-0.05, 0.08, dir.z);
+    return vec3(0.78, 0.82, 1.0) * id_lightning.w * above * (around * height * 1.6 + 0.15);
+}
+// </ID:Weather>
+
 void main()
 {
     // Get relative position
@@ -180,6 +199,7 @@ void main()
         vec2 texCoord = vec2(atan(pos.z, pos.x) + PI, acos(pos.y)) / vec2(2.0 * PI, PI);
         color = textureLod(environmentMap, texCoord.xy, 0).rgb * sky_hdr_scale;
         color = min(color, vec3(8192*8192*16)); // stupidly large value arrived at by binary search -- avoids framebuffer corruption from some HDRIs
+        color += idLightningGlow(normalize(rel_pos).zxy); // <ID:Weather/>
 
         frag_data[2] = vec4(0.0,0.0,0.0,GBUFFER_FLAG_HAS_HDRI);
     }
@@ -283,6 +303,7 @@ void main()
             color.rgb = mix(body, color.rgb, sea_reflect);
         }
         color.rgb = clamp(color.rgb, vec3(0), vec3(5));
+        color.rgb += idLightningGlow(rel_pos_norm.zxy) * sea_reflect; // <ID:Weather/>
 
         frag_data[2] = vec4(0.0,0.0,0.0,GBUFFER_FLAG_SKIP_ATMOS);
     }

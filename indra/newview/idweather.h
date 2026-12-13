@@ -246,6 +246,7 @@ public:
     const IDWeatherTrail& trail() const { return mTrail; }
     const IDThunder& thunder() const { return mThunder; }
     LLVector4 lightningLight() const { return mLightningLight; }
+    LLVector4 lightningGlow() const;
     LLColor3 flashLight() const;
     LLColor3 surfaceFlash() const { return flashLight() * 0.7f; }
 

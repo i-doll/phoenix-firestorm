@@ -23,12 +23,26 @@ uniform int   sun_up_factor;
 uniform vec4  waterPlane;
 uniform float sky_hdr_scale;
 uniform int   id_haze_compensate;
+uniform vec4  id_lightning;
+uniform mat4  id_eye_to_world;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 bool isFarDepth(float d);
 void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten);
 vec3 srgb_to_linear(vec3 c);
+
+// As skyF's: brightest toward the strike at the cloud base's height, a faint flash all round.
+vec3 idLightningGlow(vec3 dir)
+{
+    float flat_len = length(dir.xy);
+    float toward = flat_len > 1e-4 ? max(dot(dir.xy / flat_len, id_lightning.xy), 0.0) : 0.0;
+    float around = toward * toward * toward;
+    float dz = (dir.z - id_lightning.z) / 0.3;
+    float height = exp(-dz * dz);
+    float above = smoothstep(-0.05, 0.08, dir.z);
+    return vec3(0.78, 0.82, 1.0) * id_lightning.w * above * (around * height * 1.6 + 0.15);
+}
 
 void main()
 {
@@ -40,6 +54,12 @@ void main()
 
     vec3 scatter = cloud.rgb;
     float trans = cloud.a;
+
+    if (id_lightning.w > 0.001)
+    {
+        vec3 dir = normalize(mat3(id_eye_to_world) * getPositionWithDepth(vary_fragcoord.xy, 0.5).xyz);
+        scatter += (1.0 - trans) * idLightningGlow(dir) * 0.6;
+    }
 
     if (id_haze_compensate != 0)
     {
