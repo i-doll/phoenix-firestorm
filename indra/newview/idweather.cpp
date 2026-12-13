@@ -729,9 +729,9 @@ void IDWeather::cleanOnArrival()
     LLViewerRegion* region = gAgent.getRegion();
     if (teleporting)
     {
-        if (!mTeleporting && region)
+        if (!mTeleporting)
         {
-            mTeleportFrom = region->getHandle();
+            mTeleportFrom = region ? region->getHandle() : 0;
         }
         mTeleporting = true;
         return;
@@ -741,7 +741,7 @@ void IDWeather::cleanOnArrival()
         return;
     }
     mTeleporting = false;
-    if (region && region->getHandle() != mTeleportFrom && mRainLook.mFall <= 0.f)
+    if (region && mTeleportFrom != 0 && region->getHandle() != mTeleportFrom && mRainLook.mFall <= 0.f)
     {
         cleanGround();
     }
@@ -755,20 +755,24 @@ void IDWeather::advanceWet(F32 dt, F64 now)
 
     const F32 rain = llclamp(mRainLook.mRain, 0.f, 1.f);
     const F32 snow = llclamp(mRainLook.mSnowing ? mRainLook.mFall : 0.f, 0.f, 1.f);
+    if (!w.mActive && rain <= 0.f && snow <= 0.f)
+    {
+        return;
+    }
     const bool ice = e.mIce && e.mPuddles;
     const bool frozen = ice && rain <= 0.f && (snow > 0.f || w.mSnow > 0.05f);
     w.mKeeps = !e.mFallMelts;
 
-    if (frozen)
+    if (!frozen)
     {
-    }
-    else if (rain > w.mLevel)
-    {
-        w.mLevel += (rain - w.mLevel) * (1.f - std::exp(-dt * (0.5f + rain) / FILL_SECS));
-    }
-    else
-    {
-        w.mLevel += (rain - w.mLevel) * (1.f - std::exp(-dt / DRAIN_SECS));
+        if (rain > w.mLevel)
+        {
+            w.mLevel += (rain - w.mLevel) * (1.f - std::exp(-dt * (0.5f + rain) / FILL_SECS));
+        }
+        else
+        {
+            w.mLevel += (rain - w.mLevel) * (1.f - std::exp(-dt / DRAIN_SECS));
+        }
     }
     if (rain > 0.f)
     {
