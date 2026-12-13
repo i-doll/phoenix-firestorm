@@ -1208,7 +1208,7 @@ void IDWeatherRender::updateWet()
     shader.bindTexture(LLShaderMgr::ID_WET_MAP, &from, false, LLTexUnit::TFO_POINT);
     shader.uniform4f(s_rect, origin.mV[VX], origin.mV[VY], wet.mExtent, wet.mLevel);
     shader.uniform4f(s_step, prev.mV[VX], prev.mV[VY], fresh ? -1.f : wet.mDt, wet.mSoak);
-    shader.uniform4f(s_cover, wet.mSnow, wet.mFlags, 0.f, 0.f);
+    shader.uniform4f(s_cover, wet.mSnowRate, wet.mSnow, wet.mFlags, 0.f);
 
     gPipeline.mScreenTriangleVB->setBuffer();
     gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
@@ -1320,7 +1320,7 @@ bool IDWeatherRender::bindWet(LLGLSLShader& shader)
     {
         shader.uniform4f(s_wet_rect, 0.f, 0.f, 0.f, 0.f);
     }
-    shader.uniform4f(s_cover, wet.mSnow, wet.mFlags, 0.f, 0.f);
+    shader.uniform4f(s_cover, wet.mSnowRate, wet.mSnow, wet.mFlags, 0.f);
 
     if (mGroundValid && mGround.isComplete())
     {

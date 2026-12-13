@@ -151,16 +151,54 @@ float idRainLightAtten(float d_over_radius, float falloff)
     return x * x * 2.0;
 }
 
-uniform sampler2D id_wet_map;     // RGBA32F: x reached height (agent z; 1e9 unknown, -1e9 assumed open), y wetness, z snow (M4; 0 now), w topmost surface
+uniform sampler2D id_wet_map;     // RGBA32F: x reached height (agent z; 1e9 unknown, -1e9 assumed open), y wetness, z snow depth (0..2, 1 a full cover), w topmost surface
 uniform vec4 id_wet_rect;         // xy corner (agent), z extent (m), w level (standing water)
-uniform vec4 id_wet_cover;        // x snow lying 0..1, y flags: 1 rain falls, 2 puddles may freeze
+uniform vec4 id_wet_cover;        // x snow falling 0..1, y snow lying in the open 0..1, z flags: 1 rain falls, 2 puddles may freeze, 8 snow hidden, 16 lying snow keeps
 uniform sampler2D id_ground_map;  // R32F terrain height, agent z; <= -1e3 no ground
 uniform vec4 id_ground_rect;      // xy corner (agent), z extent (0 = none)
 
 bool idRainPuddlesFrozen()
 {
-    int flags = int(id_wet_cover.y + 0.5);
-    return (flags & 2) != 0 && (flags & 1) == 0 && (idRainSnowing() || id_wet_cover.x > 0.05);
+    int flags = int(id_wet_cover.z + 0.5);
+    return (flags & 2) != 0 && (flags & 1) == 0 && (idRainSnowing() || id_wet_cover.y > 0.05);
+}
+
+bool idSnowHidden()
+{
+    return (int(id_wet_cover.z + 0.5) & 8) != 0;
+}
+
+const float ID_SNOW_PILE_MAX = 2.0;
+
+float idSnowPile(vec2 xy, float surface, float lee)
+{
+    float wind = clamp(length(id_rain_wind.zw) / 12.0, 0.0, 1.0);
+    float drift = wind * 0.8 * smoothstep(0.03, 0.25, lee) * (1.0 - smoothstep(0.35, 1.0, lee));
+    float eave = 0.0;
+    const vec2 dirs[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
+    for (int k = 0; k < 4; ++k)
+    {
+        // a slanted wall rises bit by bit from the ground where a roof's edge is a jump, so it is no roof
+        float a = idShelterHeight(xy + dirs[k] * 0.14) - surface;
+        float b = idShelterHeight(xy + dirs[k] * 0.27) - surface;
+        if ((a > 0.12 && a < 0.95) || (b > 0.12 && b < 0.95))
+        {
+            continue;
+        }
+        float near_h = idShelterHeight(xy + dirs[k] * 0.4);
+        for (int r = 1; r <= 2; ++r)
+        {
+            float at = 0.4 * float(r);
+            float far_h = idShelterHeight(xy + dirs[k] * (at + 0.4));
+            // over a metre up, and 23 cm higher 40 cm on (30 degrees)
+            if (near_h > surface + 1.0 && far_h > near_h + 0.23)
+            {
+                eave = max(eave, 1.0 - (at - 0.4) / 0.8 * 0.6);
+            }
+            near_h = far_h;
+        }
+    }
+    return min(1.0 + drift + eave, ID_SNOW_PILE_MAX);
 }
 
 float idRainWetMemory(vec3 agent)
@@ -186,6 +224,29 @@ float idRainWetMemory(vec3 agent)
         w[k] = smoothstep(-0.3, -0.05, agent.z - s.x) * s.y;
     }
     return mix(mix(w.x, w.y, f.x), mix(w.z, w.w, f.x), f.y);
+}
+
+float idRainSnowMemory(vec2 agent_xy)
+{
+    float extent = id_wet_rect.z;
+    if (extent <= 0.0)
+    {
+        return 0.0;
+    }
+    int size = textureSize(id_wet_map, 0).x;
+    vec2 pos = (agent_xy - id_wet_rect.xy) / extent * float(size) - 0.5;
+    if (any(lessThan(pos, vec2(0.0))) || any(greaterThan(pos, vec2(float(size - 1)))))
+    {
+        return 0.0;
+    }
+    ivec2 i = ivec2(floor(pos));
+    vec2 f = fract(pos);
+    ivec2 last = ivec2(size - 1);
+    float a = texelFetch(id_wet_map, i, 0).z;
+    float b = texelFetch(id_wet_map, min(i + ivec2(1, 0), last), 0).z;
+    float c = texelFetch(id_wet_map, min(i + ivec2(0, 1), last), 0).z;
+    float d = texelFetch(id_wet_map, min(i + ivec2(1, 1), last), 0).z;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 float idRainTerrain(vec2 agent_xy)

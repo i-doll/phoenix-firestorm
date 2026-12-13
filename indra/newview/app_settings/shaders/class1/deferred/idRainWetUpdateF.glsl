@@ -13,11 +13,13 @@ uniform sampler2D id_wet_map;   // the previous step
 uniform vec4 id_wet_rect;       // xy corner (agent), z extent (m), w level
 uniform vec4 id_wet_step;       // xy previous corner (agent), z dt (s) or -1 when fresh, w soak
 uniform vec4 id_rain_look;
+uniform vec4 id_wet_cover;      // x snow falling 0..1, y snow lying in the open 0..1, z flags
 
 float idShelterHeight(vec2 agent_xy);
 float idRainReachedHeight(vec2 agent_xy, float near_z);
 bool idRainSnowing();
 bool idRainPuddlesFrozen();
+float idSnowPile(vec2 xy, float surface, float lee);
 
 void main()
 {
@@ -28,6 +30,7 @@ void main()
     float wet_h = 1.0e9;
     float amount = 0.0;
     float topmost = -1.0e9;
+    float snow_depth = 0.0;
     bool known = false;
     if (id_wet_step.z >= 0.0)
     {
@@ -37,6 +40,7 @@ void main()
             vec4 s = texelFetch(id_wet_map, ivec2(uv * size), 0);
             wet_h = s.x;
             amount = s.y;
+            snow_depth = s.z;
             topmost = s.w;
             known = true;
         }
@@ -45,14 +49,24 @@ void main()
     float heavy = idRainSnowing() ? 0.0 : id_rain_look.x;
     float top = idRainReachedHeight(xy, 0.0);
     float surface = idShelterHeight(xy);
+    bool seen = top > -1.0e8 && surface > -1.0e8;
+    bool snowing = id_wet_cover.x > 0.0;
+    float share = seen ? 1.0 - smoothstep(0.05, 1.5, top - surface) : 1.0;
+    if (seen && (snowing || id_wet_cover.y > 0.0 || snow_depth > 0.0))
+    {
+        share *= idSnowPile(xy, surface, top - surface);
+    }
+    int flags = int(id_wet_cover.z + 0.5);
     if (!known)
     {
         wet_h = top > -1.0e8 ? top : -1.0e9;
         amount = id_wet_step.w;
+        snow_depth = id_wet_cover.y * share;
     }
     else if (wet_h < -1.0e8 && top > -1.0e8)
     {
         wet_h = top;
+        snow_depth *= share;
     }
     else if (falling > 0.0 && top > -1.0e8)
     {
@@ -73,9 +87,22 @@ void main()
     {
         amount *= exp(-dt / 120.0);
     }
+    if (snowing && falling > 0.0)
+    {
+        snow_depth += max(share - snow_depth, 0.0) * (1.0 - exp(-dt * falling / 600.0));
+        snow_depth = max(snow_depth, id_wet_cover.y * share);
+    }
+    else if ((flags & 1) != 0)
+    {
+        snow_depth *= exp(-dt / 120.0);
+    }
+    else if ((flags & 16) == 0)
+    {
+        snow_depth *= exp(-dt / 900.0);
+    }
     if (surface > -1.0e8)
     {
         topmost = surface;
     }
-    frag_color = vec4(wet_h, amount, 0.0, topmost);
+    frag_color = vec4(wet_h, amount, snow_depth, topmost);
 }

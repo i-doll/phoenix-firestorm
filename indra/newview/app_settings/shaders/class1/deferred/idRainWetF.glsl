@@ -182,7 +182,7 @@ float idWetBuildLevel(vec2 uv, vec3 agent, vec3 n, float dist)
     return zs[count / 2];
 }
 
-// Yellow outside the memory, red assumed open, green wet, blue sheltered; brighter, the wetter
+// Yellow outside the memory, red assumed open, green wet, blue sheltered or snow lying (half a cover is full blue); brighter, the wetter
 vec4 idWetDebugColor(vec3 agent)
 {
     float extent = id_wet_rect.z;
@@ -198,7 +198,9 @@ vec4 idWetDebugColor(vec3 agent)
         return vec4(0.7, 0.0, 0.0, 0.6) * (0.4 + 0.6 * s.y);
     }
     float open = smoothstep(-0.3, -0.05, agent.z - s.x);
-    return vec4(vec3(0.0, open, 1.0 - open) * (0.3 + 0.7 * s.y) * 0.6, 0.6);
+    vec3 color = vec3(0.0, open, 1.0 - open) * (0.3 + 0.7 * s.y) * 0.6;
+    color.b = max(color.b, clamp(s.z * 0.5, 0.0, 1.0));
+    return vec4(color, 0.6);
 }
 
 void main()
