@@ -1129,7 +1129,7 @@
      layout="topleft"
      left="10"
      name="quality_label"
-     top="708"
+     top="546"
      width="60">
         Quality
     </text>
@@ -1154,7 +1154,7 @@
      left="162"
      name="clean_up_btn"
      tool_tip="Clears lying snow, wet ground, puddles and footprints now."
-     top="705"
+     top="543"
      width="80" />
     <button
      follows="left|bottom"
@@ -1164,7 +1164,7 @@
      left="246"
      name="fill_snow_btn"
      tool_tip="Covers the ground in snow now."
-     top="705"
+     top="543"
      visible="false"
      width="100" />
     <check_box
@@ -1175,6 +1175,6 @@
      layout="topleft"
      left="354"
      name="shelter_check"
-     top="708"
+     top="546"
      width="132" />
 </floater>
