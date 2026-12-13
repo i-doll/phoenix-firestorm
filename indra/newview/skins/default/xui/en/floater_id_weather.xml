@@ -769,7 +769,7 @@
          layout="topleft"
          left="25"
          name="aurora_dial"
-         tool_tip="Which way to look for the aurora."
+         tool_tip="Which way the curtains run across the sky."
          top="948"
          width="90" />
         <text

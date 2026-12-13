@@ -630,7 +630,7 @@ LLVector4 IDWeather::auroraLook() const
     {
         return LLVector4(0.f, 0.f, 0.f, 0.f);
     }
-    F32 heading = fmodf(s.mAuroraHeading, 360.f);
+    F32 heading = fmodf(s.mAuroraHeading - 90.f, 360.f);
     if (heading < 0.f)
     {
         heading += 360.f;
