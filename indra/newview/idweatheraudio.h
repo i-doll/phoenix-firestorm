@@ -1,6 +1,6 @@
 /**
  * @file idweatheraudio.h
- * @brief <ID> Weather sound: how open the sky is around the listener.
+ * @brief <ID> Weather sound: how open the sky is around the listener, and the rain heard there.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -9,6 +9,7 @@
 #define ID_WEATHERAUDIO_H
 
 #include "llsingleton.h"
+#include "lluuid.h"
 #include "v3dmath.h"
 #include "v3math.h"
 
@@ -35,13 +36,26 @@ public:
     static constexpr S32 RAIN_AZIMUTHS = 24;
     static constexpr S32 RAIN_LEVELS = 3;
     static constexpr S32 RAIN_RAYS = RAIN_AZIMUTHS * RAIN_LEVELS + 1;
+    static constexpr S32 RAIN_VOICES = 12;
 
     void update();
     const IDWeatherSky* sky() const { return mHasSky ? &mSky : nullptr; }
     F32 windOpenness() const;
 
+    // Called after the audio listener has moved this frame.
+    void updateRain();
+    void stopRain();
+
 private:
+    struct RainVoice
+    {
+        LLUUID mSource;
+        F32 mQuiet = 0.f;
+        bool mBroken = false;
+    };
+
     void updateSky();
+    bool registerRainSound(S32 voice);
     void startMeasure(const LLVector3d& from, bool raining);
     void stepMeasure(const LLVector3& from);
     void finishMeasure();
@@ -71,6 +85,12 @@ private:
     F32 mAllHeard = 0.f;
     F32 mAllWeight = 0.f;
     F32 mRainSurface = 0.f;
+    U64 mMeasureRegion = 0;
+
+    std::array<RainVoice, RAIN_VOICES> mVoices;
+    bool mRainPlaying = false;
+    IDWeatherSky mHeard;
+    F64 mRainLast = 0.0;
 };
 
 #endif // ID_WEATHERAUDIO_H

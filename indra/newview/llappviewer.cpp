@@ -229,6 +229,7 @@
 #include "fsrender/debug/fsstallwatch.h" // <FS:Trish/>
 #include "fsasyncfilewriter.h" // <FS:Trish/>
 #include "idweather.h" // <ID:Weather>
+#include "idweatheraudio.h" // <ID:Weather>
 #include "fsrender/environment/fswindfield.h" // <FS:Trish/> FSRenderWindEffects
 #include "llimageworker.h"
 #include "llevents.h"
@@ -7851,6 +7852,13 @@ void LLAppViewer::idle()
     // opening chat.
     gViewerWindow->updateUI();
 
+    // <ID:Weather> idle stops below while disconnected or teleporting
+    if (gDisconnected || gTeleportDisplay)
+    {
+        IDWeatherAudio::instance().stopRain();
+    }
+    // </ID:Weather>
+
     if (gDisconnected)
     {
         // <FS:CR> Inworldz hang in disconnecting fix by McCabe Maxstead
@@ -8075,6 +8083,7 @@ void LLAppViewer::idle()
         {
             audio_update_volume(false);
             audio_update_listener();
+            IDWeatherAudio::instance().updateRain(); // <ID:Weather>
             audio_update_wind(false);
 
             // this line actually commits the changes we've made to source positions, etc.

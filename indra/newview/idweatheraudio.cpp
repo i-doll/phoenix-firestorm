@@ -1,6 +1,6 @@
 /**
  * @file idweatheraudio.cpp
- * @brief <ID> Weather sound: how open the sky is around the listener.
+ * @brief <ID> Weather sound: how open the sky is around the listener, and the rain heard there.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -9,17 +9,25 @@
 
 #include "idweatheraudio.h"
 
+#include "idheadless.h"
 #include "idweather.h"
 #include "llagent.h"
 #include "llagentcamera.h"
+#include "llaudioengine.h"
+#include "lldir.h"
 #include "lldrawable.h"
+#include "llfile.h"
+#include "llfilesystem.h"
 #include "llframetimer.h"
+#include "llsmoothstep.h"
 #include "llspatialpartition.h"
+#include "llstartup.h"
 #include "llsurface.h"
 #include "lltimer.h"
 #include "llviewercontrol.h"
 #include "llviewerobject.h"
 #include "llviewerregion.h"
+#include "llvoavatarself.h"
 #include "llvolume.h"
 #include "llworld.h"
 #include "pipeline.h"
@@ -246,6 +254,65 @@ namespace
         const LLVector3 top = p + LLVector3(0.f, 0.f, RANGE);
         return castObjects(top, LLVector3(0.f, 0.f, -1.f), RANGE) >= RANGE;
     }
+
+    // Aurora rain_sound.rs
+    constexpr F32 LEVEL = 0.55f;
+    constexpr F32 HEAVY_MAKEUP_DB = 6.2f;
+    constexpr F32 GLIDE_S = 0.5f;
+    constexpr F32 PATTER_GAIN = 1.6f;
+    constexpr F32 POUR_GAIN = 0.8f;
+
+    // Inside the engines' 1 m reference distance even after global positions are rounded to floats.
+    constexpr F64 SPEAKER_M = 0.8;
+    constexpr F32 QUIET_GAIN = 0.002f;
+    constexpr F32 QUIET_S = 1.f;
+    constexpr S32 MAX_SOUNDING = 10;
+    constexpr F32 KEEP_BIAS = 1.25f;
+
+    enum : S32 { V_LIGHT = 0, V_HEAVY = 4, V_ROOF = 8, V_PATTER = 9, V_MUFFLED_LIGHT = 10, V_MUFFLED_HEAVY = 11 };
+
+    struct RainSound
+    {
+        const char* mFile;
+        LLUUID mAsset;
+    };
+
+    const RainSound RAIN_SOUNDS[IDWeatherAudio::RAIN_VOICES] = {
+        { "rain-light-0.ogg", LLUUID("3d6da1f5-1d66-4a62-924a-5419b98566d1") },
+        { "rain-light-1.ogg", LLUUID("42134b65-95f0-443a-a326-e6e2809cfae9") },
+        { "rain-light-2.ogg", LLUUID("4922007a-1b17-47e8-8750-9cb1a320479d") },
+        { "rain-light-3.ogg", LLUUID("a7c32d23-9f9f-4da1-b285-aa783c544bca") },
+        { "rain-heavy-0.ogg", LLUUID("cd8b233c-dc26-482d-afca-c82c43499d4b") },
+        { "rain-heavy-1.ogg", LLUUID("5b09f616-f319-4f02-a025-5824de97d44f") },
+        { "rain-heavy-2.ogg", LLUUID("d1041c5d-3966-4776-a9cb-143b0665da99") },
+        { "rain-heavy-3.ogg", LLUUID("a8bde8b6-6376-42c0-ad1a-916f8e004a4c") },
+        { "rain-roof.ogg", LLUUID("f2790dcc-90f0-4ce1-ba92-c139ee631dca") },
+        { "rain-roof-patter.ogg", LLUUID("2e64397a-e883-4649-867f-20f59c034518") },
+        { "rain-muffled-light.ogg", LLUUID("edc09af1-1af8-478d-b216-68a2af78d25d") },
+        { "rain-muffled-heavy.ogg", LLUUID("445cc7cb-f6f7-4816-b19a-4cb51d1d31ed") },
+    };
+
+    // The speakers move with the listener, so they carry its velocity: no Doppler shift.
+    class IDRainVoice : public LLAudioSource
+    {
+    public:
+        using LLAudioSource::LLAudioSource;
+        void setVelocity(const LLVector3& v) { mVelocity = v; }
+    };
+
+    // As llvieweraudio.cpp get_listener_velocity.
+    LLVector3 listenerVelocity()
+    {
+        if (isAgentAvatarValid())
+        {
+            LLViewerObject* parent = gAgentAvatarp->getSubParent();
+            if (parent)
+            {
+                return parent->getRootEdit()->getVelocity();
+            }
+        }
+        return gAgent.getVelocity();
+    }
 }
 
 F32 IDWeatherAudio::windOpenness() const
@@ -268,10 +335,14 @@ void IDWeatherAudio::updateSky()
         mMeasuring = false;
         return;
     }
-    if (!gAgent.getRegion())
+    if (!gAgent.getRegion() || gAgent.getTeleportState() != LLAgent::TELEPORT_NONE)
     {
         mMeasuring = false;
         return;
+    }
+    if (mMeasuring && gAgent.getRegion()->getHandle() != mMeasureRegion)
+    {
+        mMeasuring = false;
     }
 
     const F64 now = LLFrameTimer::getElapsedSeconds();
@@ -306,6 +377,7 @@ void IDWeatherAudio::startMeasure(const LLVector3d& from_global, bool raining)
     mMeasuring = true;
     mRaining = raining;
     mFrom = from_global;
+    mMeasureRegion = gAgent.getRegion()->getHandle();
     mStep = 0;
     mSpent = 0.f;
     mFrames = 0;
@@ -467,4 +539,190 @@ void IDWeatherAudio::finishMeasure()
     mHasSky = true;
     LL_DEBUGS("IDWeather") << "sky measure: " << mSpent * 1000.f << " ms over " << mFrames << " frames, exposure " << sky.mExposure
                            << ", roof " << sky.mRoof << LL_ENDL;
+}
+
+bool IDWeatherAudio::registerRainSound(S32 voice)
+{
+    RainVoice& v = mVoices[voice];
+    const RainSound& sound = RAIN_SOUNDS[voice];
+    if (v.mBroken)
+    {
+        return false;
+    }
+    if (LLFileSystem::getExists(sound.mAsset, LLAssetType::AT_SOUND))
+    {
+        return true;
+    }
+
+    const std::string path = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, "weather", "sounds", sound.mFile);
+    std::error_code ec;
+    const std::string data = LLFile::getContents(path, ec);
+    if (data.empty())
+    {
+        LL_WARNS("IDWeather") << "rain sound missing: " << path << LL_ENDL;
+        v.mBroken = true;
+        return false;
+    }
+    LLFileSystem file(sound.mAsset, LLAssetType::AT_SOUND, LLFileSystem::WRITE);
+    if (!file.write(reinterpret_cast<const U8*>(data.data()), static_cast<S32>(data.size())))
+    {
+        LL_WARNS("IDWeather") << "rain sound not cached: " << sound.mFile << LL_ENDL;
+        return false;
+    }
+    return true;
+}
+
+void IDWeatherAudio::stopRain()
+{
+    for (RainVoice& v : mVoices)
+    {
+        if (v.mSource.notNull() && gAudiop)
+        {
+            if (LLAudioSource* source = gAudiop->findAudioSource(v.mSource))
+            {
+                gAudiop->cleanupAudioSource(source);
+            }
+        }
+        v.mSource.setNull();
+        v.mQuiet = 0.f;
+    }
+    mRainPlaying = false;
+}
+
+void IDWeatherAudio::updateRain()
+{
+    if (gIDHeadless || !gAudiop)
+    {
+        stopRain();
+        return;
+    }
+    IDWeather& weather = IDWeather::instance();
+    const F32 rain = llclamp(weather.rainLook().mRain, 0.f, 1.f);
+    if (rain <= 0.f || !weather.inEffect().mEnabled || LLStartUp::getStartupState() != STATE_STARTED ||
+        gAgent.getTeleportState() != LLAgent::TELEPORT_NONE)
+    {
+        stopRain();
+        return;
+    }
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    if (!mRainPlaying)
+    {
+        mRainPlaying = true;
+        mHeard = IDWeatherSky{};
+        mRainLast = now;
+    }
+    const F32 dt = std::max(static_cast<F32>(now - mRainLast), 0.f);
+    mRainLast = now;
+
+    // Aurora RainSound::update
+    const IDWeatherSky target = mHasSky ? mSky : IDWeatherSky{};
+    const F32 k = 1.f - std::exp(-dt / GLIDE_S);
+    for (S32 q = 0; q < 4; ++q)
+    {
+        mHeard.mOpen[q] += (target.mOpen[q] - mHeard.mOpen[q]) * k;
+    }
+    mHeard.mRoof += (target.mRoof - mHeard.mRoof) * k;
+    mHeard.mRoofDistance += (target.mRoofDistance - mHeard.mRoofDistance) * k;
+    mHeard.mExposure += (target.mExposure - mHeard.mExposure) * k;
+    mHeard.mSurface += (target.mSurface - mHeard.mSurface) * k;
+
+    const LLVector3d listener = listenerGlobal();
+    F32 underwater = 0.f;
+    if (LLViewerRegion* region = gAgent.getRegion())
+    {
+        underwater = std::max(region->getWaterHeight() - gAgent.getPosAgentFromGlobal(listener).mV[VZ], 0.f);
+    }
+    const bool under = underwater > 0.f;
+
+    const F32 aloft = under ? 0.f : llsmoothstep(6.f, 38.f, mHeard.mSurface);
+    const F32 depth_fade = under ? std::exp(-underwater / 3.f) * 0.7f : 1.f;
+    const F32 level = LEVEL * std::sqrt(rain) * depth_fade * (1.f - 0.75f * aloft);
+    const F32 angle = rain * (1.f - 0.6f * aloft) * F_PI_BY_TWO;
+    const F32 light = std::cos(angle) * level;
+    const F32 heavy = std::sin(angle) * std::pow(10.f, HEAVY_MAKEUP_DB / 20.f) * level;
+    const F32 occ = under ? 1.f : std::max(1.f - llsmoothstep(0.03f, 0.3f, mHeard.mExposure), 0.5f * aloft);
+
+    F32 gains[RAIN_VOICES];
+    for (S32 q = 0; q < 4; ++q)
+    {
+        const F32 g = 0.5f * (0.15f + 0.85f * (under ? 1.f : mHeard.mOpen[q]));
+        gains[V_LIGHT + q] = light * g * (1.f - occ);
+        gains[V_HEAVY + q] = heavy * g * (1.f - occ);
+    }
+    const F32 cover = llsmoothstep(0.35f, 0.85f, mHeard.mRoof);
+    const F32 nearness = llclamp(3.f / std::max(mHeard.mRoofDistance, 0.5f), 0.2f, 1.f);
+    const F32 drum = under ? 0.f : LEVEL * std::sqrt(rain) * cover * nearness;
+    gains[V_ROOF] = drum * std::sin(angle) * POUR_GAIN;
+    gains[V_PATTER] = drum * std::cos(angle) * PATTER_GAIN;
+    gains[V_MUFFLED_LIGHT] = light * occ;
+    gains[V_MUFFLED_HEAVY] = heavy * occ;
+
+    // Up to MAX_SOUNDING voices, the loudest; a playing voice is kept over a slightly louder silent one.
+    bool sounding[RAIN_VOICES];
+    S32 order[RAIN_VOICES];
+    S32 wanted = 0;
+    for (S32 i = 0; i < RAIN_VOICES; ++i)
+    {
+        RainVoice& v = mVoices[i];
+        if (v.mSource.notNull() && !gAudiop->findAudioSource(v.mSource))
+        {
+            v.mSource.setNull();
+        }
+        sounding[i] = v.mSource.notNull();
+        v.mQuiet = gains[i] >= QUIET_GAIN ? 0.f : v.mQuiet + dt;
+        if (gains[i] >= QUIET_GAIN || (sounding[i] && v.mQuiet < QUIET_S))
+        {
+            order[wanted++] = i;
+        }
+    }
+    auto rank = [&](S32 i) { return gains[i] * (sounding[i] ? KEEP_BIAS : 1.f); };
+    std::stable_sort(order, order + wanted, [&](S32 a, S32 b) { return rank(a) > rank(b); });
+    bool keep[RAIN_VOICES] = {};
+    for (S32 n = 0; n < std::min(wanted, MAX_SOUNDING); ++n)
+    {
+        keep[order[n]] = true;
+    }
+
+    const LLVector3 velocity = listenerVelocity();
+    for (S32 i = 0; i < RAIN_VOICES; ++i)
+    {
+        RainVoice& v = mVoices[i];
+        const bool speaker = i < V_ROOF;
+        if (!keep[i])
+        {
+            if (sounding[i])
+            {
+                gAudiop->cleanupAudioSource(gAudiop->findAudioSource(v.mSource));
+                v.mSource.setNull();
+            }
+            continue;
+        }
+
+        IDRainVoice* source = sounding[i] ? static_cast<IDRainVoice*>(gAudiop->findAudioSource(v.mSource)) : nullptr;
+        const bool start = !source;
+        if (start)
+        {
+            if (!registerRainSound(i))
+            {
+                continue;
+            }
+            v.mSource.generate();
+            source = new IDRainVoice(v.mSource, gAgent.getID(), gains[i], LLAudioEngine::AUDIO_TYPE_AMBIENT, LLUUID::null, false);
+            source->setLoop(true);
+            source->setForcedPriority(!speaker);
+            gAudiop->addAudioSource(source);
+        }
+        source->setGain(gains[i]);
+        if (speaker)
+        {
+            source->setPositionGlobal(listener + LLVector3d(SIDES[i % 4]) * SPEAKER_M);
+            source->setVelocity(velocity);
+        }
+        if (start)
+        {
+            source->updatePriority();
+            source->play(RAIN_SOUNDS[i].mAsset);
+        }
+    }
 }
