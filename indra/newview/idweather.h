@@ -134,6 +134,7 @@ struct IDRainWet
     F32 mLevel = 0.f;
     F32 mSoak = 0.f;
     F32 mSnow = 0.f;
+    F32 mSnowRate = 0.f;
     bool mKeeps = false;
     F32 mFlags = 0.f;
     F64 mRainedAt = -1.0;
@@ -168,6 +169,9 @@ public:
     F64 rainClock() const { return mRainClock; }
     const IDRainWet& rainWet() const { return mRainWet; }
     void cleanGround();
+    void fillSnow();
+    bool snowLying() const;
+    U32 groundEpoch() const { return mGroundEpoch; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -188,6 +192,7 @@ private:
     IDRainLook mRainLook;
     F64 mRainClock = 0.0;
     IDRainWet mRainWet;
+    U32 mGroundEpoch = 0;
     bool mTeleporting = false;
     U64 mTeleportFrom = 0;
     F32 mWindScale = 1.f;
