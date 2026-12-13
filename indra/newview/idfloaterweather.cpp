@@ -91,6 +91,11 @@ bool IDFloaterWeather::postBuild()
     mFallSpeedWord = getChild<LLTextBox>("fall_speed_word");
     mFlutterSlider = getChild<LLSliderCtrl>("flutter_slider");
     mFlutterWord = getChild<LLTextBox>("flutter_word");
+    mPuddlesCheck = getChild<LLCheckBoxCtrl>("puddles_check");
+    mPuddleDistanceSlider = getChild<LLSliderCtrl>("puddle_distance_slider");
+    mPuddleDistanceWord = getChild<LLTextBox>("puddle_distance_word");
+    mIceCheck = getChild<LLCheckBoxCtrl>("ice_check");
+    mCleanUpBtn = getChild<LLButton>("clean_up_btn");
 
     for (size_t i = 0; i < LL_ARRAY_SIZE(BUILT_IN); ++i)
     {
@@ -156,6 +161,28 @@ bool IDFloaterWeather::postBuild()
     mThicknessSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mThicknessSlider->getValueF32(), &IDWeatherSettings::mLiquidThickness); });
     mFallSpeedSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mFallSpeedSlider->getValueF32(), &IDWeatherSettings::mFallSpeed); });
     mFlutterSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mFlutterSlider->getValueF32(), &IDWeatherSettings::mFlutter); });
+
+    mPuddlesCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mPuddlesCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mPuddles = on; });
+    });
+    mPuddleDistanceSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(std::round(mPuddleDistanceSlider->getValueF32()), &IDWeatherSettings::mPuddleDistance);
+    });
+    mIceCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mIceCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mIce = on; });
+    });
+    mCleanUpBtn->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        if (IDWeather::instance().editable())
+        {
+            IDWeather::instance().cleanGround();
+        }
+    });
 
     mStateConnection = IDWeather::instance().mChanged.connect([this]() { refreshFromState(); });
 
@@ -236,6 +263,12 @@ void IDFloaterWeather::refreshFromState()
     mFallSpeedWord->setText(percent(s.mFallSpeed));
     mFlutterWord->setText(percent(s.mFlutter));
 
+    mPuddlesCheck->setValue(s.mPuddles);
+    mPuddleDistanceSlider->setValue(s.mPuddleDistance);
+    mPuddleDistanceWord->setText(llformat("%d m", static_cast<S32>(std::lround(s.mPuddleDistance))));
+    mIceCheck->setValue(s.mIce);
+    mIceCheck->setVisible(mSnowing);
+
     mSnowSizeSlider->setVisible(mSnowing);
     mSnowSizeWord->setVisible(mSnowing);
     mThicknessSlider->setVisible(!mSnowing);
@@ -283,6 +316,10 @@ void IDFloaterWeather::updateEnabled()
     {
         ctrl->setEnabled(falling);
     }
+    mPuddlesCheck->setEnabled(falling);
+    mPuddleDistanceSlider->setEnabled(falling);
+    mIceCheck->setEnabled(falling && mPuddlesCheck->getValue().asBoolean());
+    mCleanUpBtn->setEnabled(editable);
 }
 
 void IDFloaterWeather::updateSummary()

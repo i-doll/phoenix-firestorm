@@ -92,6 +92,11 @@ private:
     LLTextBox*          mFallSpeedWord = nullptr;
     LLSliderCtrl*       mFlutterSlider = nullptr;
     LLTextBox*          mFlutterWord = nullptr;
+    LLCheckBoxCtrl*     mPuddlesCheck = nullptr;
+    LLSliderCtrl*       mPuddleDistanceSlider = nullptr;
+    LLTextBox*          mPuddleDistanceWord = nullptr;
+    LLCheckBoxCtrl*     mIceCheck = nullptr;
+    LLButton*           mCleanUpBtn = nullptr;
 
     int  mEditable = -1;
     bool mWindOn = false;
