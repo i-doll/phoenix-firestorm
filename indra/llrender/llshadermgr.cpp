@@ -2222,6 +2222,12 @@ void LLShaderMgr::initAttribsAndUniforms()
     mReservedUniforms.push_back("id_aurora_light"); // <ID:Weather/>
     mReservedUniforms.push_back("id_aurora_map"); // <ID:Weather/>
     mReservedUniforms.push_back("id_avatar_snow_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_snow_base_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_snow_points_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_snow_point_ground_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_snow_cells_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_snow_pillow_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_snow_bank_map"); // <ID:Weather/>
 
     llassert(mReservedUniforms.size() == END_RESERVED_UNIFORMS);
 

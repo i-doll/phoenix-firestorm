@@ -1086,6 +1086,7 @@ void IDWeatherRender::updateShelter()
     mOriginY = origin_y;
     mCentre = centre;
     mHash = hash;
+    ++mShelterDrawn;
     if (idWeatherFogOn())
     {
         bindFogUnit(FOG_SHELTER_UNIT, mMap.getTexture());
@@ -1182,6 +1183,7 @@ void IDWeatherRender::release()
     releaseFogGround();
     releaseDebris();
     releaseTumbleweeds();
+    releaseDeepSnow();
 }
 
 bool IDWeatherRender::canopyWanted() const
@@ -3887,6 +3889,218 @@ void IDWeatherRender::releaseTumbleweeds()
     }
     mTumbleweedSeen.clear();
     mTumbleweedSeenFrame = 0;
+}
+
+namespace
+{
+    constexpr F32 SNOW_MESH_FIRST = 7.68f;
+    constexpr F32 SNOW_MESH_EDGE_END = 0.98f;
+    constexpr U32 SNOW_BASE_SIZE = 1024;
+    constexpr F64 SNOW_BASE_TEXEL = 0.08;
+    constexpr F64 SNOW_BASE_SNAP_TEXELS = 32;
+    constexpr F64 SNOW_BASE_REFRESH_SECONDS = 1.0;
+
+    struct DeepSnowGrid
+    {
+        U32 mCells;
+        U32 mLevels;
+        F32 mReach;
+    };
+
+    DeepSnowGrid deepSnowGrid(S32 quality, F32 reach)
+    {
+        U32 cells = 192;
+        F32 share = 1.f;
+        if (quality == 0)
+        {
+            cells = 64;
+            share = 10.f / 15.f;
+        }
+        else if (quality == 1)
+        {
+            cells = 96;
+            share = 13.f / 15.f;
+        }
+        reach = llclamp(reach, 1.f, 60.f) * share;
+        U32 levels = 1;
+        while (true)
+        {
+            const F32 s = SNOW_MESH_FIRST / (F32)cells * (F32)(1u << (levels - 1));
+            const F32 half = (F32)cells * 0.5f * s;
+            if (half - 2.f * s >= reach * SNOW_MESH_EDGE_END || levels >= 8)
+            {
+                return { cells, levels, reach };
+            }
+            ++levels;
+        }
+    }
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_DEEP_SNOW_GRID("ID Weather Deep Snow Grid");
+
+    bool deep_snow_grid_active()
+    {
+        IDWeatherRender& render = IDWeatherRender::instance();
+        if (render.deepSnowWanted())
+        {
+            return true;
+        }
+        render.releaseDeepSnow();
+        return false;
+    }
+
+    // After the shelter map (0), the fog flow (5) and the wet memory and trail (10), which it reads
+    FSFrameHooks::Registration sDeepSnowGrid(FSFramePoint::AfterShadows, 12, "ID Weather Deep Snow Grid", FTM_ID_WEATHER_DEEP_SNOW_GRID,
+                                             [](FSFrameHookContext&) { IDWeatherRender::instance().updateDeepSnow(); },
+                                             &deep_snow_grid_active);
+}
+
+bool IDWeatherRender::deepSnowWanted() const
+{
+    if (gIDHeadless || !gIDSnowBaseProgram.isComplete())
+    {
+        return false;
+    }
+    const IDWeatherSettings& e = IDWeather::instance().inEffect();
+    return e.mSnowDeep && e.mSnowSettles && snowWanted();
+}
+
+void IDWeatherRender::updateDeepSnow()
+{
+    static LLStaticHashedString s_corner("id_snow_base_corner");
+    static LLStaticHashedString s_stride("id_snow_base_stride");
+
+    mDeepReady = false;
+    mDeepDrawnView = false;
+    if (!mValid || !mMap.isComplete() || !mWetDrawn || gPipeline.mScreenTriangleVB.isNull())
+    {
+        return;
+    }
+
+    const IDWeather& weather = IDWeather::instance();
+    const LLVector3 centre = weather.trail().centre();
+    const LLVector3d centre_global = gAgent.getPosGlobalFromAgent(centre);
+    mDeepCentre = centre_global;
+    const DeepSnowGrid grid = deepSnowGrid(weather.rainLook().mQuality, weather.inEffect().mSnowDeepReach);
+    mDeepCells = grid.mCells;
+    mDeepLevels = grid.mLevels;
+    mDeepReach = grid.mReach;
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    if (!mDeepBase.isComplete())
+    {
+        if (mDeepFailedAt >= 0.0 && now - mDeepFailedAt < FAILED_RETRY_SECONDS && now >= mDeepFailedAt)
+        {
+            return;
+        }
+        if (!mDeepBase.allocate(SNOW_BASE_SIZE, SNOW_BASE_SIZE, GL_RGBA32F))
+        {
+            LL_WARNS("IDWeather") << "Deep snow: the base map could not be allocated, the snow lies flat" << LL_ENDL;
+            releaseDeepSnow();
+            mDeepFailedAt = now;
+            return;
+        }
+    }
+
+    const F64 step = SNOW_BASE_TEXEL * SNOW_BASE_SNAP_TEXELS;
+    const F64 half = SNOW_BASE_TEXEL * (F64)SNOW_BASE_SIZE * 0.5;
+    const S64 bx = (S64)std::round((centre_global.mdV[VX] - half) / step);
+    const S64 by = (S64)std::round((centre_global.mdV[VY] - half) / step);
+    const bool due = !mDeepBaseDrawn || mShelterDrawn != mDeepBaseShelter || bx != mDeepBaseX || by != mDeepBaseY ||
+                     now < mDeepBaseAt || now - mDeepBaseAt > SNOW_BASE_REFRESH_SECONDS;
+    if (due)
+    {
+        const LLVector3 corner = gAgent.getPosAgentFromGlobal(LLVector3d((F64)bx * step, (F64)by * step, 0.0));
+        const F32 texel = (F32)SNOW_BASE_TEXEL;
+        const F32 size = (F32)SNOW_BASE_SIZE;
+        const F32 reach = (grid.mReach * SNOW_MESH_EDGE_END + 2.f) / texel;
+        S32 lo[2];
+        S32 hi[2];
+        for (S32 k = 0; k < 2; ++k)
+        {
+            const F32 at = (centre.mV[k] - corner.mV[k]) / texel;
+            lo[k] = (S32)llclamp(std::floor(at - reach), 0.f, size);
+            hi[k] = (S32)llclamp(std::ceil(at + reach), 0.f, size);
+        }
+        LLGLSLShader& shader = gIDSnowBaseProgram;
+
+        gGL.flush();
+        LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+        LLGLDisable cull(GL_CULL_FACE);
+        LLGLDisable blend(GL_BLEND);
+        gGL.setColorMask(true, true);
+
+        mDeepBase.bindTarget();
+        {
+            LLGLDisable no_scissor(GL_SCISSOR_TEST);
+            const GLfloat zero[4] = { 0.f, 0.f, 0.f, 0.f };
+            glClearBufferfv(GL_COLOR, 0, zero);
+        }
+        GLint saved_scissor[4] = {};
+        glGetIntegerv(GL_SCISSOR_BOX, saved_scissor);
+        {
+            LLGLEnable scissor(GL_SCISSOR_TEST);
+            glScissor(lo[0], lo[1], llmax(hi[0] - lo[0], 1), llmax(hi[1] - lo[1], 1));
+
+            shader.bind();
+            bindShelter(shader);
+            bindWet(shader);
+            shader.uniform2f(s_corner, corner.mV[VX], corner.mV[VY]);
+            shader.uniform1f(s_stride, (F32)llmax(1.0, std::round(SNOW_BASE_TEXEL / mTexel)));
+
+            gPipeline.mScreenTriangleVB->setBuffer();
+            gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+
+            shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+            shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
+            shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+            shader.unbind();
+        }
+        glScissor(saved_scissor[0], saved_scissor[1], saved_scissor[2], saved_scissor[3]);
+        mDeepBase.flush();
+
+        mDeepBaseShelter = mShelterDrawn;
+        mDeepBaseX = bx;
+        mDeepBaseY = by;
+        mDeepBaseAt = now;
+        mDeepBaseDrawn = true;
+    }
+
+    mDeepReady = mDeepBaseDrawn;
+}
+
+void IDWeatherRender::setDeepSnowGrid(LLGLSLShader& shader) const
+{
+    static LLStaticHashedString s_mesh("id_snow_mesh");
+    static LLStaticHashedString s_corner("id_snow_base_corner");
+
+    const F64 step = SNOW_BASE_TEXEL * SNOW_BASE_SNAP_TEXELS;
+    const LLVector3 me = gAgent.getPosAgentFromGlobal(mDeepCentre);
+    const LLVector3 corner = gAgent.getPosAgentFromGlobal(LLVector3d((F64)mDeepBaseX * step, (F64)mDeepBaseY * step, 0.0));
+    shader.uniform4f(s_mesh, me.mV[VX], me.mV[VY], mDeepReach, (F32)(mDeepCells * 16 + mDeepLevels));
+    shader.uniform2f(s_corner, corner.mV[VX], corner.mV[VY]);
+}
+
+void IDWeatherRender::bindDeepSnowBase(LLGLSLShader& shader)
+{
+    setDeepSnowGrid(shader);
+    shader.bindTexture(LLShaderMgr::ID_SNOW_BASE_MAP, &mDeepBase, false, LLTexUnit::TFO_POINT);
+}
+
+void IDWeatherRender::releaseDeepSnow()
+{
+    mDeepBase.release();
+    mDeepCentre.setZero();
+    mDeepCells = 0;
+    mDeepLevels = 0;
+    mDeepReach = 0.f;
+    mDeepBaseX = 0;
+    mDeepBaseY = 0;
+    mDeepBaseShelter = 0;
+    mDeepBaseAt = -1.0;
+    mDeepBaseDrawn = false;
+    mDeepReady = false;
+    mDeepDrawnView = false;
+    mDeepFailedAt = -1.0;
 }
 
 bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)

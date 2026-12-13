@@ -292,6 +292,7 @@ LLGLSLShader            gIDDebrisProgram;
 LLGLSLShader            gIDWeatherTumbleweedProgram;
 LLGLSLShader            gIDWeatherTumbleweedMotionProgram;
 LLGLSLShader            gIDSnowPrintProgram;
+LLGLSLShader            gIDSnowBaseProgram;
 LLGLSLShader            gIDLightningProgram;
 LLGLSLShader            gIDAuroraFieldProgram;
 LLGLSLShader            gIDAuroraLightProgram;
@@ -2433,6 +2434,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDWeatherTumbleweedProgram.unload();
         gIDWeatherTumbleweedMotionProgram.unload();
         gIDSnowPrintProgram.unload();
+        gIDSnowBaseProgram.unload();
         gIDLightningProgram.unload();
         gIDAuroraFieldProgram.unload();
         gIDAuroraLightProgram.unload();
@@ -4973,6 +4975,20 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDSnowPrintProgram.mName << " failed to build, the snow takes no prints" << LL_ENDL;
             gIDSnowPrintProgram.unload();
+        }
+
+        gIDSnowBaseProgram.mName = "deferred/idSnowBaseF.glsl";
+        gIDSnowBaseProgram.mShaderFiles.clear();
+        gIDSnowBaseProgram.clearPermutations();
+        gIDSnowBaseProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDSnowBaseProgram.mShaderFiles.push_back(make_pair("deferred/idSnowBaseF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowBaseProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowBaseProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowBaseProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDSnowBaseProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDSnowBaseProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
+            gIDSnowBaseProgram.unload();
         }
 
         gIDLightningProgram.mName = "deferred/idLightningV.glsl";

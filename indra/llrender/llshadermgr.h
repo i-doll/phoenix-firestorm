@@ -440,6 +440,12 @@ public:
         ID_AURORA_LIGHT,                    //  "id_aurora_light" <ID:Weather/>
         ID_AURORA_MAP,                      //  "id_aurora_map" <ID:Weather/>
         ID_AVATAR_SNOW_MAP,                 //  "id_avatar_snow_map" <ID:Weather/>
+        ID_SNOW_BASE_MAP,                   //  "id_snow_base_map" <ID:Weather/>
+        ID_SNOW_POINTS_MAP,                 //  "id_snow_points_map" <ID:Weather/>
+        ID_SNOW_POINT_GROUND_MAP,           //  "id_snow_point_ground_map" <ID:Weather/>
+        ID_SNOW_CELLS_MAP,                  //  "id_snow_cells_map" <ID:Weather/>
+        ID_SNOW_PILLOW_MAP,                 //  "id_snow_pillow_map" <ID:Weather/>
+        ID_SNOW_BANK_MAP,                   //  "id_snow_bank_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;

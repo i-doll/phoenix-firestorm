@@ -131,6 +131,12 @@ public:
     void renderTumbleweedShadows(LLPipeline& pipe);
     void releaseTumbleweeds();
 
+    // Deep snow round the avatar: a base map of what it lies on and a grid's points, shapes and triangles, worked out after the
+    // shelter map; drawn into the G-buffer before the motion vectors. releaseDeepSnow() frees all of it.
+    bool deepSnowWanted() const;
+    void updateDeepSnow();
+    void releaseDeepSnow();
+
 private:
     void releaseSnowTextures();
     // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
@@ -165,6 +171,8 @@ private:
     bool allocateDebrisPool(U32 pool);
     U32 debrisFlags() const;
     bool allocateTumbleweeds();
+    void setDeepSnowGrid(LLGLSLShader& shader) const;
+    void bindDeepSnowBase(LLGLSLShader& shader);
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -310,6 +318,21 @@ private:
     U32 mTumbleweedSeenFrame = 0;
     U32 mTumbleweedShadowFrame = 0; // LLPipeline::mShadowFrame they were last drawn into
     F64 mTumbleweedFailedAt = -1.0;
+
+    LLRenderTarget mDeepBase;       // RGBA32F 1024²: x upper surface, y lower (-1e9 none), z inset from the upper's edge (m), w 1 own / 0.5 carried / 0 none
+    U32 mShelterDrawn = 0;          // counts shelter map redraws
+    LLVector3d mDeepCentre;         // global, the avatar the grid is built round
+    U32 mDeepCells = 0;
+    U32 mDeepLevels = 0;
+    F32 mDeepReach = 0.f;
+    S64 mDeepBaseX = 0;             // the base map's corner, in 2.56 m steps of global coordinates
+    S64 mDeepBaseY = 0;
+    U32 mDeepBaseShelter = 0;
+    F64 mDeepBaseAt = -1.0;
+    bool mDeepBaseDrawn = false;
+    bool mDeepReady = false;        // this frame's passes all ran
+    bool mDeepDrawnView = false;    // the draw ran in the current view
+    F64 mDeepFailedAt = -1.0;
 };
 
 #endif // ID_WEATHERRENDER_H

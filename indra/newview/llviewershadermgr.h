@@ -334,6 +334,7 @@ extern LLGLSLShader         gIDDebrisProgram;
 extern LLGLSLShader         gIDWeatherTumbleweedProgram;
 extern LLGLSLShader         gIDWeatherTumbleweedMotionProgram;
 extern LLGLSLShader         gIDSnowPrintProgram;
+extern LLGLSLShader         gIDSnowBaseProgram;
 extern LLGLSLShader         gIDLightningProgram;
 extern LLGLSLShader         gIDAuroraFieldProgram;
 extern LLGLSLShader         gIDAuroraLightProgram;

@@ -65,3 +65,146 @@ float idSnowPressedSmooth(vec2 xy)
     float d = textureLod(id_snow_trail_map, vec2(h1.x, h1.y), 0.0).r;
     return (g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d)) * id_snow_trail_kept;
 }
+
+uniform sampler2D id_snow_base_map;   // RGBA32F: x upper surface, y lower (-1e9 none), z inset from the upper's edge (m), w 1 own / 0.5 carried / 0 none
+uniform vec2 id_snow_base_corner;     // agent xy of texel (0, 0)'s corner
+uniform vec4 id_snow_mesh;            // xy the avatar (agent), z reach, w cells * 16 + levels
+
+const float ID_SNOW_BASE_TEXEL = 0.08;
+const float ID_SNOW_BASE_NEAR = 0.3;
+
+float idRainTerrain(vec2 agent_xy);
+vec3 idRainTerrainNormal(vec2 xy);
+float idRainTerrainBend(vec2 xy, float terrain);
+
+bool idSnowBaseOpen(vec4 v)
+{
+    return v.x > -1.0e8 && v.y < -1.0e8 && v.z > ID_SNOW_BASE_NEAR * 0.99;
+}
+
+float idSnowBaseOwn(vec4 v)
+{
+    return v.z > 0.0 ? v.x : v.y;
+}
+
+vec4 idSnowBaseAt(vec2 xy)
+{
+    vec2 q = (xy - id_snow_base_corner) / ID_SNOW_BASE_TEXEL - vec2(0.5);
+    float size = float(textureSize(id_snow_base_map, 0).x);
+    if (any(lessThan(q, vec2(1.0))) || any(greaterThan(q, vec2(size - 3.0))))
+    {
+        return vec4(-1.0e9, -1.0e9, 0.0, -1.0);
+    }
+    ivec2 i = ivec2(floor(q));
+    vec2 f = fract(q);
+    vec4 v[4];
+    v[0] = texelFetch(id_snow_base_map, i, 0);
+    v[1] = texelFetch(id_snow_base_map, i + ivec2(1, 0), 0);
+    v[2] = texelFetch(id_snow_base_map, i + ivec2(0, 1), 0);
+    v[3] = texelFetch(id_snow_base_map, i + ivec2(1, 1), 0);
+    float w[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    int near = -1;
+    for (int k = 0; k < 4; ++k)
+    {
+        if (v[k].w > 0.25 && (near < 0 || w[k] > w[near]))
+        {
+            near = k;
+        }
+    }
+    if (near < 0)
+    {
+        return vec4(-1.0e9, -1.0e9, 0.0, -1.0);
+    }
+    vec4 ref_v = v[near];
+    float edges = 0.0;
+    for (int k = 0; k < 4; ++k)
+    {
+        bool opened = v[k].w > 0.25 && idSnowBaseOpen(v[k]);
+        if (v[k].w > 0.25 && !opened)
+        {
+            edges += 1.0;
+        }
+        if (idSnowBaseOpen(ref_v) && v[k].w > 0.25 && !opened && abs(idSnowBaseOwn(v[k]) - idSnowBaseOwn(v[near])) < 0.15)
+        {
+            ref_v = v[k];
+        }
+    }
+    vec2 hi = vec2(0.0);
+    vec2 lo = vec2(0.0);
+    vec2 g = vec2(0.0);
+    for (int k = 0; k < 4; ++k)
+    {
+        if (v[k].w < 0.25)
+        {
+            continue;
+        }
+        float wk = w[k] + 1.0e-4;
+        float own = idSnowBaseOwn(v[k]);
+        bool same_hi = v[k].x < -1.0e8 || ref_v.x < -1.0e8 || abs(v[k].x - ref_v.x) < 0.1;
+        bool same_lo = v[k].y < -1.0e8 || ref_v.y < -1.0e8 || abs(v[k].y - ref_v.y) < 0.1;
+        vec4 t = v[k];
+        if (!same_hi || !same_lo || (idSnowBaseOpen(v[k]) && edges > 0.5))
+        {
+            float to_hi = ref_v.x > -1.0e8 ? abs(own - ref_v.x) : 1.0e6;
+            float to_lo = ref_v.y > -1.0e8 ? abs(own - ref_v.y) : 1.0e6;
+            if (min(to_hi, to_lo) > 0.2)
+            {
+                continue;
+            }
+            t = to_hi < to_lo ? vec4(own, -1.0e9, ID_SNOW_BASE_NEAR, 1.0) : vec4(-1.0e9, own, -ID_SNOW_BASE_NEAR, 1.0);
+        }
+        if (t.x > -1.0e8)
+        {
+            hi += vec2(t.x, 1.0) * wk;
+        }
+        if (t.y > -1.0e8)
+        {
+            lo += vec2(t.y, 1.0) * wk;
+        }
+        g += vec2(t.z, 1.0) * wk;
+    }
+    if (g.y < 1.0e-6)
+    {
+        return vec4(-1.0e9, -1.0e9, 0.0, -1.0);
+    }
+    return vec4(
+        hi.y > 1.0e-5 ? hi.x / max(hi.y, 1.0e-6) : -1.0e9,
+        lo.y > 1.0e-5 ? lo.x / max(lo.y, 1.0e-6) : -1.0e9,
+        g.x / g.y,
+        edges < 0.5 ? 1.0 : 0.0);
+}
+
+float idSnowBaseOn(vec2 xy)
+{
+    vec2 q = (xy - id_snow_base_corner) / ID_SNOW_BASE_TEXEL - vec2(0.5);
+    float size = float(textureSize(id_snow_base_map, 0).x);
+    if (any(lessThan(q, vec2(1.0))) || any(greaterThan(q, vec2(size - 3.0))))
+    {
+        return 0.0;
+    }
+    ivec2 i = ivec2(floor(q));
+    vec2 f = fract(q);
+    vec4 on = vec4(
+        texelFetch(id_snow_base_map, i, 0).w > 0.75 ? 1.0 : 0.0,
+        texelFetch(id_snow_base_map, i + ivec2(1, 0), 0).w > 0.75 ? 1.0 : 0.0,
+        texelFetch(id_snow_base_map, i + ivec2(0, 1), 0).w > 0.75 ? 1.0 : 0.0,
+        texelFetch(id_snow_base_map, i + ivec2(1, 1), 0).w > 0.75 ? 1.0 : 0.0);
+    return mix(mix(on.x, on.y, f.x), mix(on.z, on.w, f.x), f.y);
+}
+
+vec2 idSnowBaseTerrain(float z, vec2 xy)
+{
+    float t = idRainTerrain(xy);
+    if (z < -1.0e8 || t < -1.0e8 || abs(z - t) > 0.35)
+    {
+        return vec2(z, 0.0);
+    }
+    vec3 n = idRainTerrainNormal(xy);
+    float steep = n.z > 0.0 ? length(n.xy) / max(n.z, 0.3) : 0.0;
+    float off = max(0.05 + 0.1 * min(steep, 1.5) + max(idRainTerrainBend(xy, t), 0.0), 0.35 * smoothstep(0.55, 0.85, steep));
+    if (abs(z - t) > off)
+    {
+        return vec2(z, 0.0);
+    }
+    return vec2(t, 1.0);
+}
