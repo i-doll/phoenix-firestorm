@@ -19,16 +19,27 @@ uniform float id_min_step;
 uniform float id_probe_min;
 uniform float id_layer_base[4];
 uniform float id_layer_top[4];
+uniform int   id_layer_type[4];
 uniform float id_planet_radius;
 uniform vec3  id_camera_global;
 
+#if defined(ID_CLOUD_FAST)
+float idCloudDensityAllFastCheap(vec3 world_pos, float footprint_m);
+float idCloudDensityAllFastP(vec3 world_pos, float footprint_m, bool cheap, out float profile);
+#define ID_DENSITY_CHEAP(wp, fp) idCloudDensityAllFastCheap(wp, fp)
+#define ID_DENSITY_PRIMARY(wp, fp, chp, prof) idCloudDensityAllFastP(wp, fp, chp, prof)
+#else
 float idCloudDensityAll(vec3 world_pos, float footprint_m, bool cheap);
+float idCloudDensityAllP(vec3 world_pos, float footprint_m, bool cheap, out float profile);
+#define ID_DENSITY_CHEAP(wp, fp) idCloudDensityAll(wp, fp, true)
+#define ID_DENSITY_PRIMARY(wp, fp, chp, prof) idCloudDensityAllP(wp, fp, chp, prof)
+#endif
 float idCloudSigma(float density);
 float idAltitude(vec3 rel);
 void idCloudLighting(vec3 dir_eye, vec3 up_eye, vec3 light_eye, out vec3 sunlit, out vec3 amblit);
-vec3 idCloudSampleLight(vec3 rel, float alt, float ts, float sigma, float profile, float footprint, float cos_theta, vec3 light_w,
-                        vec3 light_eye, vec2 tc, vec3 sunlit, vec3 amblit);
-float idCloudDensityAllP(vec3 world_pos, float footprint_m, bool cheap, out float profile);
+vec4 idSunPhaseWeights(float cos_theta);
+vec3 idCloudSampleLight(vec3 rel, float alt, float ts, float sigma, float profile, float footprint, float cos_theta, vec4 phase_w,
+                        vec3 light_w, vec3 light_eye, vec3 sunlit, vec3 amblit);
 void idHaze(vec3 pos_eye, vec3 light_eye, out vec3 add, out float att);
 
 // ---- Ray march ----
@@ -108,6 +119,15 @@ void idAddSegment(float a, float b, float t_end, inout float seg0[ID_MAX_SEGMENT
     }
 }
 
+// Exact non-empty upper bound of a layer's shell: altocumulus is 0 past h = 0.725, cirrus past 0.9.
+float idEffectiveTop(int i)
+{
+    int type = id_layer_type[i];
+    if (type == 4) return mix(id_layer_base[i], id_layer_top[i], 0.725);
+    if (type == 5) return mix(id_layer_base[i], id_layer_top[i], 0.9);
+    return id_layer_top[i];
+}
+
 // The parts of the view ray inside any layer's shells, before t_end and the ground, sorted and merged.
 int idRaySegments(vec3 dir, float t_end, out float seg0[ID_MAX_SEGMENTS], out float seg1[ID_MAX_SEGMENTS])
 {
@@ -131,7 +151,7 @@ int idRaySegments(vec3 dir, float t_end, out float seg0[ID_MAX_SEGMENTS], out fl
     {
         float o0;
         float o1;
-        if (!idShellHit(id_layer_top[i], dir.z, o0, o1) || o1 <= 0.0)
+        if (!idShellHit(idEffectiveTop(i), dir.z, o0, o1) || o1 <= 0.0)
         {
             continue;
         }
@@ -185,108 +205,154 @@ int idRaySegments(vec3 dir, float t_end, out float seg0[ID_MAX_SEGMENTS], out fl
     return m;
 }
 
-void idMarch(vec3 dir, vec2 tc, float scene_t, int steps, float jitter, float pixel_angle, vec3 light_w, vec3 light_eye, vec3 sunlit, vec3 amblit,
-             out vec3 scatter, out float trans, out float w_sum, out float wd_sum)
+// Single-layer scalar shell intersection: avoids declaring or indexing the 8-element segment arrays.
+int idSingleLayerSegments(vec3 dir, float t_end, out vec2 segA, out vec2 segB)
 {
-    scatter = vec3(0.0);
-    trans = 1.0;
-    w_sum = 0.0;
-    wd_sum = 0.0;
+    segA = vec2(0.0);
+    segB = vec2(0.0);
 
-    float seg0[ID_MAX_SEGMENTS];
-    float seg1[ID_MAX_SEGMENTS];
-    int n = idRaySegments(dir, min(scene_t, ID_MAX_DIST), seg0, seg1);
-
-    if (n == 0)
+    float g0;
+    float g1;
+    float ground_alt = min(0.0, id_camera_global.z - 1.0);
+    if (idShellHit(ground_alt, dir.z, g0, g1) && g0 > 0.0)
     {
-        return;
+        t_end = min(t_end, g0);
     }
 
-    float cos_theta = dot(dir, light_w);
-    float fade_far = ID_FADE_START;
-
-    // Empty sky is crossed with long, cheap probes. Once a probe finds cloud, the span is marched
-    // again in short steps sized to the pixel footprint, so near and far cloud both get detail.
-    // Past three quarters of the budget the step doubles every sixteenth of it, so a long ray still
-    // ends; growing earlier slices clouds into visible horizontal plates.
-    int budget = steps * 6;
-    float step_scale = 4.0 * 96.0 / float(steps);
-    int iter = 0;
-    bool done = false;
-    for (int sgi = 0; sgi < n && !done; ++sgi)
+    float o0;
+    float o1;
+    if (!idShellHit(idEffectiveTop(0), dir.z, o0, o1) || o1 <= 0.0)
     {
-        float t = seg0[sgi];
-        float t_end = seg1[sgi];
-        bool inside = false;
-        int empty = 0;
-        // The last probe that found nothing. Fine marching restarts there, not at the probe grid,
-        // so the cloud's outer skin is never skipped; skipping it left grid-aligned stripes.
-        float clear_t = t;
-        while (t < t_end && iter < budget)
+        return 0;
+    }
+
+    float i0;
+    float i1;
+    int n = 0;
+    if (!idShellHit(id_layer_base[0], dir.z, i0, i1) || i1 <= 0.0)
+    {
+        float a = max(o0, 0.0);
+        float b = min(o1, t_end);
+        if (b > a) { segA = vec2(a, b); n = 1; }
+    }
+    else if (i0 <= 0.0)
+    {
+        float a = max(i1, 0.0);
+        float b = min(o1, t_end);
+        if (b > a) { segA = vec2(a, b); n = 1; }
+    }
+    else
+    {
+        float a0 = max(o0, 0.0);
+        float b0 = min(i0, t_end);
+        if (b0 > a0) { segA = vec2(a0, b0); n = 1; }
+        float a1 = max(i1, 0.0);
+        float b1 = min(o1, t_end);
+        if (b1 > a1)
         {
-            ++iter;
-            float grow = exp2(max(0.0, float(iter - budget * 3 / 4) / float(max(budget / 16, 1))));
-            float fine = max(id_min_step, t * pixel_angle * step_scale) * grow;
-
-            if (!inside)
-            {
-                // Probes grow with distance, so crossing kilometres of clear sky does not use up the
-                // step budget before the ray reaches distant cloud.
-                float coarse = min(max(fine * 4.0, id_probe_min + 0.03 * t), t_end - t);
-                float tp = t + coarse * jitter;
-                vec3 prel = dir * tp;
-                vec3 pwp = vec3(id_camera_global.xy + prel.xy, idAltitude(prel));
-                if (idCloudDensityAll(pwp, max(tp * pixel_angle, coarse * 0.25), true) > 0.0)
-                {
-                    inside = true;
-                    empty = 0;
-                    t = clear_t;
-                    continue;
-                }
-                clear_t = tp;
-                t += coarse;
-                continue;
-            }
-
-            float ds = min(fine, t_end - t);
-            float ts = t + ds * jitter;
-            t += ds;
-
-            vec3 rel = dir * ts;
-            float alt = idAltitude(rel);
-            vec3 wp = vec3(id_camera_global.xy + rel.xy, alt);
-            float footprint = max(max(ts * pixel_angle, 0.25 * ds), 1.0);
-
-            float profile;
-            float dens = idCloudDensityAllP(wp, footprint, id_detail_noise == 0, profile) * (1.0 - smoothstep(fade_far, ID_MAX_DIST, ts));
-            if (dens <= 0.0)
-            {
-                if (++empty >= 4)
-                {
-                    inside = false;
-                    clear_t = ts;
-                }
-                continue;
-            }
-            empty = 0;
-
-            float sigma = idCloudSigma(dens);
-            vec3 light = idCloudSampleLight(rel, alt, ts, sigma, profile, footprint, cos_theta, light_w, light_eye, tc, sunlit, amblit);
-
-            float step_trans = exp(-sigma * ds);
-            float absorbed = trans * (1.0 - step_trans);
-            scatter += light * absorbed;
-            w_sum += absorbed;
-            wd_sum += absorbed * ts;
-            trans *= step_trans;
-
-            if (trans < 0.005)
-            {
-                done = true;
-                break;
-            }
+            if (n == 0) { segA = vec2(a1, b1); n = 1; }
+            else { segB = vec2(a1, b1); n = 2; }
         }
     }
+    return n;
+}
+
+bool idMarchSegment(vec3 dir, float t_start, float t_end, int budget, int grow_start, float inv_grow_span, float step_scale,
+                    float jitter, float pixel_angle, float cos_theta, vec4 phase_w, vec3 light_w, vec3 light_eye, vec3 sunlit, vec3 amblit,
+                    inout int iter, inout vec3 last_light, inout bool has_light,
+                    inout vec3 scatter, inout float trans, inout float w_sum, inout float wd_sum)
+{
+    float t = t_start;
+    bool inside = false;
+    int empty = 0;
+    // The last probe that found nothing. Fine marching restarts there, not at the probe grid,
+    // so the cloud's outer skin is never skipped; skipping it left grid-aligned stripes.
+    float clear_t = t;
+    float hit_t = t;
+    while (t < t_end && iter < budget)
+    {
+        ++iter;
+        float grow = iter > grow_start ? exp2(float(iter - grow_start) * inv_grow_span) : 1.0;
+        float fine = max(id_min_step, t * pixel_angle * step_scale) * grow;
+
+        if (!inside)
+        {
+            // Probes grow with distance, so crossing kilometres of clear sky does not use up the
+            // step budget before the ray reaches distant cloud.
+            float coarse = min(max(fine * 4.0, id_probe_min + 0.03 * t), t_end - t);
+            float tp = t + coarse * jitter;
+            vec3 prel = dir * tp;
+            vec3 pwp = vec3(id_camera_global.xy + prel.xy, idAltitude(prel));
+            if (ID_DENSITY_CHEAP(pwp, max(tp * pixel_angle, coarse * 0.25)) > 0.0)
+            {
+                // Narrow the empty gap between clear_t and tp before switching to fine steps.
+                for (int r = 0; r < 2 && (tp - clear_t) > fine * 2.0; ++r)
+                {
+                    float mid = 0.5 * (clear_t + tp);
+                    vec3 mrel = dir * mid;
+                    vec3 mwp = vec3(id_camera_global.xy + mrel.xy, idAltitude(mrel));
+                    if (ID_DENSITY_CHEAP(mwp, max(mid * pixel_angle, 0.25 * (tp - clear_t))) <= 0.0)
+                    {
+                        clear_t = mid;
+                    }
+                    else
+                    {
+                        tp = mid;
+                    }
+                }
+                inside = true;
+                empty = 0;
+                hit_t = tp;
+                t = clear_t;
+                continue;
+            }
+            clear_t = tp;
+            t += coarse;
+            continue;
+        }
+
+        float ds = min(fine, t_end - t);
+        float ts = t + ds * jitter;
+        t += ds;
+
+        vec3 rel = dir * ts;
+        float alt = idAltitude(rel);
+        vec3 wp = vec3(id_camera_global.xy + rel.xy, alt);
+        float footprint = max(max(ts * pixel_angle, 0.25 * ds), 1.0);
+
+        float profile;
+        float dens = ID_DENSITY_PRIMARY(wp, footprint, id_detail_noise == 0, profile) * (1.0 - smoothstep(ID_FADE_START, ID_MAX_DIST, ts));
+        if (dens <= 0.0)
+        {
+            if (ts >= hit_t && ++empty >= 4)
+            {
+                inside = false;
+                clear_t = ts;
+            }
+            continue;
+        }
+        empty = 0;
+
+        float sigma = idCloudSigma(dens);
+        float step_trans = exp(-sigma * ds);
+        float absorbed = trans * (1.0 - step_trans);
+        if (absorbed >= 1e-4 || !has_light)
+        {
+            last_light = idCloudSampleLight(rel, alt, ts, sigma, profile, footprint, cos_theta, phase_w, light_w, light_eye, sunlit, amblit);
+            has_light = true;
+        }
+
+        scatter += last_light * absorbed;
+        w_sum += absorbed;
+        wd_sum += absorbed * ts;
+        trans *= step_trans;
+
+        if (trans < 0.005)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void main()
@@ -295,7 +361,8 @@ void main()
     vec2 tc = (cell + 0.5) / id_march_grid;
     vec2 px = 1.0 / id_march_grid;
     float depth = getDepth(tc);
-    float scene_center = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(tc, depth).xyz);
+    bool far_depth = isFarDepth(depth);
+    float scene_center = far_depth ? ID_MAX_DIST : length(getPositionWithDepth(tc, depth).xyz);
 
     mat3 eye_to_world = mat3(id_eye_to_world);
     vec3 light_eye = normalize((sun_up_factor == 1) ? sun_dir : moon_dir);
@@ -304,13 +371,17 @@ void main()
     vec3 center_dir = normalize(getPositionWithDepth(tc, 0.5).xyz);
     float pixel_angle = max(length(dFdx(center_dir)) / id_march_block.x, length(dFdy(center_dir)) / id_march_block.y);
 
-    vec3 sunlit;
-    vec3 amblit;
-    idCloudLighting(center_dir, up_eye, light_eye, sunlit, amblit);
-
     int samples = clamp(id_samples, 1, 4);
     int steps = clamp(id_steps, 1, 256);
+    int budget = steps * 6;
+    int grow_start = budget * 3 / 4;
+    float inv_grow_span = 1.0 / float(max(budget / 16, 1));
+    float step_scale = 4.0 * 96.0 / float(steps);
     float jitter = idJitter(cell, id_jitter_seed);
+
+    vec3 sunlit = vec3(0.0);
+    vec3 amblit = vec3(0.0);
+    bool lit_ready = false;
 
     vec3 scatter = vec3(0.0);
     float trans = 0.0;
@@ -319,15 +390,75 @@ void main()
     for (int k = 0; k < samples; ++k)
     {
         vec2 stc = samples > 1 ? tc + ID_SS_OFFSETS[k] * px : tc;
-        vec3 dir_eye = normalize(getPositionWithDepth(stc, 0.5).xyz);
-        float scene_t = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(stc, depth).xyz);
+        vec3 dir_eye = samples > 1 ? normalize(getPositionWithDepth(stc, 0.5).xyz) : center_dir;
+        float scene_t = samples > 1 ? (far_depth ? ID_MAX_DIST : length(getPositionWithDepth(stc, depth).xyz)) : scene_center;
+        vec3 dir_w = normalize(eye_to_world * dir_eye);
+        float t_limit = min(scene_t, ID_MAX_DIST);
 
-        vec3 s_scatter;
-        float s_trans;
-        float s_w;
-        float s_wd;
-        idMarch(normalize(eye_to_world * dir_eye), stc, scene_t, steps, fract(jitter + 0.25 * float(k)),
-                pixel_angle, light_w, light_eye, sunlit, amblit, s_scatter, s_trans, s_w, s_wd);
+        vec3 s_scatter = vec3(0.0);
+        float s_trans = 1.0;
+        float s_w = 0.0;
+        float s_wd = 0.0;
+
+        if (id_layer_count == 1)
+        {
+            vec2 segA;
+            vec2 segB;
+            int n = idSingleLayerSegments(dir_w, t_limit, segA, segB);
+            if (n > 0)
+            {
+                if (!lit_ready)
+                {
+                    idCloudLighting(center_dir, up_eye, light_eye, sunlit, amblit);
+                    lit_ready = true;
+                }
+                float cos_theta = dot(dir_w, light_w);
+                vec4 phase_w = idSunPhaseWeights(cos_theta);
+                float sjitter = fract(jitter + 0.25 * float(k));
+                int iter = 0;
+                vec3 last_light = vec3(0.0);
+                bool has_light = false;
+                bool done = idMarchSegment(dir_w, segA.x, segA.y, budget, grow_start, inv_grow_span, step_scale, sjitter,
+                                           pixel_angle, cos_theta, phase_w, light_w, light_eye, sunlit, amblit,
+                                           iter, last_light, has_light, s_scatter, s_trans, s_w, s_wd);
+                if (!done && n > 1)
+                {
+                    idMarchSegment(dir_w, segB.x, segB.y, budget, grow_start, inv_grow_span, step_scale, sjitter,
+                                   pixel_angle, cos_theta, phase_w, light_w, light_eye, sunlit, amblit,
+                                   iter, last_light, has_light, s_scatter, s_trans, s_w, s_wd);
+                }
+            }
+        }
+        else
+        {
+            float seg0[ID_MAX_SEGMENTS];
+            float seg1[ID_MAX_SEGMENTS];
+            int n = idRaySegments(dir_w, t_limit, seg0, seg1);
+            if (n > 0)
+            {
+                if (!lit_ready)
+                {
+                    idCloudLighting(center_dir, up_eye, light_eye, sunlit, amblit);
+                    lit_ready = true;
+                }
+                float cos_theta = dot(dir_w, light_w);
+                vec4 phase_w = idSunPhaseWeights(cos_theta);
+                float sjitter = fract(jitter + 0.25 * float(k));
+                int iter = 0;
+                vec3 last_light = vec3(0.0);
+                bool has_light = false;
+                for (int sgi = 0; sgi < n; ++sgi)
+                {
+                    if (idMarchSegment(dir_w, seg0[sgi], seg1[sgi], budget, grow_start, inv_grow_span, step_scale, sjitter,
+                                       pixel_angle, cos_theta, phase_w, light_w, light_eye, sunlit, amblit,
+                                       iter, last_light, has_light, s_scatter, s_trans, s_w, s_wd))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
         scatter += s_scatter;
         trans += s_trans;
         w_sum += s_w;

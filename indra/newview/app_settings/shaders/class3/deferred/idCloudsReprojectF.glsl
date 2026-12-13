@@ -25,6 +25,7 @@ uniform mat4  id_last_proj;
 uniform vec2  id_march_grid;
 uniform ivec2 id_march_block;
 uniform ivec2 id_march_offset;
+uniform int   id_camera_static;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
@@ -61,8 +62,20 @@ void main()
 
     vec2 uv = (vec2(p) + 0.5) / id_march_grid;
     float depth = getDepth(uv);
+    bool far_depth = isFarDepth(depth);
+    float scene_t = far_depth ? ID_MAX_DIST : length(getPositionWithDepth(uv, depth).xyz);
+
+    // Fast path when the camera did not move and the scene surface did not change: no motion
+    // clamping, ray reconstruction, matrix projection, or bilinear history filter applies.
+    vec2 cur_hd = texelFetch(idCloudHistoryDepth, p, 0).rg;
+    if (id_camera_static != 0 && idSameSurface(cur_hd.g, scene_t))
+    {
+        frag_data[0] = texelFetch(idCloudHistory, p, 0);
+        frag_data[1] = vec4(cur_hd.r, scene_t, 0.0, 1.0);
+        return;
+    }
+
     vec3 dir = normalize(getPositionWithDepth(uv, 0.5).xyz);
-    float scene_t = isFarDepth(depth) ? ID_MAX_DIST : length(getPositionWithDepth(uv, depth).xyz);
 
     // This frame's samples around the block, restricted to those that saw the same surface, so
     // neither the fallback nor the clamp carries cloud across a depth edge.
@@ -107,7 +120,7 @@ void main()
     float d = fresh_dist;
     if (d > ID_NO_CLOUD)
     {
-        d = texelFetch(idCloudHistoryDepth, p, 0).r;
+        d = cur_hd.r;
     }
     d = min(d, scene_t);
 
@@ -121,7 +134,7 @@ void main()
     {
         // The scene distance this pixel had from last frame's camera. The march clips at the
         // scene, so history texels marched against another surface are left out.
-        float last_scene_t = isFarDepth(depth) ? ID_MAX_DIST : length((id_reproject * vec4(dir * scene_t, 1.0)).xyz);
+        float last_scene_t = far_depth ? ID_MAX_DIST : length((id_reproject * vec4(dir * scene_t, 1.0)).xyz);
 
         ivec2 hist_max = textureSize(idCloudHistory, 0) - 1;
         vec2 f = puv * id_march_grid - 0.5;

@@ -311,6 +311,7 @@ extern LLGLSLShader         gFSIndirectTemporalProgram; // <FS:Trish/>
 
 // <ID:VolumetricClouds>
 extern LLGLSLShader         gIDCloudsProgram;
+extern LLGLSLShader         gIDCloudsFastProgram;
 extern LLGLSLShader         gIDCloudsCompositeProgram;
 extern LLGLSLShader         gIDCloudShadowProgram;
 extern LLGLSLShader         gIDCloudsReprojectProgram;

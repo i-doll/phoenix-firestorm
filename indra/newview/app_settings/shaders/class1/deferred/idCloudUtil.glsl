@@ -34,6 +34,7 @@ vec3 idEyeFromRel(vec3 rel)
 
 const float ID_WEATHER_TILE_M = 40960.0;
 const float ID_WEATHER_TEXEL_M = 80.0;
+const float ID_WEATHER_DIM = 512.0;
 const float ID_SIGMA_MAX = 0.04;
 
 float idRemap(float v, float lo, float hi, float new_lo, float new_hi)
@@ -60,12 +61,11 @@ vec4 idWeatherSample(vec2 uv, float lod)
     {
         return textureLod(idCloudWeather, uv, lod);
     }
-    vec2 dim = vec2(textureSize(idCloudWeather, 0));
-    vec2 p = uv * dim - 0.5;
+    vec2 p = uv * ID_WEATHER_DIM - 0.5;
     vec2 i = floor(p);
     vec2 f = p - i;
     f = f * f * (3.0 - 2.0 * f);
-    return textureLod(idCloudWeather, (i + f + 0.5) / dim, 0.0);
+    return textureLod(idCloudWeather, (i + f + 0.5) * (1.0 / ID_WEATHER_DIM), 0.0);
 }
 
 // Cubic B-spline filtering from eight trilinear fetches. Unlike plain trilinear it has no creases
@@ -73,7 +73,7 @@ vec4 idWeatherSample(vec2 uv, float lod)
 // displacement of a kilometre without leaving a grid on the surface.
 vec4 idTextureBSpline3D(sampler3D tex, vec3 uvw, float lod)
 {
-    float dim = float(textureSize(tex, int(lod)).x);
+    float dim = max(128.0 * exp2(-floor(lod)), 1.0);
     vec3 p = uvw * dim - 0.5;
     vec3 i = floor(p);
     vec3 f = p - i;
@@ -158,16 +158,245 @@ float idCloudHeightCost(int type, float h, float top)
     if (type == 0)
     {
         // Steep, bulging sides for most of the height, then a rounded crown.
-        return pow(hh, 4.0) + 0.6 * (1.0 - smoothstep(0.0, 0.15, h));
+        float hh2 = hh * hh;
+        return hh2 * hh2 + 0.6 * (1.0 - smoothstep(0.0, 0.15, h));
     }
     return hh * hh + 0.6 * (1.0 - smoothstep(0.0, 0.15, h));
 }
 
-// Normalised cloud density of one layer at world_pos (x, y: global metres wrapped to the weather
-// tile, z: metres above sea level). footprint_m is the size of the sampled area, for mip selection.
-// cheap skips the detail erosion, for light and shadow marches. profile is the large-scale fill of
-// the cloud before any detail, 1 deep inside and 0 outside.
-float idCloudDensityP(vec3 world_pos, int layer, float footprint_m, bool cheap, out float profile)
+// Bounds on idCloudCellTop(type, size) for heaped non-storm types: x = min (size 0), y = max (size 1).
+vec2 idCloudCellTopRange(int type)
+{
+    if (type == 3) return vec2(0.4, 0.9);
+    if (type == 4) return vec2(0.4, 0.6);
+    return vec2(0.5, 1.0);
+}
+
+// Lightweight density for non-storm, non-fog cloud types (cumulus, stratus, stratocumulus,
+// altocumulus, cirrus). Referenced directly by gIDCloudsFastProgram so Fog/Cumulonimbus and
+// idTextureBSpline3D are dead-stripped from its linked binary.
+float idCloudDensitySimpleCheap(vec3 world_pos, int layer, float footprint_m)
+{
+    float base = id_layer_base[layer];
+    float top = id_layer_top[layer];
+    float h = (world_pos.z - base) / max(top - base, 1.0);
+    if (h <= 0.0 || h >= 1.0)
+    {
+        return 0.0;
+    }
+
+    int type = id_layer_type[layer];
+    if (type == 4 && h >= 0.725)
+    {
+        return 0.0;
+    }
+
+    vec2 xy = world_pos.xy - id_layer_wind[layer];
+    vec2 wuv = xy / ID_WEATHER_TILE_M;
+
+    float weather_lod = log2(max(footprint_m / ID_WEATHER_TEXEL_M, 1.0));
+    float c = id_layer_coverage[layer];
+    float inv_c = 1.0 / max(c, 0.05);
+    float overcast = smoothstep(0.85, 1.0, c);
+
+    if (type == 2 || type == 5)
+    {
+        float envelope = 1.0 - idCloudHeightCost(type, h, 1.0);
+        if (envelope <= 0.0)
+        {
+            return 0.0;
+        }
+        float x = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(x, 1.0, overcast);
+        if (x <= 0.0)
+        {
+            return 0.0;
+        }
+
+        vec4 tp = idCloudTypeParams(type);
+        vec2 st = id_layer_streak[layer];
+        vec2 uv = vec2(dot(xy, st), dot(xy, vec2(-st.y, st.x)));
+        if (type == 5)
+        {
+            float bend = textureLod(idCloudNoiseBase, vec3(uv.x / 20480.0, uv.y / 5120.0, 0.37), 1.0).r;
+            uv.y += (bend - 0.5) * 3000.0;
+        }
+        float along = type == 5 ? 0.0625 : 0.5;
+        vec2 nxy = uv * vec2(along, 1.0);
+
+        float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
+        vec4 n = textureLod(idCloudNoiseBase, vec3(nxy, world_pos.z * tp.w) / tp.x, base_lod);
+
+        if (type == 5)
+        {
+            float band = smoothstep(0.0, 0.6, x + 0.25 * c);
+            float strand = 1.0 - abs(n.r * 2.0 - 1.0);
+            float bundle = smoothstep(0.3, 0.55, n.g);
+            float lo = 0.6 - 0.35 * c;
+            float hair = strand * bundle;
+            if (hair <= lo)
+            {
+                return 0.0;
+            }
+            return smoothstep(lo, lo + 0.2, hair) * band * envelope * id_layer_density[layer] * idCloudTypeExtinction(type);
+        }
+
+        float worley = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
+        float mottle = mix(worley, 0.5, 0.4 * id_layer_detail[layer]);
+        float sheet = x + (mottle - 0.5) * 0.6 - (1.0 - c) * 0.8;
+        float d = smoothstep(0.0, 0.5, sheet) * mix(0.5, 1.0, mottle) * envelope;
+        return d * id_layer_density[layer] * idCloudTypeExtinction(type);
+    }
+
+    if (overcast <= 0.0)
+    {
+        float reach = (idWeatherChannel(textureLod(idCloudWeather, wuv, weather_lod + 3.0), layer) + c - 1.0) * inv_c;
+        if (reach <= -0.5)
+        {
+            return 0.0;
+        }
+    }
+
+    vec4 tp = idCloudTypeParams(type);
+    float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
+    vec4 nw = textureLod(idCloudNoiseBase, vec3(xy, world_pos.z * tp.w) / tp.x, base_lod);
+    vec2 warp = (nw.rg - 0.5) * (type == 3 ? 500.0 : (type == 4 ? 160.0 : 450.0));
+
+    vec2 wuv_w = (xy + warp) / ID_WEATHER_TILE_M;
+    float x = 1.0;
+    if (overcast < 1.0)
+    {
+        float xw = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(xw, 1.0, overcast);
+        if (x <= 0.0)
+        {
+            return 0.0;
+        }
+    }
+
+    float hb = clamp(h + (nw.a - 0.5) * 0.25 * mix(0.35, 1.0, smoothstep(0.0, 0.25, h)), 0.0, 1.0);
+    float edge = (type == 3 || type == 4) ? 3.0 : 2.5;
+    float ch;
+    if (overcast >= 1.0)
+    {
+        vec2 top_range = idCloudCellTopRange(type);
+        ch = clamp((x - idCloudHeightCost(type, hb, top_range.y)) * edge, 0.0, 1.0);
+    }
+    else
+    {
+        // idCloudHeightCost is strictly decreasing in top, so skip the blurred weather fetch xb
+        // whenever ch is already clamped to 0 (outside max dome) or 1 (inside min dome core).
+        vec2 top_range = idCloudCellTopRange(type);
+        float ch_max = (x - idCloudHeightCost(type, hb, top_range.y)) * edge;
+        if (ch_max <= 0.0)
+        {
+            return 0.0;
+        }
+        float ch_min = (x - idCloudHeightCost(type, hb, top_range.x)) * edge;
+        if (ch_min >= 1.0)
+        {
+            ch = 1.0;
+        }
+        else
+        {
+            float xb = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod + 3.0), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+            float size = smoothstep(0.0, 0.6, mix(xb, 1.0, overcast));
+            ch = clamp((x - idCloudHeightCost(type, hb, mix(top_range.x, top_range.y, size))) * edge, 0.0, 1.0);
+        }
+    }
+    if (ch <= 0.0)
+    {
+        return 0.0;
+    }
+
+    float worley = nw.g * 0.625 + nw.b * 0.25 + nw.a * 0.125;
+    float shape = mix(1.0, idRemap(nw.r, worley - 1.0, 1.0, 0.0, 1.0), tp.z);
+    float d = idRemap(shape, 1.0 - ch, 1.0, 0.0, 1.0);
+    if (d <= 0.0)
+    {
+        return 0.0;
+    }
+    return clamp(d, 0.0, 1.0) * id_layer_density[layer] * idCloudTypeExtinction(type);
+}
+
+// Lightweight density evaluation for all cloud types without detail erosion, B-spline or smooth filtering.
+float idCloudDensityCheap(vec3 world_pos, int layer, float footprint_m)
+{
+    int type = id_layer_type[layer];
+    if (type != 1 && type != 6)
+    {
+        return idCloudDensitySimpleCheap(world_pos, layer, footprint_m);
+    }
+
+    float base = id_layer_base[layer];
+    float top = id_layer_top[layer];
+    float h = (world_pos.z - base) / max(top - base, 1.0);
+    if (h <= 0.0 || h >= 1.0)
+    {
+        return 0.0;
+    }
+
+    vec2 xy = world_pos.xy - id_layer_wind[layer];
+    vec2 wuv = xy / ID_WEATHER_TILE_M;
+
+    float weather_lod = log2(max(footprint_m / ID_WEATHER_TEXEL_M, 1.0));
+    float c = id_layer_coverage[layer];
+    float inv_c = 1.0 / max(c, 0.05);
+    float overcast = smoothstep(0.85, 1.0, c);
+
+    if (type == 6)
+    {
+        float xraw = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        if (xraw <= 0.0 && overcast <= 0.0)
+        {
+            return 0.0;
+        }
+        float thick = clamp(top - base, 10.0, 1000.0);
+        float period = ID_WEATHER_TILE_M / max(1.0, round(ID_WEATHER_TILE_M / (4.0 * thick)));
+        vec3 fp = vec3(xy, world_pos.z) / period;
+        float fog_lod = log2(max(footprint_m / (period / 128.0), 1.0));
+        vec4 fn = textureLod(idCloudNoiseBase, fp, fog_lod);
+
+        float fpatch = mix(smoothstep(0.0, 0.5, xraw), mix(0.5, 1.0, xraw), overcast);
+        float fbase = clamp(idRemap(fn.g * 0.625 + fn.b * 0.25 + fn.a * 0.125, 0.3, 0.67, 0.0, 1.0), 0.0, 1.0);
+        float surface = (0.55 + 0.35 * (fbase - 0.5) * 2.0) * mix(smoothstep(0.0, 0.6, xraw), 1.0, overcast);
+        float body = 1.0 - smoothstep(surface - 0.075, surface + 0.075, h);
+        return body * fpatch * id_layer_density[layer] * idCloudTypeExtinction(6);
+    }
+
+    vec4 tp = idCloudTypeParams(1);
+    float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
+    vec3 base_uvw = vec3(xy, world_pos.z) / tp.x;
+    vec4 nw = textureLod(idCloudNoiseBase, base_uvw, max(base_lod, 1.0));
+    vec4 big = textureLod(idCloudNoiseBase, vec3(xy, world_pos.z) / 10240.0, base_lod);
+    float column = 1.0 - 0.75 * smoothstep(0.25, 0.55, h);
+    vec2 warp = (vec2(nw.g, nw.b) - 0.5) * (1600.0 * mix(0.6, 1.0, column))
+              + ((big.rg - 0.5) * 1500.0 + (nw.rg - 0.5) * 1400.0) * column;
+    float hb_bias = (big.b - 0.5) * 0.06;
+    float calm = mix(0.5, 1.0, smoothstep(0.0, 0.15, h)) * mix(1.0, 0.4, smoothstep(0.75, 0.95, h));
+    warp *= calm;
+    hb_bias *= calm;
+    warp -= normalize(id_layer_streak[layer]) * (2000.0 * smoothstep(0.6, 0.95, h));
+    hb_bias += (nw.b - 0.5) * 0.15 * (1.0 - smoothstep(0.3, 0.6, h));
+
+    vec2 wuv_w = (xy + warp) / ID_WEATHER_TILE_M;
+    float x = 1.0;
+    float xb = 1.0;
+    if (overcast < 1.0)
+    {
+        float xw = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(xw, 1.0, overcast);
+        xb = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod + 3.0), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(x, max(x, xb), smoothstep(0.6, 0.85, h));
+    }
+    float hb = clamp(h + (nw.g - 0.5) * 0.25 * mix(0.35, 1.0, smoothstep(0.0, 0.06, h)), 0.0, 1.0);
+    float size = smoothstep(0.0, 0.6, mix(xb, 1.0, overcast));
+    float ch = clamp((x - idCloudHeightCost(1, hb, mix(0.5, 1.0, size)) - hb_bias) * 2.5, 0.0, 1.0);
+    return ch * id_layer_density[layer] * idCloudTypeExtinction(1);
+}
+
+// Primary density for non-storm, non-fog cloud types (no B-spline filtering).
+float idCloudDensitySimpleP(vec3 world_pos, int layer, float footprint_m, bool cheap, out float profile)
 {
     profile = 0.0;
     float base = id_layer_base[layer];
@@ -179,7 +408,11 @@ float idCloudDensityP(vec3 world_pos, int layer, float footprint_m, bool cheap, 
     }
 
     int type = id_layer_type[layer];
-    bool feathery = type == 2 || type == 5;
+    if (type == 4 && h >= 0.725)
+    {
+        return 0.0;
+    }
+
     vec2 xy = world_pos.xy - id_layer_wind[layer];
     vec2 wuv = xy / ID_WEATHER_TILE_M;
 
@@ -187,191 +420,152 @@ float idCloudDensityP(vec3 world_pos, int layer, float footprint_m, bool cheap, 
     float c = id_layer_coverage[layer];
     float inv_c = 1.0 / max(c, 0.05);
     float overcast = smoothstep(0.85, 1.0, c);
-    float x = clamp((idWeatherChannel(idWeatherSample(wuv, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
-    x = mix(x, 1.0, overcast);
-    // Heaped types look the map up at a position pushed around by 3D noise, so their edges can
-    // bulge out past where the map itself ends. The blurred map tells whether cloud is near.
-    bool heaped = type == 0 || type == 1 || type == 3 || type == 4;
-    float xb = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv, weather_lod + 3.0), layer) + c - 1.0) * inv_c, 0.0, 1.0);
-    // Cumulus billows reach only a few hundred metres past the map's edge, so a blurred map can
-    // still skip empty sky. Storm towers lean kilometres, too far for any blur to bound safely.
-    float reach = (idWeatherChannel(textureLod(idCloudWeather, wuv, weather_lod + 3.0), layer) + c - 1.0) * inv_c;
-    if ((type == 0 || type == 3 || type == 4) ? (reach <= -0.5 && overcast <= 0.0) : (type != 1 && x <= 0.0))
-    {
-        return 0.0;
-    }
 
-    if (type == 6)
+    if (type == 2 || type == 5)
     {
-        // Feature sizes follow the layer's thickness, so a thin layer is never a flat slab.
-        float thick = clamp(top - base, 10.0, 1000.0);
-        float period = ID_WEATHER_TILE_M / max(1.0, round(ID_WEATHER_TILE_M / (4.0 * thick)));
-        vec3 fp = vec3(xy, world_pos.z) / period;
-        float fog_lod = log2(max(footprint_m / (period / 128.0), 1.0));
-        vec4 fn = fog_lod < 1.0 ? idTextureBSpline3D(idCloudNoiseBase, fp, 0.0) : textureLod(idCloudNoiseBase, fp, fog_lod);
-
-        float fdetail = 0.5;
-        if (!cheap)
+        float envelope = 1.0 - idCloudHeightCost(type, h, 1.0);
+        if (envelope <= 0.0)
         {
-            float fd_lod = log2(max(footprint_m / (period / 256.0), 1.0));
-            vec3 fdn = textureLod(idCloudNoiseDetail, fp * 8.0, fd_lod).rgb;
-            fdetail = fdn.r * 0.625 + fdn.g * 0.25 + fdn.b * 0.125;
+            return 0.0;
+        }
+        vec4 ws = cheap ? textureLod(idCloudWeather, wuv, weather_lod) : idWeatherSample(wuv, weather_lod);
+        float x = clamp((idWeatherChannel(ws, layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(x, 1.0, overcast);
+        if (x <= 0.0)
+        {
+            return 0.0;
         }
 
-        float xraw = clamp((idWeatherChannel(idWeatherSample(wuv, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
-        float fpatch = mix(smoothstep(0.0, 0.5, xraw), mix(0.5, 1.0, xraw), overcast);
-
-        float fbase = clamp(idRemap(fn.g * 0.625 + fn.b * 0.25 + fn.a * 0.125, 0.3, 0.67, 0.0, 1.0), 0.0, 1.0);
-        // The blanket sinks towards the ground at the edge of a clear patch instead of ending in a wall.
-        float surface = (0.55 + 0.35 * (fbase - 0.5) * 2.0) * mix(smoothstep(0.0, 0.6, xraw), 1.0, overcast);
-        float body = 1.0 - smoothstep(surface - 0.075, surface + 0.075, h);
-        float wisp = smoothstep(0.5, 0.62, fdetail) * (1.0 - smoothstep(surface - 0.1, 1.0, h)) * id_layer_detail[layer];
-        float fd = max(body, wisp * 0.3);
-
-        profile = body * fpatch;
-        return fd * fpatch * id_layer_density[layer] * idCloudTypeExtinction(type);
-    }
-
-    // Stratus and cirrus noise is stretched along the streak direction. streak is an integer
-    // lattice vector, so the rotated field still tiles with the weather map.
-    vec4 tp = idCloudTypeParams(type);
-    vec2 nxy = xy;
-    vec2 dxy = xy;
-    if (feathery)
-    {
+        // Stratus and cirrus noise is stretched along the streak direction. streak is an integer
+        // lattice vector, so the rotated field still tiles with the weather map.
+        vec4 tp = idCloudTypeParams(type);
         vec2 st = id_layer_streak[layer];
         vec2 uv = vec2(dot(xy, st), dot(xy, vec2(-st.y, st.x)));
         if (type == 5)
         {
-            // Bend the strands with a slow field that tiles with the weather map, so they curve
-            // into hooks instead of running dead straight.
-            // Bend the strands with a field that changes across them as well as along them, so
-            // neighbouring fibres drift apart and together instead of sharing the same bends.
             float bend = textureLod(idCloudNoiseBase, vec3(uv.x / 20480.0, uv.y / 5120.0, 0.37), 1.0).r;
             uv.y += (bend - 0.5) * 3000.0;
         }
         float along = type == 5 ? 0.0625 : 0.5;
-        nxy = uv * vec2(along, 1.0);
-        dxy = uv * vec2(along, 1.0);
-    }
+        vec2 nxy = uv * vec2(along, 1.0);
 
-    float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
-    vec4 n = textureLod(idCloudNoiseBase, vec3(nxy, world_pos.z * tp.w) / tp.x, base_lod);
-    float worley = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
+        float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
+        vec3 base_uvw = vec3(nxy, world_pos.z * tp.w) / tp.x;
+        vec4 n = (type == 5 && !cheap && base_lod < 1.0)
+            ? idTextureSmooth3D(idCloudNoiseBase, base_uvw, 128.0)
+            : textureLod(idCloudNoiseBase, base_uvw, base_lod);
 
-    float detail = 0.5;
-    if (!cheap && feathery)
-    {
-        float detail_lod = log2(max(footprint_m / (tp.y / 32.0), 1.0));
-        vec3 dn = textureLod(idCloudNoiseDetail, vec3(dxy, world_pos.z) / tp.y, detail_lod).rgb;
-        detail = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
-    }
-
-    if (feathery)
-    {
-        // Strands where the stretched noise peaks, frayed into fibres by the detail noise. Only a
-        // full overcast fills the gaps between strands.
-        float envelope = 1.0 - idCloudHeightCost(type, h, 1.0);
         if (type == 5)
         {
-            // Cirrus: the weather bands only fade the strands in and out, so no band edge cuts them
-            // into ovals. Inside, broad strands break into hair-fine fibres.
             float band = smoothstep(0.0, 0.6, x + 0.25 * c);
-            // Ridges of the noise (where it crosses its middle value) are thin lines, so strands and
-            // the fibres inside them stay hair-thin.
-            float nr = base_lod < 1.0 ? idTextureSmooth3D(idCloudNoiseBase, vec3(nxy, world_pos.z * tp.w) / tp.x, 128.0).r : n.r;
-            float strand = 1.0 - abs(nr * 2.0 - 1.0);
-            float fibre = 1.0 - abs(detail * 2.0 - 1.0);
-            // Only some ridges carry cloud: a second noise gathers them into separate bundles that
-            // fade out along their length instead of running as continuous wood grain.
+            float strand = 1.0 - abs(n.r * 2.0 - 1.0);
             float bundle = smoothstep(0.3, 0.55, n.g);
-            float hair = strand * mix(1.0, fibre, 0.7 * id_layer_detail[layer]) * bundle;
             float lo = 0.6 - 0.35 * c;
+            if (strand * bundle <= lo)
+            {
+                return 0.0;
+            }
+            float detail = 0.5;
+            if (!cheap && id_layer_detail[layer] > 0.0)
+            {
+                float detail_lod = log2(max(footprint_m / (tp.y / 32.0), 1.0));
+                vec3 dn = textureLod(idCloudNoiseDetail, vec3(nxy, world_pos.z) / tp.y, detail_lod).rgb;
+                detail = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
+            }
+            float fibre = 1.0 - abs(detail * 2.0 - 1.0);
+            float hair = strand * mix(1.0, fibre, 0.7 * id_layer_detail[layer]) * bundle;
             profile = smoothstep(lo, lo + 0.2, hair) * band * envelope;
             return profile * id_layer_density[layer] * idCloudTypeExtinction(type);
         }
-        // Stratus: a blanket that thins in soft, mottled patches; the gaps open only where the
-        // weather map and the noise are both low.
-        float mottle = mix(worley, detail, 0.4 * id_layer_detail[layer]);
+
+        float worley = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
+        float detail_w = 0.4 * id_layer_detail[layer];
+        float detail = 0.5;
+        if (!cheap && detail_w > 0.0)
+        {
+            float max_mottle = mix(worley, 1.0, detail_w);
+            if (x + (max_mottle - 0.5) * 0.6 - (1.0 - c) * 0.8 <= 0.0)
+            {
+                return 0.0;
+            }
+            float detail_lod = log2(max(footprint_m / (tp.y / 32.0), 1.0));
+            vec3 dn = textureLod(idCloudNoiseDetail, vec3(nxy, world_pos.z) / tp.y, detail_lod).rgb;
+            detail = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
+        }
+        float mottle = mix(worley, detail, detail_w);
         float sheet = x + (mottle - 0.5) * 0.6 - (1.0 - c) * 0.8;
         float d = smoothstep(0.0, 0.5, sheet) * mix(0.5, 1.0, mottle) * envelope;
         profile = d;
         return d * id_layer_density[layer] * idCloudTypeExtinction(type);
     }
 
-    float hb = h;
-    float hb_bias = 0.0;
-    if (heaped)
+    // Heaped non-storm types: cumulus, stratocumulus, altocumulus.
+    if (overcast <= 0.0)
     {
-        // Billows: shift where the map is read by a fixed distance in metres, so lumps keep the
-        // same size whether the map is steep or shallow there, and nudge the height too so tops
-        // bubble rather than following one smooth dome.
-        // Storm billows displace the surface by over a kilometre: smoothstep weights leave a grid of
-        // dots and plain trilinear leaves bands, so storms use B-spline filtering.
-        vec4 nw = type == 1 ? idTextureBSpline3D(idCloudNoiseBase, vec3(nxy, world_pos.z * tp.w) / tp.x, max(base_lod, 1.0))
-                : (base_lod < 1.0 ? idTextureSmooth3D(idCloudNoiseBase, vec3(nxy, world_pos.z * tp.w) / tp.x, 128.0) : n);
-        // Storm billows come from the smoother cellular channels: the Perlin octaves in r pit the
-        // big towers with small holes.
-        vec2 bw = type == 1 ? vec2(nw.g, nw.b) : vec2(nw.r, nw.g);
-        vec2 warp = (bw - 0.5) * (type == 1 ? 1600.0 : (type == 3 ? 500.0 : (type == 4 ? 160.0 : 450.0)));
-        if (type == 1)
+        float reach = (idWeatherChannel(textureLod(idCloudWeather, wuv, weather_lod + 3.0), layer) + c - 1.0) * inv_c;
+        if (reach <= -0.5)
         {
-            // A tall storm also needs structure kilometres across: towers that lean, swell and
-            // pinch with height instead of one straight column.
-            vec4 big = textureLod(idCloudNoiseBase, vec3(xy, world_pos.z) / 10240.0, base_lod);
-            vec4 mid = textureLod(idCloudNoiseBase, vec3(xy, world_pos.z) / 5120.0, base_lod);
-            // The narrow upper column cannot take kilometre-scale leaning without breaking apart.
-            float column = 1.0 - 0.75 * smoothstep(0.25, 0.55, h);
-            warp = warp * mix(0.6, 1.0, column) + ((big.rg - 0.5) * 1500.0 + (mid.rg - 0.5) * 1400.0) * column;
-            // Small: on the flat-topped coverage plateau of the column a larger bias shreds it.
-            hb_bias = (big.b - 0.5) * 0.06;
-            // The cap of the storm is smoother than the boiling towers below it, and the base is
-            // flat: the billows fade in over the lowest part of the storm.
-            float calm = mix(0.5, 1.0, smoothstep(0.0, 0.15, h)) * mix(1.0, 0.4, smoothstep(0.75, 0.95, h));
-            warp *= calm;
-            hb_bias *= calm;
-            // The upper storm is blown downwind, so the anvil grows lopsided from the column; its
-            // coverage comes from a blurrier map so it spreads as one canopy.
-            float shear = smoothstep(0.6, 0.95, h);
-            warp -= normalize(id_layer_streak[layer]) * 2000.0 * shear;
-            // Separate turrets: the mid-scale noise raises some parts of the mountain above others.
-            hb_bias += (mid.b - 0.5) * 0.15 * (1.0 - smoothstep(0.3, 0.6, h));
+            return 0.0;
         }
-        vec2 wuv_w = (xy + warp) / ID_WEATHER_TILE_M;
-        float xw = clamp((idWeatherChannel(idWeatherSample(wuv_w, weather_lod), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+    }
+
+    vec4 tp = idCloudTypeParams(type);
+    float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
+    vec3 base_uvw = vec3(xy, world_pos.z * tp.w) / tp.x;
+    vec4 nw = (!cheap && base_lod < 1.0) ? idTextureSmooth3D(idCloudNoiseBase, base_uvw, 128.0)
+                                         : textureLod(idCloudNoiseBase, base_uvw, base_lod);
+
+    vec2 warp = (nw.rg - 0.5) * (type == 3 ? 500.0 : (type == 4 ? 160.0 : 450.0));
+    vec2 wuv_w = (xy + warp) / ID_WEATHER_TILE_M;
+    float x = 1.0;
+    if (overcast < 1.0)
+    {
+        vec4 ws = cheap ? textureLod(idCloudWeather, wuv_w, weather_lod) : idWeatherSample(wuv_w, weather_lod);
+        float xw = clamp((idWeatherChannel(ws, layer) + c - 1.0) * inv_c, 0.0, 1.0);
         x = mix(xw, 1.0, overcast);
-        xb = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod + 3.0), layer) + c - 1.0) * inv_c, 0.0, 1.0);
-        if (type == 1)
+        if (x <= 0.0)
         {
-            x = mix(x, max(x, xb), smoothstep(0.6, 0.85, h));
+            return 0.0;
         }
-        // Heaps share one flat condensation level, so the height wobble fades out toward the base.
-        hb = clamp(h + ((type == 1 ? nw.g : nw.a) - 0.5) * 0.25 * mix(0.35, 1.0, smoothstep(0.0, type == 1 ? 0.06 : 0.25, h)), 0.0, 1.0);
     }
 
-    // Small cells fade out of a blurred map, so the blurred coverage tells how big the cell is.
-    float size = smoothstep(0.0, 0.6, mix(xb, 1.0, overcast));
-
-    // Billows of the low-frequency noise are as large as the dome itself, so the outline is a
-    // cluster of rounded lumps rather than one smooth dome or wall.
-    if (!heaped)
+    float hb = clamp(h + (nw.a - 0.5) * 0.25 * mix(0.35, 1.0, smoothstep(0.0, 0.25, h)), 0.0, 1.0);
+    float edge = (type == 3 || type == 4) ? 3.0 : 2.5;
+    float ch;
+    if (overcast >= 1.0)
     {
-        x += (worley - 0.5) * (type == 3 ? 0.4 : 0.8);
+        vec2 top_range = idCloudCellTopRange(type);
+        ch = clamp((x - idCloudHeightCost(type, hb, top_range.y)) * edge, 0.0, 1.0);
     }
-    // Heaped types get a hard edge, so the dome does not wear a pale translucent shell.
-    float edge = type == 1 ? 2.5 : (heaped ? 2.5 : 4.0);
-    if (type == 3 || type == 4) edge = 3.0;
-    float ch = clamp((x - idCloudHeightCost(type, hb, idCloudCellTop(type, size)) - hb_bias) * edge, 0.0, 1.0);
+    else
+    {
+        vec2 top_range = idCloudCellTopRange(type);
+        float ch_max = (x - idCloudHeightCost(type, hb, top_range.y)) * edge;
+        if (ch_max <= 0.0)
+        {
+            return 0.0;
+        }
+        float ch_min = (x - idCloudHeightCost(type, hb, top_range.x)) * edge;
+        if (ch_min >= 1.0)
+        {
+            ch = 1.0;
+        }
+        else
+        {
+            float xb = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod + 3.0), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+            float size = smoothstep(0.0, 0.6, mix(xb, 1.0, overcast));
+            ch = clamp((x - idCloudHeightCost(type, hb, mix(top_range.x, top_range.y, size))) * edge, 0.0, 1.0);
+        }
+    }
     if (ch <= 0.0)
     {
         return 0.0;
     }
     profile = ch;
 
-    float shape = mix(1.0, idRemap(n.r, worley - 1.0, 1.0, 0.0, 1.0), tp.z);
-    // Without erosion (storms) the remap below is a step from 0 to 1, a hard surface thinner than a
-    // march step that slices into contour bands; storms ramp up with the coverage instead.
-    float d = type == 1 ? ch : idRemap(shape, 1.0 - ch, 1.0, 0.0, 1.0);
+    float worley = nw.g * 0.625 + nw.b * 0.25 + nw.a * 0.125;
+    float shape = mix(1.0, idRemap(nw.r, worley - 1.0, 1.0, 0.0, 1.0), tp.z);
+    float d = idRemap(shape, 1.0 - ch, 1.0, 0.0, 1.0);
     if (d <= 0.0)
     {
         return 0.0;
@@ -380,44 +574,176 @@ float idCloudDensityP(vec3 world_pos, int layer, float footprint_m, bool cheap, 
     if (!cheap)
     {
         float dist = length(world_pos - id_camera_global);
-        if (type != 1)
+        float hf_fade = clamp((dist - 50.0) / 100.0, 0.0, 1.0);
+        if (id_layer_detail[layer] > 0.0)
         {
             // Detail after Schneider, Nubis Cubed (2023): thin cloud erodes into curly wisps, dense
             // cloud into billows, and within 150 m a folded high-frequency noise adds fine edges.
-            // Nubis tiles its noise every 100 m; 128 m keeps one texel per metre and divides the wind wrap.
             float wisp_lod = log2(max(footprint_m, 1.0));
-            vec4 wn = textureLod(idCloudNoiseWisp, vec3(dxy, world_pos.z) / 128.0, wisp_lod);
+            vec4 wn = textureLod(idCloudNoiseWisp, vec3(xy, world_pos.z) / 128.0, wisp_lod);
             float dense = clamp(d, 0.0, 1.0);
             float wispy = mix(wn.r, wn.g, ch);
-            float billowy = mix(wn.b, wn.a, pow(ch, 0.25)) * 0.3;
+            float billowy = mix(wn.b, wn.a, sqrt(sqrt(ch))) * 0.3;
             float erosion = mix(wispy, billowy, dense);
-            float hf_fade = clamp((dist - 50.0) / 100.0, 0.0, 1.0);
             if (hf_fade < 1.0)
             {
-                float hhf = mix(1.0 - pow(abs(abs(wn.g * 2.0 - 1.0) * 2.0 - 1.0), 4.0), pow(abs(abs(wn.a * 2.0 - 1.0) * 2.0 - 1.0), 2.0), dense);
+                float wg = abs(abs(wn.g * 2.0 - 1.0) * 2.0 - 1.0);
+                float wg2 = wg * wg;
+                float wa = abs(abs(wn.a * 2.0 - 1.0) * 2.0 - 1.0);
+                float hhf = mix(1.0 - wg2 * wg2, wa * wa, dense);
                 erosion = mix(clamp(hhf, 0.0, 1.0), erosion, mix(0.9, 1.0, hf_fade));
             }
             erosion *= id_layer_detail[layer];
             d = clamp((d - erosion) / max(1.0 - erosion, 1e-3), 0.0, 1.0);
-            // Erosion leaves soft, thin edges; raising to a power below one makes them crisp again.
-            d = pow(d, mix(0.3, 0.6, max(pow(clamp(id_layer_density[layer], 0.0, 1.0), 4.0), 1e-4)));
-            if (hf_fade < 1.0)
+            if (d <= 0.0)
             {
-                d = pow(d, mix(0.5, 1.0, hf_fade)) * mix(0.666, 1.0, hf_fade);
+                return 0.0;
             }
         }
-        // Thinner close up, so a camera inside the cloud still sees through it and the noise does
-        // not crawl right in front of it.
+        else
+        {
+            d = clamp(d, 0.0, 1.0);
+        }
+        if (d < 1.0)
+        {
+            float ld = clamp(id_layer_density[layer], 0.0, 1.0);
+            float ld2 = ld * ld;
+            float exp_p = mix(0.3, 0.6, max(ld2 * ld2, 1e-4));
+            if (hf_fade < 1.0)
+            {
+                exp_p *= mix(0.5, 1.0, hf_fade);
+            }
+            d = pow(d, exp_p);
+        }
+        if (hf_fade < 1.0)
+        {
+            d *= mix(0.666, 1.0, hf_fade);
+        }
         d *= clamp(idRemap(dist, 10.0, 120.0, 0.25, 1.0), 0.25, 1.0);
     }
 
     return clamp(d, 0.0, 1.0) * id_layer_density[layer] * idCloudTypeExtinction(type);
 }
 
+// Normalised cloud density of one layer at world_pos (x, y: global metres wrapped to the weather
+// tile, z: metres above sea level). footprint_m is the size of the sampled area, for mip selection.
+// cheap skips the detail erosion, for light and shadow marches. profile is the large-scale fill of
+// the cloud before any detail, 1 deep inside and 0 outside.
+float idCloudDensityP(vec3 world_pos, int layer, float footprint_m, bool cheap, out float profile)
+{
+    int type = id_layer_type[layer];
+    if (type != 1 && type != 6)
+    {
+        return idCloudDensitySimpleP(world_pos, layer, footprint_m, cheap, profile);
+    }
+
+    profile = 0.0;
+    float base = id_layer_base[layer];
+    float top = id_layer_top[layer];
+    float h = (world_pos.z - base) / max(top - base, 1.0);
+    if (h <= 0.0 || h >= 1.0)
+    {
+        return 0.0;
+    }
+
+    vec2 xy = world_pos.xy - id_layer_wind[layer];
+    vec2 wuv = xy / ID_WEATHER_TILE_M;
+
+    float weather_lod = log2(max(footprint_m / ID_WEATHER_TEXEL_M, 1.0));
+    float c = id_layer_coverage[layer];
+    float inv_c = 1.0 / max(c, 0.05);
+    float overcast = smoothstep(0.85, 1.0, c);
+
+    if (type == 6)
+    {
+        vec4 ws = cheap ? textureLod(idCloudWeather, wuv, weather_lod) : idWeatherSample(wuv, weather_lod);
+        float xraw = clamp((idWeatherChannel(ws, layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        if (xraw <= 0.0 && overcast <= 0.0)
+        {
+            return 0.0;
+        }
+
+        float thick = clamp(top - base, 10.0, 1000.0);
+        float period = ID_WEATHER_TILE_M / max(1.0, round(ID_WEATHER_TILE_M / (4.0 * thick)));
+        vec3 fp = vec3(xy, world_pos.z) / period;
+        float fog_lod = log2(max(footprint_m / (period / 128.0), 1.0));
+        vec4 fn = (!cheap && fog_lod < 1.0) ? idTextureBSpline3D(idCloudNoiseBase, fp, 0.0) : textureLod(idCloudNoiseBase, fp, fog_lod);
+
+        float fpatch = mix(smoothstep(0.0, 0.5, xraw), mix(0.5, 1.0, xraw), overcast);
+        float fbase = clamp(idRemap(fn.g * 0.625 + fn.b * 0.25 + fn.a * 0.125, 0.3, 0.67, 0.0, 1.0), 0.0, 1.0);
+        float surface = (0.55 + 0.35 * (fbase - 0.5) * 2.0) * mix(smoothstep(0.0, 0.6, xraw), 1.0, overcast);
+        float body = 1.0 - smoothstep(surface - 0.075, surface + 0.075, h);
+        float fd = body;
+        if (!cheap)
+        {
+            float wisp_mask = (1.0 - smoothstep(surface - 0.1, 1.0, h)) * id_layer_detail[layer];
+            if (wisp_mask * 0.3 > body)
+            {
+                float fd_lod = log2(max(footprint_m / (period / 256.0), 1.0));
+                vec3 fdn = textureLod(idCloudNoiseDetail, fp * 8.0, fd_lod).rgb;
+                float fdetail = fdn.r * 0.625 + fdn.g * 0.25 + fdn.b * 0.125;
+                fd = max(body, smoothstep(0.5, 0.62, fdetail) * wisp_mask * 0.3);
+            }
+        }
+
+        profile = body * fpatch;
+        return fd * fpatch * id_layer_density[layer] * idCloudTypeExtinction(6);
+    }
+
+    vec4 tp = idCloudTypeParams(1);
+    float base_lod = log2(max(footprint_m / (tp.x / 128.0), 1.0));
+    vec3 base_uvw = vec3(xy, world_pos.z) / tp.x;
+    vec4 nw = cheap ? textureLod(idCloudNoiseBase, base_uvw, max(base_lod, 1.0))
+                    : idTextureBSpline3D(idCloudNoiseBase, base_uvw, max(base_lod, 1.0));
+    vec2 warp = (vec2(nw.g, nw.b) - 0.5) * 1600.0;
+    vec4 big = textureLod(idCloudNoiseBase, vec3(xy, world_pos.z) / 10240.0, base_lod);
+    vec4 mid = (cheap || base_lod >= 1.0) ? nw : textureLod(idCloudNoiseBase, base_uvw, base_lod);
+    float column = 1.0 - 0.75 * smoothstep(0.25, 0.55, h);
+    warp = warp * mix(0.6, 1.0, column) + ((big.rg - 0.5) * 1500.0 + (mid.rg - 0.5) * 1400.0) * column;
+    float hb_bias = (big.b - 0.5) * 0.06;
+    float calm = mix(0.5, 1.0, smoothstep(0.0, 0.15, h)) * mix(1.0, 0.4, smoothstep(0.75, 0.95, h));
+    warp *= calm;
+    hb_bias *= calm;
+    float shear = smoothstep(0.6, 0.95, h);
+    warp -= normalize(id_layer_streak[layer]) * 2000.0 * shear;
+    hb_bias += (mid.b - 0.5) * 0.15 * (1.0 - smoothstep(0.3, 0.6, h));
+
+    vec2 wuv_w = (xy + warp) / ID_WEATHER_TILE_M;
+    float x = 1.0;
+    float xb = 1.0;
+    if (overcast < 1.0)
+    {
+        vec4 ws = cheap ? textureLod(idCloudWeather, wuv_w, weather_lod) : idWeatherSample(wuv_w, weather_lod);
+        float xw = clamp((idWeatherChannel(ws, layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(xw, 1.0, overcast);
+        xb = clamp((idWeatherChannel(textureLod(idCloudWeather, wuv_w, weather_lod + 3.0), layer) + c - 1.0) * inv_c, 0.0, 1.0);
+        x = mix(x, max(x, xb), smoothstep(0.6, 0.85, h));
+    }
+    float hb = clamp(h + (nw.g - 0.5) * 0.25 * mix(0.35, 1.0, smoothstep(0.0, 0.06, h)), 0.0, 1.0);
+    float size = smoothstep(0.0, 0.6, mix(xb, 1.0, overcast));
+    float ch = clamp((x - idCloudHeightCost(1, hb, mix(0.5, 1.0, size)) - hb_bias) * 2.5, 0.0, 1.0);
+    if (ch <= 0.0)
+    {
+        return 0.0;
+    }
+    profile = ch;
+    float d = ch;
+    if (!cheap)
+    {
+        float dist = length(world_pos - id_camera_global);
+        d *= clamp(idRemap(dist, 10.0, 120.0, 0.25, 1.0), 0.25, 1.0);
+    }
+    return clamp(d, 0.0, 1.0) * id_layer_density[layer] * idCloudTypeExtinction(1);
+}
+
 float idCloudDensity(vec3 world_pos, int layer, float footprint_m, bool cheap)
 {
+    if (cheap)
+    {
+        return idCloudDensityCheap(world_pos, layer, footprint_m);
+    }
     float profile;
-    return idCloudDensityP(world_pos, layer, footprint_m, cheap, profile);
+    return idCloudDensityP(world_pos, layer, footprint_m, false, profile);
 }
 
 // profile: the largest fill of any layer at world_pos.
@@ -428,6 +754,10 @@ float idCloudDensityAllP(vec3 world_pos, float footprint_m, bool cheap, out floa
     int count = min(id_layer_count, 4);
     for (int i = 0; i < count; ++i)
     {
+        if (world_pos.z <= id_layer_base[i] || world_pos.z >= id_layer_top[i])
+        {
+            continue;
+        }
         float p;
         d += idCloudDensityP(world_pos, i, footprint_m, cheap, p);
         profile = max(profile, p);
@@ -437,8 +767,56 @@ float idCloudDensityAllP(vec3 world_pos, float footprint_m, bool cheap, out floa
 
 float idCloudDensityAll(vec3 world_pos, float footprint_m, bool cheap)
 {
+    float d = 0.0;
+    int count = min(id_layer_count, 4);
+    if (cheap)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            if (world_pos.z <= id_layer_base[i] || world_pos.z >= id_layer_top[i])
+            {
+                continue;
+            }
+            d += idCloudDensityCheap(world_pos, i, footprint_m);
+        }
+        return d;
+    }
     float profile;
-    return idCloudDensityAllP(world_pos, footprint_m, cheap, profile);
+    return idCloudDensityAllP(world_pos, footprint_m, false, profile);
+}
+
+// Fast-path entry points for gIDCloudsFastProgram (no Fog/Cumulonimbus/B-spline).
+float idCloudDensityAllFastP(vec3 world_pos, float footprint_m, bool cheap, out float profile)
+{
+    float d = 0.0;
+    profile = 0.0;
+    int count = min(id_layer_count, 4);
+    for (int i = 0; i < count; ++i)
+    {
+        if (world_pos.z <= id_layer_base[i] || world_pos.z >= id_layer_top[i])
+        {
+            continue;
+        }
+        float p;
+        d += idCloudDensitySimpleP(world_pos, i, footprint_m, cheap, p);
+        profile = max(profile, p);
+    }
+    return d;
+}
+
+float idCloudDensityAllFastCheap(vec3 world_pos, float footprint_m)
+{
+    float d = 0.0;
+    int count = min(id_layer_count, 4);
+    for (int i = 0; i < count; ++i)
+    {
+        if (world_pos.z <= id_layer_base[i] || world_pos.z >= id_layer_top[i])
+        {
+            continue;
+        }
+        d += idCloudDensitySimpleCheap(world_pos, i, footprint_m);
+    }
+    return d;
 }
 
 float idCloudSigma(float density)
@@ -463,22 +841,23 @@ float idSampleCloudShadow(vec3 pos_eye)
         return 1.0;
     }
     vec3 s = (id_cloud_shadow_matrix * vec4(pos_eye, 1.0)).xyz;
+    vec2 edge = abs(s.xy - 0.5);
+    float fade = smoothstep(0.45, 0.5, max(edge.x, edge.y));
+    if (fade >= 1.0)
+    {
+        return 1.0;
+    }
     vec4 above = clamp((id_shadow_layer_top - s.z) / max(id_shadow_layer_top - id_shadow_layer_base, vec4(1e-3)), 0.0, 1.0);
     if (max(max(above.x, above.y), max(above.z, above.w)) <= 0.0)
     {
         return 1.0;
     }
     vec4 trans = clamp(textureLod(idCloudShadow, s.xy, 0.0), 0.0, 1.0);
-    float shadow = 1.0;
-    for (int i = 0; i < 4; ++i)
-    {
-        if (above[i] > 0.0)
-        {
-            shadow *= pow(trans[i], above[i]);
-        }
-    }
-    vec2 edge = abs(s.xy - 0.5);
-    return mix(shadow, 1.0, smoothstep(0.45, 0.5, max(edge.x, edge.y)));
+    float shadow = (above.x >= 1.0 ? trans.x : (above.x > 0.0 ? pow(trans.x, above.x) : 1.0))
+                 * (above.y >= 1.0 ? trans.y : (above.y > 0.0 ? pow(trans.y, above.y) : 1.0))
+                 * (above.z >= 1.0 ? trans.z : (above.z > 0.0 ? pow(trans.z, above.z) : 1.0))
+                 * (above.w >= 1.0 ? trans.w : (above.w > 0.0 ? pow(trans.w, above.w) : 1.0));
+    return mix(shadow, 1.0, fade);
 }
 
 // ---- Alpha composition ----

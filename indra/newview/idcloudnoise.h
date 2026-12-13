@@ -383,7 +383,10 @@ namespace idcloudnoise
                     const int32_t pu = fu << o;
                     const int32_t pv = fv << o;
                     perlin += amp * perlin2(su * (float)pu, sv * (float)pv, pu, pv, layer.seed + (uint32_t)o);
-                    worley += amp * worley2(su * (float)(pu * 2), sv * (float)(pv * 2), pu * 2, pv * 2, layer.seed + 16 + (uint32_t)o);
+                    if (!shape.smooth)
+                    {
+                        worley += amp * worley2(su * (float)(pu * 2), sv * (float)(pv * 2), pu * 2, pv * 2, layer.seed + 16 + (uint32_t)o);
+                    }
                     norm += amp;
                     amp *= 0.5f;
                 }

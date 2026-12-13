@@ -32,8 +32,7 @@ vec3 srgb_to_linear(vec3 c);
 
 void main()
 {
-    vec2 tc = vary_fragcoord.xy;
-    vec4 cloud = texture(idCloudScene, tc);
+    vec4 cloud = texelFetch(idCloudScene, ivec2(gl_FragCoord.xy), 0);
     if (cloud.a >= 1.0)
     {
         discard;
@@ -41,21 +40,25 @@ void main()
 
     vec3 scatter = cloud.rgb;
     float trans = cloud.a;
-    float depth = getDepth(tc);
 
-    if (id_haze_compensate != 0 && !isFarDepth(depth))
+    if (id_haze_compensate != 0)
     {
-        vec3 pos = getPositionWithDepth(tc, depth).xyz;
-        if (waterPlane.w > 0.0 || dot(pos, waterPlane.xyz) + waterPlane.w > 0.0)
+        vec2 tc = vary_fragcoord.xy;
+        float depth = getDepth(tc);
+        if (!isFarDepth(depth))
         {
-            vec3 light_dir = (sun_up_factor == 1) ? sun_dir : moon_dir;
-            vec3 sunlit;
-            vec3 amblit;
-            vec3 additive;
-            vec3 atten;
-            calcAtmosphericVarsLinear(pos, vec3(0.0, 0.0, 1.0), light_dir, sunlit, amblit, additive, atten);
-            vec3 haze_add = srgb_to_linear(additive * 2.0) * sky_hdr_scale;
-            scatter = (scatter - (1.0 - trans) * haze_add) / max(atten.r, 0.02);
+            vec3 pos = getPositionWithDepth(tc, depth).xyz;
+            if (waterPlane.w > 0.0 || dot(pos, waterPlane.xyz) + waterPlane.w > 0.0)
+            {
+                vec3 light_dir = (sun_up_factor == 1) ? sun_dir : moon_dir;
+                vec3 sunlit;
+                vec3 amblit;
+                vec3 additive;
+                vec3 atten;
+                calcAtmosphericVarsLinear(pos, vec3(0.0, 0.0, 1.0), light_dir, sunlit, amblit, additive, atten);
+                vec3 haze_add = srgb_to_linear(additive * 2.0) * sky_hdr_scale;
+                scatter = (scatter - (1.0 - trans) * haze_add) / max(atten.r, 0.02);
+            }
         }
     }
 

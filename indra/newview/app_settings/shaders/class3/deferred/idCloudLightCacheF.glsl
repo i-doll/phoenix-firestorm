@@ -28,12 +28,10 @@ const float ID_SKY_STEPS[2] = float[2](180.0, 480.0);
 
 void main()
 {
-    // The texel stands for every point that wraps onto it; take the one nearest the camera.
-    vec2 wrapped = (floor(gl_FragCoord.xy) + 0.5) * (id_light_cache_size / float(id_light_cache_res));
-    vec2 offset = wrapped - id_camera_global.xy;
-    offset -= id_light_cache_size * floor(offset / id_light_cache_size + 0.5);
+    // The volume spans one full 40960 m weather tile, so every texel maps directly to world xy.
+    vec2 xy = (floor(gl_FragCoord.xy) + 0.5) * (id_light_cache_size / float(id_light_cache_res));
     float z = mix(id_light_cache_z.x, id_light_cache_z.y, (float(id_light_cache_slice) + 0.5) / float(id_light_cache_slices));
-    vec3 p = vec3(id_camera_global.xy + offset, z);
+    vec3 p = vec3(xy, z);
 
     float sun = 0.0;
     float dist = 0.0;
@@ -42,6 +40,10 @@ void main()
         float len = ID_SUN_STEPS[j];
         vec3 s = p + id_light_cache_dir * (dist + 0.5 * len);
         dist += len;
+        if (s.z >= id_light_cache_z.y && id_light_cache_dir.z >= 0.0)
+        {
+            break;
+        }
         sun += idCloudSigma(idCloudDensityAll(s, len, true)) * len;
     }
 
@@ -52,6 +54,10 @@ void main()
         float len = ID_SKY_STEPS[j];
         vec3 s = p + vec3(0.0, 0.0, dist + 0.5 * len);
         dist += len;
+        if (s.z >= id_light_cache_z.y || sky >= 12.0)
+        {
+            break;
+        }
         sky += idCloudSigma(idCloudDensityAll(s, len, true)) * len;
     }
 

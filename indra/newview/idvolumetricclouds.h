@@ -28,6 +28,7 @@ class IDVolumetricClouds : public LLSingleton<IDVolumetricClouds>
 
 public:
     static bool isSupported();
+    static bool usesFroxelImage();
     static bool canEdit();
     bool isActive() const;
     bool hasFogLayer() const;
@@ -56,7 +57,7 @@ private:
     bool ensureLiveTargets(U32 width, U32 height);
     bool historyUsable(const LLVector3d& camera) const;
     void reproject(LLRenderTarget& target, LLRenderTarget& history, LLRenderTarget* depth_src,
-                   const glm::mat4& to_last_eye, const glm::vec2& grid, const glm::ivec2& offset);
+                   const glm::mat4& to_last_eye, const glm::vec2& grid, const glm::ivec2& offset, bool camera_static);
     void upsample(LLRenderTarget& source, LLRenderTarget& dest, LLRenderTarget* depth_src, const glm::vec2& grid);
     void composite(LLRenderTarget& scene, LLRenderTarget* depth_src, bool haze_compensate);
     void renderProbe(LLRenderTarget* screen, LLRenderTarget* depth_src);
@@ -99,11 +100,15 @@ private:
     LLRenderTarget mProbeSceneRT[2];
     bool mWasActive = false;
 
-    // RGBA16F sunlight transmittance through each layer, top-down around the camera.
+    // RGBA8 sunlight transmittance through each layer, top-down around the camera.
     LLRenderTarget mShadowRT;
     glm::mat4 mShadowWorldToUV{ 1.f };
     glm::vec4 mShadowLayerBase{ 0.f };
     glm::vec4 mShadowLayerTop{ 0.f };
+    LLVector3d mShadowCenter;
+    LLVector3 mShadowLightDir;
+    S32 mShadowStrip = 0;
+    bool mShadowDirty = true;
     bool mShadowReady = false;
     U32 mShadowFrame = U32_MAX;
 
@@ -113,19 +118,20 @@ private:
     U32 mFroxelSegments = 0;
     U32 mFroxelVolume = 0;
     U32 mFroxelFBO = 0;
+    LLRenderTarget mFroxelAccumRT;
     U32 mFroxelFrame = U32_MAX;
     bool mFroxelFailed = false;
 
-    // RG16F sun and sky optical depth on a world-aligned grid around the camera, refreshed one
-    // interleaved group of slices per frame. mLightCacheGroups has a bit for each group drawn since
-    // the last restart, mLightCacheCenter the wrapped camera position each group was drawn at.
+    // RG16F sun and sky optical depth tiled over one full weather tile (40960 m), refreshed one
+    // interleaved group of slices per frame. mLightCacheGroups has a bit for each warmup group drawn
+    // since the last restart.
     static constexpr S32 LIGHT_CACHE_GROUPS = 8;
     U32 mLightCache = 0;
     U32 mLightCacheFBO = 0;
     S32 mLightCacheNext = 0;
-    S32 mLightCacheLast = 0;
+    S32 mLightCacheSlowNext = 0;
+    S32 mLightCacheRefresh = 0;
     U32 mLightCacheGroups = 0;
-    glm::vec2 mLightCacheCenter[LIGHT_CACHE_GROUPS] = {};
     F32 mLightCacheLo = 0.f;
     F32 mLightCacheHi = 0.f;
     LLVector3 mLightCacheDir;

@@ -91,8 +91,12 @@ namespace
     constexpr F64 HISTORY_MAX_JUMP_M = 64.0;
     constexpr F32 PLANET_RADIUS_M = 6360000.f;
 
-    constexpr U32 SHADOW_RES = 1024;
+    constexpr U32 SHADOW_RES = 512;
     constexpr F32 SHADOW_SIZE_M = 16000.f;
+    // Exact multiple of one shadow texel (8 * 31.25 m = 250 m), so walking within a region does not
+    // force a full shadow redraw while leaving > 6.8 km coverage in every direction.
+    constexpr F64 SHADOW_SNAP_M = 250.0;
+    constexpr S32 SHADOW_STRIPS = 4;
     constexpr F32 SHADOW_MIN_LIGHT_RISE = 0.05f;
 
     // ID_FROXEL_SLICES in idCloudUtil.glsl must match FROXEL_D.
@@ -101,13 +105,13 @@ namespace
     constexpr S32 FROXEL_D = 64;
     constexpr F32 FROXEL_FAR_M = 1500.f;
 
-    // Sun and sky optical depth around the camera. The width divides the weather tile, so the volume
-    // wraps the same way the weather map does. One of LIGHT_CACHE_GROUPS interleaved groups of slices is
-    // refreshed each frame.
+    // Sun and sky optical depth spanning one full weather tile (40960 m), so every point in the sky
+    // hits the cache regardless of distance from the camera. Warmed up in LIGHT_CACHE_GROUPS frames
+    // and refreshed in LIGHT_CACHE_SLOW_GROUPS frames while wind is moving.
     constexpr S32 LIGHT_CACHE_XY = 160;
     constexpr S32 LIGHT_CACHE_Z = 64;
-    constexpr F32 LIGHT_CACHE_SIZE_M = 20480.f;
-    constexpr F32 LIGHT_CACHE_MIN_RADIUS_M = 2000.f;
+    constexpr S32 LIGHT_CACHE_SLOW_GROUPS = 16;
+    constexpr F32 LIGHT_CACHE_SIZE_M = IDCloudState::WIND_WRAP_M;
 
     const char* CACHE_DIR   = "volumetric_clouds";
     const char* BASE_FILE   = "noise_base_v1_128.raw";
@@ -225,13 +229,28 @@ namespace
         return tex;
     }
 
-    // Horizontal distance between two wrapped global positions.
-    F32 wrappedDistance(const glm::vec2& a, const glm::vec2& b)
+    bool hasWind(const std::vector<IDCloudLayer>& layers)
     {
-        const F32 wrap = IDCloudState::WIND_WRAP_M;
-        glm::vec2 d = a - b;
-        d -= wrap * glm::floor(d / wrap + 0.5f);
-        return glm::length(d);
+        for (size_t i = 0; i < layers.size() && i < IDCloudPreset::MAX_LAYERS; ++i)
+        {
+            if (layers[i].mWindSpeedMS > 0.f)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool hasHeavyLayer(const std::vector<IDCloudLayer>& layers)
+    {
+        for (size_t i = 0; i < layers.size() && i < IDCloudPreset::MAX_LAYERS; ++i)
+        {
+            if (layers[i].mType == IDCloudType::Fog || layers[i].mType == IDCloudType::Cumulonimbus)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     U32 createFroxelTexture()
@@ -243,7 +262,14 @@ namespace
             return 0;
         }
         gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE_3D, tex);
-        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, FROXEL_W, FROXEL_H, FROXEL_D, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+        if (IDVolumetricClouds::usesFroxelImage())
+        {
+            glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA16F, FROXEL_W, FROXEL_H, FROXEL_D);
+        }
+        else
+        {
+            glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, FROXEL_W, FROXEL_H, FROXEL_D, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+        }
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
@@ -295,6 +321,14 @@ bool IDVolumetricClouds::isSupported()
 #else
     return false;
 #endif
+}
+
+// static
+bool IDVolumetricClouds::usesFroxelImage()
+{
+    const bool glsl420 = gGLManager.mGLSLVersionMajor > 4
+        || (gGLManager.mGLSLVersionMajor == 4 && gGLManager.mGLSLVersionMinor >= 20);
+    return glsl420 && gGLManager.mGLVersion >= 4.2f && glBindImageTexture && glMemoryBarrier && glTexStorage3D;
 }
 
 // static
@@ -361,6 +395,8 @@ void IDVolumetricClouds::update()
                 mHistoryValid = false;
                 mShadowRT.release();
                 mShadowReady = false;
+                mShadowDirty = true;
+                mShadowStrip = 0;
                 releaseFroxels();
                 releaseLightCache();
             }
@@ -381,7 +417,12 @@ void IDVolumetricClouds::update()
 
         if (!mStateConnection.connected())
         {
-            mStateConnection = IDCloudState::instance().mChanged.connect([this]() { mWeatherDirty = true; });
+            mStateConnection = IDCloudState::instance().mChanged.connect([this]()
+            {
+                mWeatherDirty = true;
+                mShadowDirty = true;
+                mLightCacheRefresh = LIGHT_CACHE_GROUPS;
+            });
             mWeatherDirty = true;
         }
 
@@ -489,6 +530,8 @@ void IDVolumetricClouds::updateWeather()
             glGenerateMipmap(GL_TEXTURE_2D);
             gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
             mWeatherKey = job->mKey;
+            mShadowDirty = true;
+            mLightCacheRefresh = LIGHT_CACHE_GROUPS;
         }
     }
 
@@ -567,6 +610,8 @@ void IDVolumetricClouds::release()
     }
     mShadowRT.release();
     mShadowReady = false;
+    mShadowDirty = true;
+    mShadowStrip = 0;
     releaseFroxels();
     mFroxelFailed = false;
     releaseLightCache();
@@ -577,15 +622,17 @@ void IDVolumetricClouds::release()
 
 void IDVolumetricClouds::renderShadowMap()
 {
-    mShadowReady = false;
     if (!isActive() || !gIDCloudShadowProgram.isComplete())
     {
+        mShadowReady = false;
         return;
     }
-    if (!mShadowRT.isComplete() && !mShadowRT.allocate(SHADOW_RES, SHADOW_RES, GL_RGBA16F))
+    const bool newly_allocated = !mShadowRT.isComplete();
+    if (newly_allocated && !mShadowRT.allocate(SHADOW_RES, SHADOW_RES, GL_RGBA8))
     {
         LL_WARNS_ONCE("VolumetricClouds") << "Could not allocate the cloud shadow map" << LL_ENDL;
         mShadowRT.release();
+        mShadowReady = false;
         return;
     }
 
@@ -603,29 +650,30 @@ void IDVolumetricClouds::renderShadowMap()
     }
     if (hi <= lo)
     {
+        mShadowReady = false;
         return;
     }
 
     LLVector3 light = LLEnvironment::instance().getLightDirection();
     light.normalize();
-    const F32 rise = llmax(light.mV[VZ], SHADOW_MIN_LIGHT_RISE);
-    const F32 drift_x = light.mV[VX] / rise;
-    const F32 drift_y = light.mV[VY] / rise;
 
-    // Snapped to whole texels so the shadows hold still while the camera moves.
-    const F64 texel = (F64)SHADOW_SIZE_M / (F64)SHADOW_RES;
+    // Snapped to a coarse texel-aligned grid so walking within a region holds the map still.
     const LLVector3d cam = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
-    const LLVector3d center(std::floor(cam.mdV[VX] / texel) * texel, std::floor(cam.mdV[VY] / texel) * texel, 0.0);
+    const LLVector3d center(std::floor(cam.mdV[VX] / SHADOW_SNAP_M) * SHADOW_SNAP_M,
+                            std::floor(cam.mdV[VY] / SHADOW_SNAP_M) * SHADOW_SNAP_M, 0.0);
+
+    const bool full_refresh = newly_allocated || fullQuality() || !mShadowReady || mShadowDirty
+        || center != mShadowCenter
+        || light * mShadowLightDir < 0.99999f
+        || std::fabs(light.mV[VZ] - mShadowLightDir.mV[VZ]) > 0.002f;
+
+    const LLVector3 use_light = full_refresh ? light : mShadowLightDir;
+    const F32 rise = llmax(use_light.mV[VZ], SHADOW_MIN_LIGHT_RISE);
+    const F32 drift_x = use_light.mV[VX] / rise;
+    const F32 drift_y = use_light.mV[VY] / rise;
+
+    // Always update the agent-space matrix so region crossings keep the shadows aligned.
     const LLVector3 center_agent = gAgent.getPosAgentFromGlobal(center);
-
-    const F64 wrap = (F64)IDCloudState::WIND_WRAP_M;
-    F64 wx = std::fmod(center.mdV[VX], wrap);
-    F64 wy = std::fmod(center.mdV[VY], wrap);
-    if (wx < 0.0) wx += wrap;
-    if (wy < 0.0) wy += wrap;
-
-    // Agent space to (shadow map uv, altitude). A point maps to where the light ray through it
-    // crosses sea level.
     const F32 inv_size = 1.f / SHADOW_SIZE_M;
     glm::mat4 world_to_uv(0.f);
     world_to_uv[0][0] = inv_size;
@@ -639,6 +687,19 @@ void IDVolumetricClouds::renderShadowMap()
     mShadowWorldToUV = world_to_uv;
     mShadowLayerBase = layer_base;
     mShadowLayerTop = layer_top;
+
+    if (!full_refresh && !hasWind(layers))
+    {
+        return;
+    }
+
+    LL_PROFILE_GPU_ZONE("cloud shadow map");
+
+    const F64 wrap = (F64)IDCloudState::WIND_WRAP_M;
+    F64 wx = std::fmod(center.mdV[VX], wrap);
+    F64 wy = std::fmod(center.mdV[VY], wrap);
+    if (wx < 0.0) wx += wrap;
+    if (wy < 0.0) wy += wrap;
 
     static LLStaticHashedString s_center("id_cloud_shadow_center");
     static LLStaticHashedString s_size("id_cloud_shadow_size");
@@ -657,7 +718,27 @@ void IDVolumetricClouds::renderShadowMap()
     shader.uniform2f(s_drift, drift_x, drift_y);
 
     gPipeline.mScreenTriangleVB->setBuffer();
-    gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+    if (full_refresh)
+    {
+        LLGLDisable no_scissor(GL_SCISSOR_TEST);
+        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+        mShadowCenter = center;
+        mShadowLightDir = light;
+        mShadowDirty = false;
+        mShadowStrip = 0;
+    }
+    else
+    {
+        GLint saved_scissor[4] = {};
+        glGetIntegerv(GL_SCISSOR_BOX, saved_scissor);
+        const S32 strip = mShadowStrip;
+        mShadowStrip = (strip + 1) % SHADOW_STRIPS;
+        const GLint strip_h = (GLint)(SHADOW_RES / SHADOW_STRIPS);
+        LLGLEnable scissor(GL_SCISSOR_TEST);
+        glScissor(0, strip * strip_h, (GLsizei)SHADOW_RES, strip_h);
+        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+        glScissor(saved_scissor[0], saved_scissor[1], saved_scissor[2], saved_scissor[3]);
+    }
 
     clearDensityInputs(shader);
     shader.unbind();
@@ -810,8 +891,25 @@ bool IDVolumetricClouds::renderLive(LLRenderTarget* depth_src)
         const LLVector3 shift(origin - mHistoryOrigin);
         glm::mat4 to_last_agent(1.f);
         to_last_agent[3] = glm::vec4(shift.mV[VX], shift.mV[VY], shift.mV[VZ], 1.f);
-        const glm::mat4 to_last_eye = get_last_modelview() * to_last_agent * glm::inverse(get_current_modelview());
-        reproject(next, history, depth_src, to_last_eye, grid, offset);
+        const glm::mat4& cur_mv = get_current_modelview();
+        const glm::mat4& last_mv = get_last_modelview();
+        const glm::mat4& cur_p = get_current_projection();
+        const glm::mat4& last_p = get_last_projection();
+        bool camera_static = (origin == mHistoryOrigin);
+        for (int col = 0; col < 4 && camera_static; ++col)
+        {
+            for (int row = 0; row < 4; ++row)
+            {
+                if (std::fabs(cur_mv[col][row] - last_mv[col][row]) > 1e-6f
+                    || std::fabs(cur_p[col][row] - last_p[col][row]) > 1e-6f)
+                {
+                    camera_static = false;
+                    break;
+                }
+            }
+        }
+        const glm::mat4 to_last_eye = camera_static ? glm::mat4(1.f) : (last_mv * to_last_agent * glm::inverse(cur_mv));
+        reproject(next, history, depth_src, to_last_eye, grid, offset, camera_static);
     }
     else
     {
@@ -1018,6 +1116,7 @@ void IDVolumetricClouds::clearDensityInputs(LLGLSLShader& shader)
 void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src, S32 steps, S32 samples, S32 light_steps, bool detail,
                                const glm::vec2& grid, const glm::ivec2& block, const glm::ivec2& offset)
 {
+    LL_PROFILE_GPU_ZONE("cloud march");
     static LLStaticHashedString s_eye_to_world("id_eye_to_world");
     static LLStaticHashedString s_steps("id_steps");
     static LLStaticHashedString s_samples("id_samples");
@@ -1030,7 +1129,8 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
     static LLStaticHashedString s_shadow_range("id_shadow_range");
     static LLStaticHashedString s_clouds_active("id_clouds_active");
 
-    LLGLSLShader& shader = gIDCloudsProgram;
+    const bool use_fast = !hasHeavyLayer(IDCloudState::instance().current().mLayers) && gIDCloudsFastProgram.isComplete();
+    LLGLSLShader& shader = use_fast ? gIDCloudsFastProgram : gIDCloudsProgram;
     LLGLDisable blend(GL_BLEND);
 
     target.bindTarget();
@@ -1047,10 +1147,13 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
     shader.uniform2f(s_block, (F32)block.x, (F32)block.y);
     shader.uniform2f(s_offset, (F32)offset.x, (F32)offset.y);
     bindLightCache(shader);
-    shader.uniform1i(s_fog_shadows, hasFogLayer() && LLPipeline::RenderShadowDetail > 0 ? 1 : 0);
-    shader.uniform1f(s_shadow_range, gPipeline.mSunClipPlanes.mV[VW]);
-    // The light march already dims the sun by cloud; the cloud shadow map would dim it twice.
-    shader.uniform1i(s_clouds_active, 0);
+    if (!use_fast)
+    {
+        shader.uniform1i(s_fog_shadows, hasFogLayer() && LLPipeline::RenderShadowDetail > 0 ? 1 : 0);
+        shader.uniform1f(s_shadow_range, gPipeline.mSunClipPlanes.mV[VW]);
+        // The light march already dims the sun by cloud; the cloud shadow map would dim it twice.
+        shader.uniform1i(s_clouds_active, 0);
+    }
 
     LLEnvironment& environment = LLEnvironment::instance();
     shader.uniform1i(LLShaderMgr::SUN_UP_FACTOR, environment.getIsSunUp() ? 1 : 0);
@@ -1065,13 +1168,15 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
 }
 
 void IDVolumetricClouds::reproject(LLRenderTarget& target, LLRenderTarget& history, LLRenderTarget* depth_src,
-                                   const glm::mat4& to_last_eye, const glm::vec2& grid, const glm::ivec2& offset)
+                                   const glm::mat4& to_last_eye, const glm::vec2& grid, const glm::ivec2& offset, bool camera_static)
 {
+    LL_PROFILE_GPU_ZONE("cloud reproject");
     static LLStaticHashedString s_reproject("id_reproject");
     static LLStaticHashedString s_last_proj("id_last_proj");
     static LLStaticHashedString s_grid("id_march_grid");
     static LLStaticHashedString s_block("id_march_block");
     static LLStaticHashedString s_offset("id_march_offset");
+    static LLStaticHashedString s_camera_static("id_camera_static");
 
     LLGLSLShader& shader = gIDCloudsReprojectProgram;
     LLGLDisable blend(GL_BLEND);
@@ -1088,6 +1193,7 @@ void IDVolumetricClouds::reproject(LLRenderTarget& target, LLRenderTarget& histo
     shader.uniform2f(s_grid, grid.x, grid.y);
     shader.uniform2i(s_block, MARCH_BLOCK_X, MARCH_BLOCK_Y);
     shader.uniform2i(s_offset, offset.x, offset.y);
+    shader.uniform1i(s_camera_static, camera_static ? 1 : 0);
 
     gPipeline.mScreenTriangleVB->setBuffer();
     gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
@@ -1102,6 +1208,7 @@ void IDVolumetricClouds::reproject(LLRenderTarget& target, LLRenderTarget& histo
 
 void IDVolumetricClouds::upsample(LLRenderTarget& source, LLRenderTarget& dest, LLRenderTarget* depth_src, const glm::vec2& grid)
 {
+    LL_PROFILE_GPU_ZONE("cloud upsample");
     static LLStaticHashedString s_grid("id_march_grid");
 
     LLGLSLShader& shader = gIDCloudsUpsampleProgram;
@@ -1124,6 +1231,7 @@ void IDVolumetricClouds::upsample(LLRenderTarget& source, LLRenderTarget& dest, 
 
 void IDVolumetricClouds::composite(LLRenderTarget& scene, LLRenderTarget* depth_src, bool haze_compensate)
 {
+    LL_PROFILE_GPU_ZONE("cloud composite");
     static LLStaticHashedString s_haze_compensate("id_haze_compensate");
 
     LLGLSLShader& shader = gIDCloudsCompositeProgram;
@@ -1162,10 +1270,11 @@ bool IDVolumetricClouds::ensureFroxels()
     mFroxelSegments = createFroxelTexture();
     mFroxelVolume = createFroxelTexture();
     glGenFramebuffers(1, &mFroxelFBO);
-    if (mFroxelSegments && mFroxelVolume && mFroxelFBO)
+    const bool accum_rt_ok = !usesFroxelImage() || mFroxelAccumRT.allocate(FROXEL_W, FROXEL_H, GL_R8);
+    if (mFroxelSegments && mFroxelVolume && mFroxelFBO && accum_rt_ok)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, mFroxelFBO);
-        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, mFroxelVolume, 0, 0);
+        glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, mFroxelSegments, 0, 0);
         glDrawBuffer(GL_COLOR_ATTACHMENT0);
         const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
@@ -1183,6 +1292,7 @@ bool IDVolumetricClouds::ensureFroxels()
 
 void IDVolumetricClouds::releaseFroxels()
 {
+    mFroxelAccumRT.release();
     if (mFroxelFBO)
     {
         glDeleteFramebuffers(1, &mFroxelFBO);
@@ -1249,10 +1359,13 @@ void IDVolumetricClouds::releaseLightCache()
         mLightCache = 0;
     }
     mLightCacheGroups = 0;
+    mLightCacheRefresh = 0;
+    mLightCacheSlowNext = 0;
 }
 
-// Same framebuffer handling as renderFroxels. The cache keeps the light direction and height range
-// it was started with until either moves enough to start it over.
+// Same framebuffer handling as renderFroxels. The cache spans one full 40960 m weather tile and
+// keeps the light direction and height range it was started with until either moves enough to
+// start it over. Slices outside every layer's altitude band are skipped.
 void IDVolumetricClouds::renderLightCache()
 {
     if (!isActive() || !gIDCloudLightCacheProgram.isComplete() || !ensureLightCache())
@@ -1280,10 +1393,68 @@ void IDVolumetricClouds::renderLightCache()
     if (std::fabs(lo - mLightCacheLo) > 1.f || std::fabs(hi - mLightCacheHi) > 1.f || light * mLightCacheDir < 0.999f)
     {
         mLightCacheGroups = 0;
+        mLightCacheRefresh = 0;
         mLightCacheLo = lo;
         mLightCacheHi = hi;
         mLightCacheDir = light;
     }
+
+    const U32 full_mask = (1u << LIGHT_CACHE_GROUPS) - 1;
+    const bool warmed = (mLightCacheGroups == full_mask);
+    if (warmed && mLightCacheRefresh <= 0 && !hasWind(layers))
+    {
+        return;
+    }
+
+    S32 group = 0;
+    S32 stride = LIGHT_CACHE_GROUPS;
+    if (!warmed || mLightCacheRefresh > 0)
+    {
+        group = mLightCacheNext;
+        mLightCacheNext = (group + 1) % LIGHT_CACHE_GROUPS;
+        if (mLightCacheRefresh > 0)
+        {
+            --mLightCacheRefresh;
+        }
+    }
+    else
+    {
+        stride = LIGHT_CACHE_SLOW_GROUPS;
+        group = mLightCacheSlowNext;
+        mLightCacheSlowNext = (group + 1) % LIGHT_CACHE_SLOW_GROUPS;
+    }
+
+    // Only draw slices that a layer query (up to 191 m above/below a layer, plus trilinear margin) can read.
+    const F32 dz = (mLightCacheHi - mLightCacheLo) / (F32)LIGHT_CACHE_Z;
+    S32 slices_to_draw[LIGHT_CACHE_Z];
+    S32 draw_count = 0;
+    for (S32 k = group; k < LIGHT_CACHE_Z; k += stride)
+    {
+        const F32 z = mLightCacheLo + ((F32)k + 0.5f) * dz;
+        bool needed = false;
+        for (size_t i = 0; i < layers.size() && i < IDCloudPreset::MAX_LAYERS; ++i)
+        {
+            if (z + dz >= layers[i].mBaseM - 200.f && z - dz <= layers[i].mTopM + 200.f)
+            {
+                needed = true;
+                break;
+            }
+        }
+        if (needed)
+        {
+            slices_to_draw[draw_count++] = k;
+        }
+    }
+    if (draw_count == 0)
+    {
+        if (!warmed)
+        {
+            mLightCacheGroups |= 1u << group;
+        }
+        return;
+    }
+
+    LL_PROFILE_GPU_ZONE("cloud light cache");
 
     static LLStaticHashedString s_slice("id_light_cache_slice");
     static LLStaticHashedString s_slices("id_light_cache_slices");
@@ -1291,9 +1462,6 @@ void IDVolumetricClouds::renderLightCache()
     static LLStaticHashedString s_z("id_light_cache_z");
     static LLStaticHashedString s_size("id_light_cache_size");
     static LLStaticHashedString s_dir("id_light_cache_dir");
-
-    const S32 group = mLightCacheNext;
-    mLightCacheNext = (group + 1) % LIGHT_CACHE_GROUPS;
 
     LLGLDepthTest depth(GL_FALSE, GL_FALSE);
     LLGLDisable cull(GL_CULL_FACE);
@@ -1312,8 +1480,9 @@ void IDVolumetricClouds::renderLightCache()
     shader.uniform3fv(s_dir, 1, mLightCacheDir.mV);
 
     gPipeline.mScreenTriangleVB->setBuffer();
-    for (S32 k = group; k < LIGHT_CACHE_Z; k += LIGHT_CACHE_GROUPS)
+    for (S32 i = 0; i < draw_count; ++i)
     {
+        const S32 k = slices_to_draw[i];
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, mLightCache, 0, k);
         shader.uniform1i(s_slice, k);
         gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
@@ -1325,46 +1494,25 @@ void IDVolumetricClouds::renderLightCache()
     glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
     glViewport(0, 0, LLRenderTarget::sCurResX, LLRenderTarget::sCurResY);
 
-    const F64 wrap = (F64)IDCloudState::WIND_WRAP_M;
-    const LLVector3d cam = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
-    F64 cx = std::fmod(cam.mdV[VX], wrap);
-    F64 cy = std::fmod(cam.mdV[VY], wrap);
-    if (cx < 0.0) cx += wrap;
-    if (cy < 0.0) cy += wrap;
-    mLightCacheCenter[group] = glm::vec2((F32)cx, (F32)cy);
-    mLightCacheLast = group;
-    mLightCacheGroups |= 1u << group;
+    if (!warmed)
+    {
+        mLightCacheGroups |= 1u << group;
+    }
 }
 
-// Each group of slices is right within half the cache width of where the camera was when it was
-// drawn, so the cache is used only within the radius all groups agree on.
 void IDVolumetricClouds::bindLightCache(LLGLSLShader& shader)
 {
     static LLStaticHashedString s_active("id_light_cache_active");
     static LLStaticHashedString s_params("id_light_cache_params");
-    static LLStaticHashedString s_center("id_light_cache_center");
-
-    F32 radius = 0.f;
-    const glm::vec2 center = mLightCacheCenter[mLightCacheLast];
-    if (mLightCache && mLightCacheGroups == (1u << LIGHT_CACHE_GROUPS) - 1)
-    {
-        F32 spread = 0.f;
-        for (const glm::vec2& c : mLightCacheCenter)
-        {
-            spread = llmax(spread, wrappedDistance(c, center));
-        }
-        radius = 0.5f * LIGHT_CACHE_SIZE_M - 2.f * LIGHT_CACHE_SIZE_M / (F32)LIGHT_CACHE_XY - spread;
-    }
 
     S32 channel = -1;
-    if (radius >= LIGHT_CACHE_MIN_RADIUS_M)
+    if (mLightCache && mLightCacheGroups == (1u << LIGHT_CACHE_GROUPS) - 1)
     {
         channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_LIGHT_CACHE, LLTexUnit::TT_TEXTURE_3D);
         if (channel > -1)
         {
             gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE_3D, mLightCache);
-            shader.uniform4f(s_params, LIGHT_CACHE_SIZE_M, mLightCacheLo, mLightCacheHi, radius);
-            shader.uniform2f(s_center, center.x, center.y);
+            shader.uniform4f(s_params, LIGHT_CACHE_SIZE_M, mLightCacheLo, mLightCacheHi, 1.f / llmax(mLightCacheHi - mLightCacheLo, 1.f));
         }
     }
     shader.uniform1i(s_active, channel > -1 ? 1 : 0);
@@ -1378,6 +1526,8 @@ void IDVolumetricClouds::renderFroxels(LLRenderTarget* depth_src)
     {
         return;
     }
+
+    LL_PROFILE_GPU_ZONE("cloud froxels");
 
     static LLStaticHashedString s_slice("id_froxel_slice");
     static LLStaticHashedString s_far("id_froxel_far");
@@ -1402,7 +1552,7 @@ void IDVolumetricClouds::renderFroxels(LLRenderTarget* depth_src)
         const glm::mat4 eye_to_world(glm::mat3(glm::inverse(get_current_modelview())));
         shader.uniformMatrix4fv(s_eye_to_world, 1, GL_FALSE, glm::value_ptr(eye_to_world));
         shader.uniform1i(s_light_steps, FULL_LIGHT_STEPS);
-        shader.uniform1i(s_detail_noise, 1);
+        shader.uniform1i(s_detail_noise, 0);
         shader.uniform1f(s_far, FROXEL_FAR_M);
         shader.uniform2f(s_grid, (F32)FROXEL_W, (F32)FROXEL_H);
         bindLightCache(shader);
@@ -1427,6 +1577,40 @@ void IDVolumetricClouds::renderFroxels(LLRenderTarget* depth_src)
         gPipeline.unbindDeferredShader(shader);
     }
 
+    if (usesFroxelImage())
+    {
+        gGL.flush();
+        glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
+        glViewport(0, 0, LLRenderTarget::sCurResX, LLRenderTarget::sCurResY);
+
+        unbindFromAllUnits(mFroxelVolume);
+        glBindImageTexture(0, mFroxelVolume, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        mFroxelAccumRT.bindTarget();
+
+        LLGLSLShader& shader = gIDCloudsFroxelAccumProgram;
+        gPipeline.bindDeferredShader(shader, nullptr, depth_src);
+        const S32 channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_FROXEL, LLTexUnit::TT_TEXTURE_3D);
+        if (channel > -1)
+        {
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE_3D, mFroxelSegments);
+        }
+
+        gGL.setColorMask(false, false);
+        gPipeline.mScreenTriangleVB->setBuffer();
+        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+        gGL.setColorMask(true, true);
+
+        if (channel > -1)
+        {
+            gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE_3D);
+            shader.disableTexture(LLShaderMgr::ID_CLOUD_FROXEL, LLTexUnit::TT_TEXTURE_3D);
+        }
+        gPipeline.unbindDeferredShader(shader);
+        mFroxelAccumRT.flush();
+        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
+    else
     {
         LLGLSLShader& shader = gIDCloudsFroxelAccumProgram;
         gPipeline.bindDeferredShader(shader, nullptr, depth_src);
@@ -1450,11 +1634,12 @@ void IDVolumetricClouds::renderFroxels(LLRenderTarget* depth_src)
             shader.disableTexture(LLShaderMgr::ID_CLOUD_FROXEL, LLTexUnit::TT_TEXTURE_3D);
         }
         gPipeline.unbindDeferredShader(shader);
+
+        gGL.flush();
+        glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
+        glViewport(0, 0, LLRenderTarget::sCurResX, LLRenderTarget::sCurResY);
     }
 
-    gGL.flush();
-    glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
-    glViewport(0, 0, LLRenderTarget::sCurResX, LLRenderTarget::sCurResY);
     mFroxelFrame = LLFrameTimer::getFrameCount();
 }
 

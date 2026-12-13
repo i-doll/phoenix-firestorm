@@ -21,24 +21,28 @@ uniform float id_shadow_range;
 
 uniform sampler3D idCloudLightCache;
 uniform int   id_light_cache_active;
-uniform vec4  id_light_cache_params;    // metres across, bottom and top altitude, radius it is valid in
-uniform vec2  id_light_cache_center;    // wrapped global xy the radius is measured from
+uniform vec4  id_light_cache_params;    // metres across (40960), bottom alt, top alt, 1 / max(top - bottom, 1)
 
+#if defined(ID_CLOUD_FAST)
+float idCloudDensityAllFastCheap(vec3 world_pos, float footprint_m);
+#define ID_MARCH_DENSITY_CHEAP(wp, fp) idCloudDensityAllFastCheap(wp, fp)
+#else
 float idCloudDensityAll(vec3 world_pos, float footprint_m, bool cheap);
+#define ID_MARCH_DENSITY_CHEAP(wp, fp) idCloudDensityAll(wp, fp, true)
+#endif
 float idCloudSigma(float density);
 vec3 idEyeFromRel(vec3 rel);
 #if defined(HAS_SUN_SHADOW)
-float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen);
+float fsSampleDirectionalShadowCheap(vec3 pos, vec3 norm);
 #endif
 void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten);
 vec3 srgb_to_linear(vec3 c);
 
 // Altitude above sea level of a point given relative to the camera, on a planet whose centre is
-// straight below the camera. Written to keep float precision with a 6360 km radius.
+// straight below the camera. Parabolic form is accurate to ~1 mm at 10 km and ~14 cm at 100 km.
 float idAltitude(vec3 rel)
 {
-    float a = id_planet_radius + id_camera_global.z + rel.z;
-    return id_camera_global.z + rel.z + dot(rel.xy, rel.xy) / (length(vec3(rel.xy, a)) + a);
+    return id_camera_global.z + rel.z + dot(rel.xy, rel.xy) * (0.5 / id_planet_radius);
 }
 
 float idHenyeyGreenstein(float cos_theta, float g)
@@ -55,23 +59,17 @@ float idPhase(float cos_theta, float scale)
     return mix(idHenyeyGreenstein(cos_theta, 0.85 * scale), idHenyeyGreenstein(cos_theta, 0.2 * scale), 0.7);
 }
 
-// Sun (x) and sky (y) optical depth gathered by the light cache from rel onward, along the rest of
-// the rays idLightOpticalDepth and idSkyVisibility start. False where the cache does not cover rel.
-bool idLightCache(vec3 rel, out vec2 od)
+// Sun (x) and sky (y) optical depth gathered by the light cache from (xy, alt) onward, along the
+// rest of the rays idLightOpticalDepth and idSkyVisibility start. The cache tiles at
+// ID_WEATHER_TILE_M (40960 m), matching the weather map and every noise volume, so it covers the whole sky.
+bool idLightCacheAt(vec2 xy, float alt, out vec2 od)
 {
     od = vec2(0.0);
     if (id_light_cache_active == 0)
     {
         return false;
     }
-    vec2 xy = id_camera_global.xy + rel.xy;
-    vec2 d = xy - id_light_cache_center;
-    d -= 40960.0 * floor(d / 40960.0 + 0.5);
-    if (dot(d, d) > id_light_cache_params.w * id_light_cache_params.w)
-    {
-        return false;
-    }
-    float h = (idAltitude(rel) - id_light_cache_params.y) / max(id_light_cache_params.z - id_light_cache_params.y, 1.0);
+    float h = (alt - id_light_cache_params.y) * id_light_cache_params.w;
     if (h < 1.0)
     {
         od = textureLod(idCloudLightCache, vec3(xy / id_light_cache_params.x, clamp(h, 0.0, 1.0)), 0.0).xy;
@@ -83,19 +81,29 @@ float idLightOpticalDepth(vec3 rel, vec3 light_w, float footprint_m)
 {
     // With the cache only the first two steps of the full six-step ray are marched here.
     const float first_m = 4000.0 / 63.0;
+    vec3 p_cache = rel + light_w * (3.0 * first_m);
     vec2 cached;
-    if (idLightCache(rel + light_w * (3.0 * first_m), cached))
+    if (idLightCacheAt(id_camera_global.xy + p_cache.xy, idAltitude(p_cache), cached))
     {
-        float od = 0.0;
-        float dist = 0.0;
-        for (int j = 0; j < 2; ++j)
+        if (cached.x >= 120.0)
         {
-            float len = first_m * exp2(float(j));
-            vec3 p = rel + light_w * (dist + 0.5 * len);
-            dist += len;
-            od += idCloudSigma(idCloudDensityAll(vec3(id_camera_global.xy + p.xy, idAltitude(p)), max(footprint_m, len), true)) * len;
+            return cached.x;
         }
-        return od + cached.x;
+        float od = cached.x;
+        vec3 p0 = rel + light_w * (0.5 * first_m);
+        float alt0 = idAltitude(p0);
+        if (alt0 < id_light_cache_params.z || light_w.z < 0.0)
+        {
+            od += idCloudSigma(ID_MARCH_DENSITY_CHEAP(vec3(id_camera_global.xy + p0.xy, alt0), max(footprint_m, first_m))) * first_m;
+            vec3 p1 = rel + light_w * (2.0 * first_m);
+            float alt1 = idAltitude(p1);
+            if (alt1 < id_light_cache_params.z || light_w.z < 0.0)
+            {
+                const float len1 = 2.0 * first_m;
+                od += idCloudSigma(ID_MARCH_DENSITY_CHEAP(vec3(id_camera_global.xy + p1.xy, alt1), max(footprint_m, len1))) * len1;
+            }
+        }
+        return od;
     }
 
     // Step lengths double each step and always add up to 4000 m, so fewer steps reach as far and a
@@ -110,20 +118,28 @@ float idLightOpticalDepth(vec3 rel, vec3 light_w, float footprint_m)
         vec3 p = rel + light_w * (dist + 0.5 * len);
         dist += len;
         vec3 wp = vec3(id_camera_global.xy + p.xy, idAltitude(p));
-        od += idCloudSigma(idCloudDensityAll(wp, max(footprint_m, len), true)) * len;
+        od += idCloudSigma(ID_MARCH_DENSITY_CHEAP(wp, max(footprint_m, len))) * len;
     }
     return od;
 }
 
 // How much sky light reaches a point: cloud above it blocks most of the skylight, which is what
 // darkens thick bases and the shadowed sides of heaps.
-float idSkyVisibility(vec3 rel, float footprint_m)
+float idSkyVisibility(vec3 rel, float alt, float footprint_m)
 {
+    vec2 xy = id_camera_global.xy + rel.xy;
     vec2 cached;
-    if (idLightCache(rel + vec3(0.0, 0.0, 60.0), cached))
+    if (idLightCacheAt(xy, alt + 60.0, cached))
     {
-        vec3 p = rel + vec3(0.0, 0.0, 30.0);
-        float near = idCloudSigma(idCloudDensityAll(vec3(id_camera_global.xy + p.xy, idAltitude(p)), max(footprint_m, 60.0), true)) * 60.0;
+        if (cached.y >= 10.0)
+        {
+            return exp(-0.5 * cached.y);
+        }
+        float near = 0.0;
+        if (alt + 30.0 < id_light_cache_params.z)
+        {
+            near = idCloudSigma(ID_MARCH_DENSITY_CHEAP(vec3(xy, alt + 30.0), max(footprint_m, 60.0))) * 60.0;
+        }
         return exp(-0.5 * (near + cached.y));
     }
 
@@ -132,37 +148,40 @@ float idSkyVisibility(vec3 rel, float footprint_m)
     float dist = 0.0;
     for (int j = 0; j < 3; ++j)
     {
-        vec3 p = rel + vec3(0.0, 0.0, dist + 0.5 * lens[j]);
+        float z = alt + dist + 0.5 * lens[j];
         dist += lens[j];
-        vec3 wp = vec3(id_camera_global.xy + p.xy, idAltitude(p));
-        od += idCloudSigma(idCloudDensityAll(wp, max(footprint_m, lens[j]), true)) * lens[j];
+        od += idCloudSigma(ID_MARCH_DENSITY_CHEAP(vec3(xy, z), max(footprint_m, lens[j]))) * lens[j];
     }
     return exp(-0.5 * od);
 }
 
+// Four-octave multiple-scattering phase weights, constant along a view ray.
+vec4 idSunPhaseWeights(float cos_theta)
+{
+    return vec4(
+        idPhase(cos_theta, 1.0),
+        0.5 * idPhase(cos_theta, 0.5),
+        0.25 * idPhase(cos_theta, 0.25),
+        0.125 * idPhase(cos_theta, 0.125)
+    );
+}
+
 // The powder term darkens the soft edges of dense cloud seen away from the light. It is floored so
 // optically thin cloud such as cirrus stays bright.
-float idSunScattering(float od, float cos_theta, float sigma)
+float idSunScattering(float od, float cos_theta, vec4 phase_w, float sigma)
 {
     float powder = mix(0.6 + 0.4 * (1.0 - exp(-2.0 * sigma * 400.0)), 1.0, clamp(0.5 + 0.5 * cos_theta, 0.0, 1.0));
-    float a = 1.0;
-    float b = 1.0;
-    float c = 1.0;
-    float sum = 0.0;
     // Multiple scattering: each octave carries light deeper with a weaker, broader lobe, which keeps
     // cloud interiors from going flat grey behind a bright rim.
-    for (int k = 0; k < 4; ++k)
-    {
-        sum += a * idPhase(cos_theta, c) * exp(-od * b);
-        a *= 0.5;
-        b *= 0.35;
-        c *= 0.5;
-    }
-    return sum * powder;
+    return dot(phase_w, exp(-od * vec4(1.0, 0.35, 0.1225, 0.042875))) * powder;
 }
 
 float idHeightFraction(float alt)
 {
+    if (id_layer_count == 1)
+    {
+        return clamp((alt - id_layer_base[0]) / max(id_layer_top[0] - id_layer_base[0], 1.0), 0.0, 1.0);
+    }
     int count = min(id_layer_count, 4);
     for (int i = 0; i < count; ++i)
     {
@@ -207,23 +226,25 @@ void idCloudLighting(vec3 dir_eye, vec3 up_eye, vec3 light_eye, out vec3 sunlit,
 
 // Light scattered toward the camera by cloud of extinction sigma at rel, ts metres along the view ray.
 // profile is the cloud's large-scale fill at that point, 1 deep inside and 0 at its outer surface.
-vec3 idCloudSampleLight(vec3 rel, float alt, float ts, float sigma, float profile, float footprint, float cos_theta, vec3 light_w,
-                        vec3 light_eye, vec2 tc, vec3 sunlit, vec3 amblit)
+vec3 idCloudSampleLight(vec3 rel, float alt, float ts, float sigma, float profile, float footprint, float cos_theta, vec4 phase_w,
+                        vec3 light_w, vec3 light_eye, vec3 sunlit, vec3 amblit)
 {
     float od = idLightOpticalDepth(rel, light_w, footprint);
-    vec3 sun = sunlit * idSunScattering(od, cos_theta, sigma);
+    vec3 sun = sunlit * idSunScattering(od, cos_theta, phase_w, sigma);
 #if defined(HAS_SUN_SHADOW)
     if (id_fog_shadows == 1 && ts < id_shadow_range)
     {
-        float shadow = sampleDirectionalShadow(idEyeFromRel(rel), light_eye, tc);
+        float shadow = fsSampleDirectionalShadowCheap(idEyeFromRel(rel), light_eye);
         sun *= mix(shadow, 1.0, smoothstep(0.9 * id_shadow_range, id_shadow_range, ts));
     }
 #endif
-    float hf = idHeightFraction(alt);
     // Skylight reaches the outer surface of a cloud but not its core (Schneider, Nubis Cubed 2023).
-    vec3 amb = amblit * mix(0.4, 1.0, sqrt(clamp(1.0 - profile, 0.0, 1.0))) * mix(0.5, 1.0, idSkyVisibility(rel, footprint));
+    vec3 amb = amblit * mix(0.4, 1.0, sqrt(clamp(1.0 - profile, 0.0, 1.0))) * mix(0.5, 1.0, idSkyVisibility(rel, alt, footprint));
     // Sunlight bounced off the ground lifts the undersides out of a flat grey slab.
-    amb += sunlit * max(light_w.z, 0.0) * 0.12 * (1.0 - hf);
+    if (light_w.z > 0.0)
+    {
+        amb += sunlit * light_w.z * 0.12 * (1.0 - idHeightFraction(alt));
+    }
     return sun + amb;
 }
 
