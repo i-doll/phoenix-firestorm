@@ -228,6 +228,7 @@
 #include "fsrender/geometry/fsmeshlodrebuild.h" // <FS:Trish/> FSMeshLODRebuild
 #include "fsrender/debug/fsstallwatch.h" // <FS:Trish/>
 #include "fsasyncfilewriter.h" // <FS:Trish/>
+#include "idweather.h" // <ID:Weather>
 #include "fsrender/environment/fswindfield.h" // <FS:Trish/> FSRenderWindEffects
 #include "llimageworker.h"
 #include "llevents.h"
@@ -8007,6 +8008,13 @@ void LLAppViewer::idle()
         gWindVec.setVec(0.0f, 0.0f, 0.0f);
     }
     FSWindField::update(); // <FS:Trish/> the region wind, smoothed for the fog and dust effects (FSRenderWindEffects)
+    // <ID:Weather>
+    IDWeather::instance().update();
+    if (IDWeather::instance().windInEffect())
+    {
+        gWindVec = IDWeather::instance().effectWind();
+    }
+    // </ID:Weather>
 
     //////////////////////////////////////
     //

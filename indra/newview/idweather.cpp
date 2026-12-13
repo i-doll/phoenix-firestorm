@@ -9,10 +9,15 @@
 
 #include "idweather.h"
 
+#include "idheadless.h"
+#include "llappviewer.h"
+#include "llframetimer.h"
 #include "lldir.h"
 #include "lldiriterator.h"
 #include "llfile.h"
 #include "llsdserialize.h"
+#include "llviewercontrol.h"
+#include "rlvactions.h"
 
 #include <algorithm>
 #include <cmath>
@@ -503,4 +508,159 @@ bool IDWeatherPresets::load(const std::string& name, IDWeatherSettings& inout)
 bool IDWeatherPresets::remove(const std::string& name)
 {
     return validName(name) && LLFile::remove(presetPath(name)) == 0;
+}
+
+
+namespace
+{
+    constexpr F32 WIND_MAX = 18.f;
+    constexpr F32 WIND_MIN_REGION_SQ = 0.09f;
+
+    LLVector2 rotated(const LLVector2& v, F32 a)
+    {
+        const F32 c = std::cos(a);
+        const F32 s = std::sin(a);
+        return LLVector2(v.mV[VX] * c - v.mV[VY] * s, v.mV[VX] * s + v.mV[VY] * c);
+    }
+}
+
+F32 idWeatherGustiness(F32 t)
+{
+    const F32 swell = 0.5f * std::sin(t * 0.071f + 0.4f) + 0.3f * std::sin(t * 0.163f + 2.1f);
+    const F32 gust = 0.6f * std::sin(t * 0.53f + 1.3f) + 0.4f * std::sin(t * 1.37f + 4.0f);
+    const F32 n = 0.5f + 0.5f * (0.6f * swell + 0.4f * gust) / 0.8f;
+    return std::pow(std::min(std::max(n, 0.f), 1.f), 1.4f);
+}
+
+void IDWeatherWind::advance(F32 dt, F32 lo, F32 hi, const LLVector2* chosen_heading, const LLVector2& region_wind)
+{
+    dt = std::min(std::max(dt, 0.f), 0.25f);
+    mClock += dt;
+
+    bool have_to = false;
+    LLVector2 to;
+    if (chosen_heading)
+    {
+        to = *chosen_heading;
+        have_to = true;
+    }
+    else if (region_wind.lengthSquared() > WIND_MIN_REGION_SQ)
+    {
+        to = region_wind;
+        to.normalize();
+        have_to = true;
+    }
+    if (have_to)
+    {
+        const F32 tau = chosen_heading ? 3.f : 20.f;
+        const F32 k = 1.f - std::exp(-dt / tau);
+        const F32 a = std::atan2(mHeading.mV[VX] * to.mV[VY] - mHeading.mV[VY] * to.mV[VX],
+                                 mHeading.mV[VX] * to.mV[VX] + mHeading.mV[VY] * to.mV[VY]);
+        LLVector2 h = rotated(mHeading, a * k);
+        if (h.lengthSquared() > 1e-12f)
+        {
+            h.normalize();
+            mHeading = h;
+        }
+        else
+        {
+            mHeading = to;
+        }
+    }
+
+    lo = std::min(std::max(lo, 0.f), 1.f);
+    hi = std::min(std::max(hi, 0.f), 1.f);
+    const F32 range_lo = std::min(lo, hi);
+    const F32 range_hi = std::max(lo, hi);
+    const F32 t = mClock;
+    mGust = idWeatherGustiness(t);
+    const F32 level = range_lo + (range_hi - range_lo) * mGust;
+    const F32 speed = WIND_MAX * std::pow(level, 1.5f);
+    const F32 swing = (0.12f * std::sin(t * 0.23f + 0.7f) + 0.06f * std::sin(t * 0.71f)) * (0.6f + 0.4f * mGust);
+    mNow = rotated(mHeading, swing) * speed;
+    mDrift[0] += static_cast<F64>(mNow.mV[VX]) * dt;
+    mDrift[1] += static_cast<F64>(mNow.mV[VY]) * dt;
+}
+
+IDWeather::IDWeather()
+{
+}
+
+bool IDWeather::editable() const
+{
+    return RlvActions::canChangeEnvironment();
+}
+
+bool IDWeather::windInEffect() const
+{
+    const IDWeatherSettings& s = inEffect();
+    return s.mEnabled && s.mWindOn;
+}
+
+LLVector3 IDWeather::effectWind() const
+{
+    return LLVector3(mWind.mNow.mV[VX], mWind.mNow.mV[VY], 0.f);
+}
+
+void IDWeather::setSettings(const IDWeatherSettings& s)
+{
+    if (!editable())
+    {
+        return;
+    }
+    mSettings = s;
+    gSavedSettings.setLLSD("IDWeatherState", toLLSD(s));
+    mChanged();
+}
+
+void IDWeather::update()
+{
+    if (gIDHeadless)
+    {
+        return;
+    }
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    const F32 dt = mLastTime > 0.0 ? static_cast<F32>(now - mLastTime) : 0.f;
+    mLastTime = now;
+
+    const bool editable_now = editable();
+    if (!editable_now && !mFrozen)
+    {
+        mInEffect = mSettings;
+        mFrozen = true;
+    }
+    else if (editable_now && mFrozen)
+    {
+        mFrozen = false;
+    }
+
+    if (!windInEffect())
+    {
+        return;
+    }
+
+    const IDWeatherSettings& s = inEffect();
+    LLVector2 chosen;
+    const LLVector2* chosen_ptr = nullptr;
+    if (!s.mWindFollowRegion)
+    {
+        const F32 a = s.mWindFrom * F_PI / 180.f;
+        chosen.set(-std::sin(a), -std::cos(a));
+        chosen_ptr = &chosen;
+    }
+    const LLVector2 region(gWindVec.mV[VX], gWindVec.mV[VY]);
+    mWind.advance(dt, s.mWindMin, s.mWindMax, chosen_ptr, region);
+}
+
+void IDWeather::initSingleton()
+{
+    const LLSD stored = gSavedSettings.getLLSD("IDWeatherState");
+    mSettings = fromLLSD(stored);
+    const bool readable = stored.isMap() && stored.has("version") && stored["version"].asInteger() == FORMAT_VERSION;
+    if (!stored.isUndefined() && !(stored.isMap() && stored.size() == 0) && !readable)
+    {
+        LL_WARNS("Weather") << "weather state: defaults (unreadable)" << LL_ENDL;
+    }
+    mInEffect = mSettings;
 }

@@ -9,7 +9,12 @@
 #define ID_WEATHER_H
 
 #include "llsd.h"
+#include "llsingleton.h"
+#include "v2math.h"
 #include "v3color.h"
+#include "v3math.h"
+
+#include <boost/signals2.hpp>
 
 #include <string>
 #include <vector>
@@ -93,6 +98,44 @@ public:
     static bool save(const std::string& name, const IDWeatherSettings& s);
     static bool load(const std::string& name, IDWeatherSettings& inout);
     static bool remove(const std::string& name);
+};
+
+F32 idWeatherGustiness(F32 t);
+
+struct IDWeatherWind
+{
+    LLVector2 mHeading{ 0.94f, 0.34f };
+    LLVector2 mNow;
+    F32 mGust = 0.f;
+    F64 mDrift[2] = { 0.0, 0.0 };
+    F32 mClock = 0.f;
+
+    void advance(F32 dt, F32 lo, F32 hi, const LLVector2* chosen_heading, const LLVector2& region_wind);
+};
+
+class IDWeather : public LLSingleton<IDWeather>
+{
+    LLSINGLETON(IDWeather);
+    void initSingleton() override;
+
+public:
+    const IDWeatherSettings& settings() const { return mSettings; }
+    const IDWeatherSettings& inEffect() const { return mFrozen ? mInEffect : mSettings; }
+    void setSettings(const IDWeatherSettings& s);
+    bool editable() const;
+    void update();
+    const IDWeatherWind& wind() const { return mWind; }
+    bool windInEffect() const;
+    LLVector3 effectWind() const;
+
+    boost::signals2::signal<void()> mChanged;
+
+private:
+    IDWeatherSettings mSettings;
+    IDWeatherSettings mInEffect;
+    bool mFrozen = false;
+    IDWeatherWind mWind;
+    F64 mLastTime = 0.0;
 };
 
 #endif // ID_WEATHER_H

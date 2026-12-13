@@ -42,6 +42,7 @@
 #include "llviewerregion.h"
 #include "llworld.h"
 #include "llvoavatar.h"
+#include "idweather.h" // <ID:Weather>
 
 static const F32 SEC_PER_FLEXI_FRAME = 1.f / 60.f; // 60 flexi updates per second
 /*static*/ F32 LLVolumeImplFlexible::sUpdateFactor = 1.0f;
@@ -531,7 +532,12 @@ void LLVolumeImplFlexible::doFlexibleUpdate()
         //------------------------------------------------------------------------------------------
         if (mAttributes->getWindSensitivity() > 0.001f)
         {
-            mSection[i].mPosition += gAgent.getRegion()->mWind.getVelocity( mSection[i].mPosition ) * wind_factor;
+            // <ID:Weather>
+            const LLVector3 wind_velocity = IDWeather::instance().windInEffect()
+                ? IDWeather::instance().effectWind()
+                : gAgent.getRegion()->mWind.getVelocity( mSection[i].mPosition );
+            mSection[i].mPosition += wind_velocity * wind_factor;
+            // </ID:Weather>
         }
 
         //------------------------------------------------------------------------------------------
