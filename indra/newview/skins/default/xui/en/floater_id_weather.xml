@@ -4,7 +4,7 @@
  can_minimize="true"
  can_resize="false"
  save_rect="true"
- height="486"
+ height="714"
  width="480"
  name="floater_id_weather"
  title="Weather">
@@ -22,6 +22,11 @@
     <floater.string name="now_light_snow">Light snow</floater.string>
     <floater.string name="now_snow">Snow</floater.string>
     <floater.string name="now_blizzard">Blizzard</floater.string>
+    <floater.string name="colour_rain">Rain colour</floater.string>
+    <floater.string name="colour_snow">Snow colour</floater.string>
+    <floater.string name="flake_fine">Fine powder</floater.string>
+    <floater.string name="flake_medium">Medium flakes</floater.string>
+    <floater.string name="flake_big">Big wet flakes</floater.string>
     <floater.string name="wind_calm">Calm</floater.string>
     <floater.string name="wind_breeze">Breeze</floater.string>
     <floater.string name="wind_steady">Steady wind</floater.string>
@@ -172,6 +177,210 @@
      top_delta="0"
      width="70" />
 
+
+    <check_box
+     follows="left|top"
+     font="SansSerifBold"
+     height="20"
+     label="Falling"
+     layout="topleft"
+     left="10"
+     name="falling_check"
+     tool_tip="Rain or snow falls as set below."
+     top="252"
+     width="120" />
+    <combo_box
+     follows="left|top"
+     height="22"
+     layout="topleft"
+     left="140"
+     name="precipitation_combo"
+     top="251"
+     width="110">
+        <combo_box.item label="Rain" name="precipitation_rain" value="0" />
+        <combo_box.item label="Snow" name="precipitation_snow" value="1" />
+    </combo_box>
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Amount"
+     label_width="80"
+     layout="topleft"
+     left="10"
+     max_val="1"
+     min_val="0"
+     name="amount_slider"
+     show_text="false"
+     tool_tip="How much falls, from a drizzle to a downpour."
+     top="282"
+     width="350" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="366"
+     name="amount_word"
+     top="284"
+     width="104" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Flake size"
+     label_width="80"
+     layout="topleft"
+     left="10"
+     max_val="1"
+     min_val="0"
+     name="snow_size_slider"
+     show_text="false"
+     top="308"
+     width="350" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="366"
+     name="snow_size_word"
+     top="310"
+     width="104" />
+    <text
+     follows="left|top"
+     font="SansSerifBold"
+     height="16"
+     layout="topleft"
+     left="10"
+     name="colour_label"
+     top="344"
+     width="460">
+        Colour
+    </text>
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="10"
+     name="tint_label"
+     top="368"
+     width="80">
+        Rain colour
+    </text>
+    <color_swatch
+     can_apply_immediately="true"
+     follows="left|top"
+     height="22"
+     label_height="0"
+     layout="topleft"
+     left="90"
+     name="tint_swatch"
+     top="366"
+     width="60" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Opacity"
+     label_width="80"
+     layout="topleft"
+     left="10"
+     max_val="2"
+     min_val="0"
+     name="opacity_slider"
+     show_text="false"
+     tool_tip="How much of the rain or snow shows."
+     top="396"
+     width="350" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="366"
+     name="opacity_word"
+     top="398"
+     width="104" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Thickness"
+     label_width="80"
+     layout="topleft"
+     left="10"
+     max_val="1"
+     min_val="0"
+     name="thickness_slider"
+     show_text="false"
+     tool_tip="Clear water is see-through; thick liquid like blood is not."
+     top="422"
+     width="350" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="366"
+     name="thickness_word"
+     top="424"
+     width="104" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Fall speed"
+     label_width="80"
+     layout="topleft"
+     left="10"
+     max_val="1.5"
+     min_val="0.3"
+     name="fall_speed_slider"
+     show_text="false"
+     tool_tip="How fast the flakes fall."
+     top="422"
+     width="350" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="366"
+     name="fall_speed_word"
+     top="424"
+     width="104" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Flutter"
+     label_width="80"
+     layout="topleft"
+     left="10"
+     max_val="3"
+     min_val="0"
+     name="flutter_slider"
+     show_text="false"
+     tool_tip="How far the flakes sway as they fall."
+     top="448"
+     width="350" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="366"
+     name="flutter_word"
+     top="450"
+     width="104" />
+
     <check_box
      follows="left|top"
      font="SansSerifBold"
@@ -180,7 +389,7 @@
      layout="topleft"
      left="10"
      name="wind_check"
-     top="252"
+     top="480"
      width="120" />
     <check_box
      follows="left|top"
@@ -190,7 +399,7 @@
      left="10"
      name="follow_check"
      tool_tip="Blows the same way as the region’s own wind."
-     top="274"
+     top="502"
      width="200" />
     <text
      follows="left|top"
@@ -199,7 +408,7 @@
      layout="topleft"
      left="25"
      name="wind_north_label"
-     top="300"
+     top="528"
      width="90">
         N
     </text>
@@ -209,7 +418,7 @@
      layout="topleft"
      left="25"
      name="wind_dial"
-     top="314"
+     top="542"
      width="90" />
     <text
      follows="left|top"
@@ -218,7 +427,7 @@
      layout="topleft"
      left="10"
      name="wind_summary"
-     top="408"
+     top="636"
      width="120"
      word_wrap="true" />
     <slider
@@ -235,7 +444,7 @@
      min_val="0"
      name="lulls_slider"
      show_text="false"
-     top="314"
+     top="542"
      width="250" />
     <text
      follows="left|top"
@@ -243,7 +452,7 @@
      layout="topleft"
      left="396"
      name="lulls_word"
-     top="316"
+     top="544"
      width="74" />
     <slider
      can_edit_text="false"
@@ -259,7 +468,7 @@
      min_val="0"
      name="gusts_slider"
      show_text="false"
-     top="342"
+     top="570"
      width="250" />
     <text
      follows="left|top"
@@ -267,7 +476,7 @@
      layout="topleft"
      left="396"
      name="gusts_word"
-     top="344"
+     top="572"
      width="74" />
     <slider
      can_edit_text="true"
@@ -283,7 +492,7 @@
      min_val="0"
      name="from_slider"
      show_text="true"
-     top="370"
+     top="598"
      width="330" />
 
     <text
@@ -293,7 +502,7 @@
      layout="topleft"
      left="10"
      name="quality_label"
-     top="448"
+     top="676"
      width="70">
         Quality
     </text>
@@ -318,6 +527,6 @@
      layout="topleft"
      left="260"
      name="shelter_check"
-     top="448"
+     top="676"
      width="210" />
 </floater>

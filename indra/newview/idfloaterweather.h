@@ -17,6 +17,7 @@
 
 class IDCloudCompassDial;
 class LLButton;
+class LLColorSwatchCtrl;
 class LLCheckBoxCtrl;
 class LLComboBox;
 class LLLineEditor;
@@ -49,9 +50,13 @@ private:
     void onSave();
     void onLullsChanged();
     void onGustsChanged();
+    void onTintChanged();
+    void editFloat(F32 v, F32 IDWeatherSettings::* field);
 
     std::string compassPoint(F32 degrees) const;
     std::string windWord(F32 level) const;
+    std::string amountWord(bool snow, F32 amount) const;
+    std::string flakeWord(F32 size) const;
 
     LLTextBox*          mSummaryText = nullptr;
     LLCheckBoxCtrl*     mEnabledCheck = nullptr;
@@ -71,10 +76,28 @@ private:
     LLSliderCtrl*       mFromSlider = nullptr;
     LLComboBox*         mQualityCombo = nullptr;
     LLCheckBoxCtrl*     mShelterCheck = nullptr;
+    LLCheckBoxCtrl*     mFallingCheck = nullptr;
+    LLComboBox*         mPrecipitationCombo = nullptr;
+    LLSliderCtrl*       mAmountSlider = nullptr;
+    LLTextBox*          mAmountWord = nullptr;
+    LLSliderCtrl*       mSnowSizeSlider = nullptr;
+    LLTextBox*          mSnowSizeWord = nullptr;
+    LLTextBox*          mTintLabel = nullptr;
+    LLColorSwatchCtrl*  mTintSwatch = nullptr;
+    LLSliderCtrl*       mOpacitySlider = nullptr;
+    LLTextBox*          mOpacityWord = nullptr;
+    LLSliderCtrl*       mThicknessSlider = nullptr;
+    LLTextBox*          mThicknessWord = nullptr;
+    LLSliderCtrl*       mFallSpeedSlider = nullptr;
+    LLTextBox*          mFallSpeedWord = nullptr;
+    LLSliderCtrl*       mFlutterSlider = nullptr;
+    LLTextBox*          mFlutterWord = nullptr;
 
     int  mEditable = -1;
     bool mWindOn = false;
     bool mFollowRegion = true;
+    bool mFalling = false;
+    bool mSnowing = false;
     boost::signals2::scoped_connection mStateConnection;
 };
 

@@ -13,6 +13,7 @@
 #include "llbutton.h"
 #include "llcallbacklist.h"
 #include "llcheckboxctrl.h"
+#include "llcolorswatch.h"
 #include "llcombobox.h"
 #include "lllineeditor.h"
 #include "llnotificationsutil.h"
@@ -74,6 +75,22 @@ bool IDFloaterWeather::postBuild()
     mFromSlider = getChild<LLSliderCtrl>("from_slider");
     mQualityCombo = getChild<LLComboBox>("quality_combo");
     mShelterCheck = getChild<LLCheckBoxCtrl>("shelter_check");
+    mFallingCheck = getChild<LLCheckBoxCtrl>("falling_check");
+    mPrecipitationCombo = getChild<LLComboBox>("precipitation_combo");
+    mAmountSlider = getChild<LLSliderCtrl>("amount_slider");
+    mAmountWord = getChild<LLTextBox>("amount_word");
+    mSnowSizeSlider = getChild<LLSliderCtrl>("snow_size_slider");
+    mSnowSizeWord = getChild<LLTextBox>("snow_size_word");
+    mTintLabel = getChild<LLTextBox>("tint_label");
+    mTintSwatch = getChild<LLColorSwatchCtrl>("tint_swatch");
+    mOpacitySlider = getChild<LLSliderCtrl>("opacity_slider");
+    mOpacityWord = getChild<LLTextBox>("opacity_word");
+    mThicknessSlider = getChild<LLSliderCtrl>("thickness_slider");
+    mThicknessWord = getChild<LLTextBox>("thickness_word");
+    mFallSpeedSlider = getChild<LLSliderCtrl>("fall_speed_slider");
+    mFallSpeedWord = getChild<LLTextBox>("fall_speed_word");
+    mFlutterSlider = getChild<LLSliderCtrl>("flutter_slider");
+    mFlutterWord = getChild<LLTextBox>("flutter_word");
 
     for (size_t i = 0; i < LL_ARRAY_SIZE(BUILT_IN); ++i)
     {
@@ -115,6 +132,30 @@ bool IDFloaterWeather::postBuild()
         const S32 index = llclamp(mQualityCombo->getCurrentIndex(), 0, 2);
         edit([index](IDWeatherSettings& s) { s.mQuality = static_cast<IDWeatherQuality>(index); });
     });
+
+    mFallingCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mFallingCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mPrecipitationOn = on; });
+    });
+    mPrecipitationCombo->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool snow = mPrecipitationCombo->getCurrentIndex() == 1;
+        edit([snow](IDWeatherSettings& s)
+        {
+            s.mPrecipitation = snow ? IDPrecipitation::Snow : IDPrecipitation::Rain;
+        });
+    });
+    mAmountSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mAmountSlider->getValueF32(), &IDWeatherSettings::mAmount); });
+    mSnowSizeSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mSnowSizeSlider->getValueF32(), &IDWeatherSettings::mSnowSize); });
+    mTintSwatch->setCommitCallback([this](LLUICtrl*, const LLSD&) { onTintChanged(); });
+    mOpacitySlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(mOpacitySlider->getValueF32(), mSnowing ? &IDWeatherSettings::mSnowOpacity : &IDWeatherSettings::mRainOpacity);
+    });
+    mThicknessSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mThicknessSlider->getValueF32(), &IDWeatherSettings::mLiquidThickness); });
+    mFallSpeedSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mFallSpeedSlider->getValueF32(), &IDWeatherSettings::mFallSpeed); });
+    mFlutterSlider->setCommitCallback([this](LLUICtrl*, const LLSD&) { editFloat(mFlutterSlider->getValueF32(), &IDWeatherSettings::mFlutter); });
 
     mStateConnection = IDWeather::instance().mChanged.connect([this]() { refreshFromState(); });
 
@@ -158,6 +199,8 @@ void IDFloaterWeather::refreshFromState()
 
     mWindOn = s.mWindOn;
     mFollowRegion = s.mWindFollowRegion;
+    mFalling = s.mPrecipitationOn;
+    mSnowing = s.mPrecipitation == IDPrecipitation::Snow;
 
     mWindCheck->setValue(s.mWindOn);
     mFollowCheck->setValue(s.mWindFollowRegion);
@@ -171,6 +214,36 @@ void IDFloaterWeather::refreshFromState()
     mGustsWord->setText(windWord(s.mWindMax));
     const std::string from = s.mWindFollowRegion ? getString("wind_region") : compassPoint(s.mWindFrom);
     mWindSummary->setText(windWord(s.mWindMax) + " \xC2\xB7 " + from);
+
+    const LLColor3& tint = mSnowing ? s.mSnowTint : s.mRainTint;
+    const F32 opacity = mSnowing ? s.mSnowOpacity : s.mRainOpacity;
+    mFallingCheck->setValue(s.mPrecipitationOn);
+    mPrecipitationCombo->setCurrentByIndex(mSnowing ? 1 : 0);
+    mAmountSlider->setValue(s.mAmount);
+    mSnowSizeSlider->setValue(s.mSnowSize);
+    mTintSwatch->set(LLColor4(tint, 1.f));
+    mTintLabel->setText(getString(mSnowing ? "colour_snow" : "colour_rain"));
+    mOpacitySlider->setValue(opacity);
+    mThicknessSlider->setValue(s.mLiquidThickness);
+    mFallSpeedSlider->setValue(s.mFallSpeed);
+    mFlutterSlider->setValue(s.mFlutter);
+
+    const auto percent = [](F32 v) { return llformat("%d %%", static_cast<S32>(std::lround(v * 100.f))); };
+    mAmountWord->setText(amountWord(mSnowing, s.mAmount));
+    mSnowSizeWord->setText(flakeWord(s.mSnowSize));
+    mOpacityWord->setText(percent(opacity));
+    mThicknessWord->setText(percent(s.mLiquidThickness));
+    mFallSpeedWord->setText(percent(s.mFallSpeed));
+    mFlutterWord->setText(percent(s.mFlutter));
+
+    mSnowSizeSlider->setVisible(mSnowing);
+    mSnowSizeWord->setVisible(mSnowing);
+    mThicknessSlider->setVisible(!mSnowing);
+    mThicknessWord->setVisible(!mSnowing);
+    mFallSpeedSlider->setVisible(mSnowing);
+    mFallSpeedWord->setVisible(mSnowing);
+    mFlutterSlider->setVisible(mSnowing);
+    mFlutterWord->setVisible(mSnowing);
 
     updateSummary();
     updateEnabled();
@@ -201,6 +274,15 @@ void IDFloaterWeather::updateEnabled()
     mGustsSlider->setEnabled(editable && mWindOn);
     mQualityCombo->setEnabled(editable);
     mShelterCheck->setEnabled(editable);
+    mFallingCheck->setEnabled(editable);
+    const bool falling = editable && mFalling;
+    for (LLUICtrl* ctrl : { static_cast<LLUICtrl*>(mPrecipitationCombo), static_cast<LLUICtrl*>(mAmountSlider),
+                            static_cast<LLUICtrl*>(mSnowSizeSlider), static_cast<LLUICtrl*>(mTintSwatch),
+                            static_cast<LLUICtrl*>(mOpacitySlider), static_cast<LLUICtrl*>(mThicknessSlider),
+                            static_cast<LLUICtrl*>(mFallSpeedSlider), static_cast<LLUICtrl*>(mFlutterSlider) })
+    {
+        ctrl->setEnabled(falling);
+    }
 }
 
 void IDFloaterWeather::updateSummary()
@@ -215,15 +297,7 @@ void IDFloaterWeather::updateSummary()
     {
         const bool snow = s.mPrecipitation == IDPrecipitation::Snow;
         const F32 amount = s.mPrecipitationOn ? s.mAmount : 0.f;
-        const char* name = "now_clear";
-        if (amount > 0.f)
-        {
-            const S32 step = amount < 0.2f ? 1 : amount < 0.45f ? 2 : amount < 0.75f ? 3 : 4;
-            static const char* const RAIN[] = { "now_drizzle", "now_light_rain", "now_rain", "now_downpour" };
-            static const char* const SNOW[] = { "now_flurries", "now_light_snow", "now_snow", "now_blizzard" };
-            name = (snow ? SNOW : RAIN)[step - 1];
-        }
-        word = getString(name);
+        word = amount > 0.f ? amountWord(snow, amount) : getString("now_clear");
     }
     mSummaryText->setText(word);
 }
@@ -233,6 +307,19 @@ std::string IDFloaterWeather::compassPoint(F32 degrees) const
     const F32 wrapped = std::fmod(std::fmod(degrees, 360.f) + 360.f, 360.f);
     const size_t i = static_cast<size_t>((wrapped + 22.5f) / 45.f) % 8;
     return getString(COMPASS_STRINGS[i]);
+}
+
+std::string IDFloaterWeather::amountWord(bool snow, F32 amount) const
+{
+    const S32 step = amount < 0.2f ? 1 : amount < 0.45f ? 2 : amount < 0.75f ? 3 : 4;
+    static const char* const RAIN[] = { "now_drizzle", "now_light_rain", "now_rain", "now_downpour" };
+    static const char* const SNOW[] = { "now_flurries", "now_light_snow", "now_snow", "now_blizzard" };
+    return getString((snow ? SNOW : RAIN)[step - 1]);
+}
+
+std::string IDFloaterWeather::flakeWord(F32 size) const
+{
+    return getString(size < 0.33f ? "flake_fine" : size < 0.67f ? "flake_medium" : "flake_big");
 }
 
 std::string IDFloaterWeather::windWord(F32 level) const
@@ -386,4 +473,17 @@ void IDFloaterWeather::onGustsChanged()
         s.mWindMax = v;
         s.mWindMin = std::min(s.mWindMin, v);
     });
+}
+
+void IDFloaterWeather::editFloat(F32 v, F32 IDWeatherSettings::* field)
+{
+    edit([v, field](IDWeatherSettings& s) { s.*field = v; });
+}
+
+void IDFloaterWeather::onTintChanged()
+{
+    const LLColor4& c = mTintSwatch->get();
+    const LLColor3 tint(c.mV[VRED], c.mV[VGREEN], c.mV[VBLUE]);
+    const bool snow = mSnowing;
+    edit([tint, snow](IDWeatherSettings& s) { (snow ? s.mSnowTint : s.mRainTint) = tint; });
 }
