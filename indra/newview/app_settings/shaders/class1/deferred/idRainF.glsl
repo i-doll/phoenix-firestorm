@@ -16,7 +16,6 @@ in float vary_rain_life;
 
 uniform sampler2D depthMap;
 uniform sampler2D id_rain_scene_map;    // the lit scene before the rain
-uniform mat4 id_rain_view;              // agent -> eye
 uniform mat4 id_rain_inv_proj;          // clip -> eye, for the depth buffer's convention
 uniform vec3 id_rain_anchor_agent;
 uniform vec4 id_rain_cam;               // xyz camera in lattice space
@@ -33,53 +32,24 @@ uniform vec4 id_rain_light_pos[8];      // agent xyz, radius
 uniform vec4 id_rain_light_col[8];      // linear rgb, falloff
 uniform int id_rain_light_count;
 
-uniform vec3 sun_dir;                   // eye space
-uniform vec3 moon_dir;
-uniform int sun_up_factor;
-uniform int classic_mode;
-
 bool idRainSnowing();
 float idRainShelteredSlanted(vec3 agent_pos);
 float idRainLightAtten(float d_over_radius, float falloff);
 bool isFarDepth(float d);
 float ndcZFromScreenDepth(float d);
-void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten);
-vec3 atmosFragLightingLinear(vec3 light, vec3 additive, vec3 atten);
-vec4 fsApplySkyAndWaterFog(vec3 pos, vec3 additive, vec3 atten, vec4 color);
 
-// Aurora's sky terms from the viewer's own atmospherics at the drop: sun is its sun_color * sun_dir.w,
-// ambient its sky zenith and horizon, sky its sky_color (the same for every direction here).
 struct IDRainSky
 {
     vec3 pos_eye;
-    vec3 sun_dir;   // agent space
+    vec3 sun_dir;
     vec3 sun;
     vec3 ambient;
     vec3 sky;
     vec3 additive;
     vec3 atten;
 };
-
-IDRainSky idRainSkyAt(vec3 agent)
-{
-    IDRainSky s;
-    s.pos_eye = (id_rain_view * vec4(agent, 1.0)).xyz;
-    vec3 light_dir = (sun_up_factor == 1) ? sun_dir : moon_dir;
-    vec3 up_eye = mat3(id_rain_view) * vec3(0.0, 0.0, 1.0);
-    calcAtmosphericVarsLinear(s.pos_eye, up_eye, light_dir, s.sun, s.ambient, s.additive, s.atten);
-    if (classic_mode > 0)
-    {
-        s.sun *= 1.35;
-    }
-    s.sun_dir = normalize(transpose(mat3(id_rain_view)) * light_dir);
-    s.sky = s.ambient + atmosFragLightingLinear(vec3(0.0), s.additive, s.atten);
-    return s;
-}
-
-vec3 idRainFog(IDRainSky s, vec3 c)
-{
-    return fsApplySkyAndWaterFog(s.pos_eye, s.additive, s.atten, vec4(c, 1.0)).rgb;
-}
+IDRainSky idRainSkyAt(vec3 agent);
+vec3 idRainFog(IDRainSky s, vec3 c);
 
 vec3 idRainLamps(vec3 world, vec3 view)
 {

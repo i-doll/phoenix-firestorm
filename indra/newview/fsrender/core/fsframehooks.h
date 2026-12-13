@@ -46,6 +46,8 @@ class LLRenderTarget;
 //   AfterGBuffer        the G-buffer and its depth are complete (motion vectors, caustics)
 //   BeforeLighting      screen-space reflections traced and filtered
 //   BeforeForward       sun, sky, probes and local lights in the scene buffer; alpha, water and glow next
+//   AfterWater          (ID) the water and the haze drawn, the post-water alpha next; the screen target is bound,
+//                       jittered, its depth readable in place with depth test and writes off
 //   PostHDRScene        the lit HDR scene with its alpha, after TAA's resolve, before bloom, exposure and tone
 //                       mapping (*mSource is the screen target; FSR builds its reactive mask here)
 //   PostAfterAntiAlias  display encoded and anti-aliased (FXAA, SMAA or TAA); FSR's upscale, after which *mSource and
@@ -59,6 +61,7 @@ enum class FSFramePoint : U8
     AfterGBuffer,
     BeforeLighting,
     BeforeForward,
+    AfterWater, // <ID:Weather/>
     PostHDRScene,
     PostAfterAntiAlias,
     PostAfterFinishing,

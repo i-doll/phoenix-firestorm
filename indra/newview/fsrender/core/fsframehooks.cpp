@@ -54,6 +54,7 @@ namespace
 
     const char* POINT_NAMES[] = {
         "BeforeShadows", "AfterShadows", "AfterGBuffer", "BeforeLighting", "BeforeForward",
+        "AfterWater", // <ID:Weather/>
         "PostHDRScene", "PostAfterAntiAlias", "PostAfterFinishing", "AfterPresent"
     };
     static_assert(sizeof(POINT_NAMES) / sizeof(POINT_NAMES[0]) == (size_t)FSFramePoint::COUNT, "a name per point");

@@ -282,6 +282,7 @@ LLGLSLShader            gIDShelterProgram;
 LLGLSLShader            gIDShelterDebugProgram;
 LLGLSLShader            gIDRainProgram;
 LLGLSLShader            gIDRainSplashProgram;
+LLGLSLShader            gIDRainFarProgram;
 // </ID:Weather>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -979,6 +980,7 @@ void LLViewerShaderMgr::finalizeShaderList()
     // <ID:Weather>
     mShaderList.push_back(&gIDRainProgram);
     mShaderList.push_back(&gIDRainSplashProgram);
+    mShaderList.push_back(&gIDRainFarProgram);
     // </ID:Weather>
 
     // make sure there are no redundancies
@@ -2374,6 +2376,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDShelterDebugProgram.unload();
         gIDRainProgram.unload();
         gIDRainSplashProgram.unload();
+        gIDRainFarProgram.unload();
         // </ID:Weather>
 
         for (auto i = 0; i < 4; ++i)
@@ -4756,6 +4759,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
             shader.mShaderFiles.push_back(make_pair(rain_vertex[i], GL_VERTEX_SHADER));
             shader.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_VERTEX_SHADER));
             shader.mShaderFiles.push_back(make_pair("deferred/idRainF.glsl", GL_FRAGMENT_SHADER));
+            shader.mShaderFiles.push_back(make_pair("deferred/idRainSkyF.glsl", GL_FRAGMENT_SHADER));
             shader.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
             shader.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
             if (!shader.createShader())
@@ -4763,6 +4767,26 @@ bool LLViewerShaderMgr::loadShadersDeferred()
                 LL_WARNS("ShaderLoading") << shader.mName << " failed to build, no rain or snow falls" << LL_ENDL;
                 shader.unload();
             }
+        }
+
+        gIDRainFarProgram.mName = "deferred/idRainFarF.glsl";
+        gIDRainFarProgram.mFeatures.calculatesAtmospherics = true;
+        gIDRainFarProgram.mFeatures.hasAtmospherics = true;
+        gIDRainFarProgram.mFeatures.hasGamma = true;
+        gIDRainFarProgram.mFeatures.hasSrgb = true;
+        gIDRainFarProgram.mFeatures.isDeferred = true;
+        gIDRainFarProgram.mFeatures.isAlphaLighting = true;
+        gIDRainFarProgram.mShaderFiles.clear();
+        gIDRainFarProgram.clearPermutations();
+        gIDRainFarProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDRainFarProgram.mShaderFiles.push_back(make_pair("deferred/idRainFarF.glsl", GL_FRAGMENT_SHADER));
+        gIDRainFarProgram.mShaderFiles.push_back(make_pair("deferred/idRainSkyF.glsl", GL_FRAGMENT_SHADER));
+        gIDRainFarProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDRainFarProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDRainFarProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDRainFarProgram.mName << " failed to build, no rain or snow in the distance" << LL_ENDL;
+            gIDRainFarProgram.unload();
         }
     }
     // </ID:Weather>

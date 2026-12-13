@@ -71,6 +71,7 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     bool fs_foam_depth_done = false; // <FS:Trish/> shoreline foam depth
     bool fs_tag_depth_done = false; // <FS:Trish/> FSNameTagIgnoreAlpha
     bool fs_ssr_staged = false; // <FS:Trish/> fsStageScreenSpaceReflections
+    bool id_after_water_done = false; // <ID:Weather/> FSFramePoint::AfterWater
     sFSTagDepthHazeFrame = U32_MAX; // <FS:Trish/> only a snapshot of this pass is shared with its water haze
 
     // do water exclusion just before water pass.
@@ -213,6 +214,14 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
         }
         // </FS:Trish>
 
+        // <ID:Weather> After the water and the haze, before the alpha over the water
+        if (cur_type >= LLDrawPool::POOL_ALPHA_POST_WATER && !id_after_water_done)
+        {
+            id_after_water_done = true;
+            FSFrameHooks::run(FSFramePoint::AfterWater, *this, FSFrameData::get().mActive && FSFrameData::isMainView(*this, camera));
+        }
+        // </ID:Weather>
+
         pool_set_t::iterator iter2 = iter1;
         if (hasRenderType(poolp->getType()) && poolp->getNumPostDeferredPasses() > 0)
         {
@@ -283,6 +292,13 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     gGLLastMatrix = NULL;
     gGL.matrixMode(LLRender::MM_MODELVIEW);
     gGL.loadMatrix(gGLModelView);
+
+    // <ID:Weather> No pool at or after the post-water alpha
+    if (!id_after_water_done)
+    {
+        FSFrameHooks::run(FSFramePoint::AfterWater, *this, FSFrameData::get().mActive && FSFrameData::isMainView(*this, camera));
+    }
+    // </ID:Weather>
 
     // <FS:Trish> No pool at or after the post-water alpha: the scene is complete without it, take it now
     if (!fs_ssr_staged && &camera == LLViewerCamera::getInstance() && !gCubeSnapshot && !sRenderingHUDs && !sImpostorRender &&

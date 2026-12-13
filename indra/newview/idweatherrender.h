@@ -43,7 +43,15 @@ public:
     void renderRain(LLPipeline& pipe);
     void releaseRain();
 
+    // The rain and snow beyond the drops, over the scene after the water and its haze. Nothing to release.
+    bool rainFarWanted() const;
+    void renderRainFar(LLPipeline& pipe);
+
 private:
+    // The uniforms and textures the near and the far rain share. jittered: the depth is read before TAA's resolve.
+    void bindRainCommon(LLGLSLShader& shader, LLPipeline& pipe, bool jittered);
+    void unbindRainCommon(LLGLSLShader& shader);
+
     LLRenderTarget mMap;
     bool mValid = false;
     S32 mRes = 0;
