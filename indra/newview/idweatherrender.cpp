@@ -46,6 +46,8 @@ namespace
     constexpr F32 MOVING_SPEED = 0.1f;
     // Faces fainter than this, and blended texels fainter than this, are no cover
     constexpr F32 MIN_ALPHA = 0.02f;
+    // Alpha cut-off of Linden trees and grass, as the scene draws them
+    constexpr F32 PLANT_MIN_ALPHA = 0.5f;
     constexpr size_t MAX_FACES = 20000;
     constexpr F64 CHECK_SECONDS = 2.0;
     constexpr F64 SETTLE_CHECK_SECONDS = 0.5;
@@ -62,13 +64,17 @@ namespace
         F32 mAlpha;                 // the face's alpha
         F32 mMinAlpha;              // the least texel alpha × face alpha that counts as cover
         bool mKeepDown;             // faces turned down count too
+        bool mWholeBuffer;          // a Linden tree: the face's buffer holds only its mesh
     };
+
+    const LLMatrix4 IDENTITY;
 
     struct GatherCounts
     {
         U32 mTerrainFaces = 0;
         U32 mStaticFaces = 0;
         U32 mLinksetFaces = 0;
+        U32 mPlantFaces = 0;
         U32 mMoving = 0;            // avatars, attachments, moving linksets
         U32 mInvisibleFaces = 0;
         U32 mRigged = 0;
@@ -102,6 +108,11 @@ namespace
         hashBytes(hash, &name, sizeof(name));
         hashBytes(hash, alpha, sizeof(alpha));
         hashBytes(hash, &draw.mKeepDown, sizeof(draw.mKeepDown));
+        if (draw.mWholeBuffer)
+        {
+            const U32 sizes[2] = { buffer->getNumVerts(), buffer->getNumIndices() };
+            hashBytes(hash, sizes, sizeof(sizes));
+        }
     }
 
     // Gathers the faces of the terrain and the objects inside the map's box. Prunes on each group's
@@ -110,8 +121,8 @@ namespace
     {
     public:
         Gather(std::vector<Draw>& out, LLViewerRegion* region, const LLVector3& min, const LLVector3& max, bool terrain,
-               GatherCounts& counts)
-            : mOut(out), mRegion(region), mTerrain(terrain), mCounts(counts), mMin(min), mMax(max)
+               bool grass, GatherCounts& counts)
+            : mOut(out), mRegion(region), mTerrain(terrain), mGrass(grass), mCounts(counts), mMin(min), mMax(max)
         {
         }
 
@@ -168,7 +179,8 @@ namespace
                         ++mCounts.mMoving;
                         continue;
                     }
-                    addFaces(drawable, &mRegion->mRenderMatrix);
+                    // Grass is built in agent space, everything else static in region space
+                    addFaces(drawable, mGrass ? &IDENTITY : &mRegion->mRenderMatrix);
                 }
             }
         }
@@ -180,10 +192,15 @@ namespace
                    ext[0][2] <= mMax.mV[VZ] && ext[1][2] >= mMin.mV[VZ];
         }
 
+        static bool isPlant(const LLViewerObject* object)
+        {
+            return object && (object->getPCode() == LL_PCODE_LEGACY_TREE || object->getPCode() == LL_PCODE_LEGACY_GRASS);
+        }
+
         static bool isStillObject(const LLViewerObject* object)
         {
             if (!object || object->isDead() || object->isAvatar() || object->isAttachment() || object->isHUDAttachment() ||
-                object->getPCode() != LL_PCODE_VOLUME)
+                (object->getPCode() != LL_PCODE_VOLUME && !isPlant(object)))
             {
                 return false;
             }
@@ -223,6 +240,9 @@ namespace
                 ++mCounts.mRigged;
                 return;
             }
+            const LLViewerObject* object = drawable->getVObj();
+            const bool plant = !mTerrain && isPlant(object);
+            const bool tree = plant && object->getPCode() == LL_PCODE_LEGACY_TREE;
             const S32 faces = drawable->getNumFaces();
             for (S32 i = 0; i < faces; ++i)
             {
@@ -241,13 +261,20 @@ namespace
                     ++mCounts.mRigged;
                     continue;
                 }
-                if (!face->getVertexBuffer() || face->getIndicesCount() == 0 || face->getGeomCount() == 0)
+                const LLVertexBuffer* buffer = face->getVertexBuffer();
+                if (!buffer || (tree ? buffer->getNumIndices() == 0 : face->getIndicesCount() == 0 || face->getGeomCount() == 0))
                 {
                     ++mCounts.mNoGeometry;
                     continue;
                 }
-                Draw draw{ face, model, nullptr, 1.f, 0.f, false };
-                if (!mTerrain && !describeFace(face, draw))
+                Draw draw{ face, model, nullptr, 1.f, 0.f, false, tree };
+                if (plant)
+                {
+                    draw.mTexture = face->getTexture();
+                    draw.mMinAlpha = PLANT_MIN_ALPHA;
+                    draw.mKeepDown = true;
+                }
+                else if (!mTerrain && !describeFace(face, draw))
                 {
                     ++mCounts.mInvisibleFaces;
                     continue;
@@ -263,6 +290,10 @@ namespace
                 if (mTerrain)
                 {
                     ++mCounts.mTerrainFaces;
+                }
+                else if (plant)
+                {
+                    ++mCounts.mPlantFaces;
                 }
                 else if (model == &mRegion->mRenderMatrix)
                 {
@@ -314,6 +345,7 @@ namespace
         std::vector<Draw>& mOut;
         LLViewerRegion* mRegion;
         bool mTerrain;
+        bool mGrass;
         GatherCounts& mCounts;
         LLVector3 mMin;
         LLVector3 mMax;
@@ -334,13 +366,16 @@ namespace
                 LLViewerRegion::PARTITION_TERRAIN,
                 LLViewerRegion::PARTITION_VOLUME,
                 LLViewerRegion::PARTITION_BRIDGE,
+                LLViewerRegion::PARTITION_TREE,
+                LLViewerRegion::PARTITION_GRASS,
             };
             for (U32 type : partitions)
             {
                 LLSpatialPartition* part = region->getSpatialPartition(type);
                 if (part && part->mOctree)
                 {
-                    Gather walk(out, region, min, max, type == LLViewerRegion::PARTITION_TERRAIN, counts);
+                    Gather walk(out, region, min, max, type == LLViewerRegion::PARTITION_TERRAIN,
+                                type == LLViewerRegion::PARTITION_GRASS, counts);
                     walk.traverse(part->mOctree);
                 }
             }
@@ -412,8 +447,15 @@ namespace
             LLFace* face = draw.mFace;
             LLVertexBuffer* buffer = face->getVertexBuffer();
             buffer->setBuffer();
-            buffer->drawRange(LLRender::TRIANGLES, face->getGeomIndex(), face->getGeomIndex() + face->getGeomCount() - 1,
-                              face->getIndicesCount(), face->getIndicesStart());
+            if (draw.mWholeBuffer)
+            {
+                buffer->drawRange(LLRender::TRIANGLES, 0, buffer->getNumVerts() - 1, buffer->getNumIndices(), 0);
+            }
+            else
+            {
+                buffer->drawRange(LLRender::TRIANGLES, face->getGeomIndex(), face->getGeomIndex() + face->getGeomCount() - 1,
+                                  face->getIndicesCount(), face->getIndicesStart());
+            }
         }
 
         shader.unbindTexture(LLShaderMgr::DIFFUSE_MAP);
@@ -571,7 +613,7 @@ void IDWeatherRender::updateShelter()
 
     drawMap(mMap, draws, corner, size, corner.mV[VZ]);
     LL_DEBUGS("IDWeather") << "Shelter map drawn (" << reason << "): " << res << "x" << res << ", " << draws.size() << " faces ("
-                           << counts.mStaticFaces << " static, " << counts.mLinksetFaces << " in linksets, " << counts.mTerrainFaces
+                           << counts.mStaticFaces << " static, " << counts.mLinksetFaces << " in linksets, " << counts.mPlantFaces << " plants, " << counts.mTerrainFaces
                            << " terrain" << (counts.mCapped ? ", capped" : "") << "); left out: " << counts.mMoving
                            << " avatars, attachments or moving objects, " << counts.mInvisibleFaces << " invisible faces, "
                            << counts.mRigged << " rigged, " << counts.mNoGeometry << " without geometry, " << counts.mUnloaded
