@@ -3948,7 +3948,7 @@ namespace
         return false;
     }
 
-    // After the shelter map (0), the fog flow (5) and the wet memory and trail (10), which it reads
+    // After the shelter map (0) and the wet memory (10), which it reads
     FSFrameHooks::Registration sDeepSnowGrid(FSFramePoint::AfterShadows, 12, "ID Weather Deep Snow Grid", FTM_ID_WEATHER_DEEP_SNOW_GRID,
                                              [](FSFrameHookContext&) { IDWeatherRender::instance().updateDeepSnow(); },
                                              &deep_snow_grid_active);

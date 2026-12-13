@@ -140,6 +140,7 @@ void main()
     }
     float seed = -1.0e9;
     vec2 seed_at = vec2(0.0);
+    ivec2 si = ivec2(0);
     float best = 1.0e9;
     for (int j = -4; j <= 4; ++j)
     {
@@ -175,6 +176,7 @@ void main()
                     best = d;
                     seed = h[n];
                     seed_at = p;
+                    si = ivec2(i, j);
                 }
             }
         }
@@ -188,7 +190,6 @@ void main()
         frag_color = none;
         return;
     }
-    ivec2 si = ivec2(roundEven(seed_at / m));
     float held = 0.0;
     for (int j = -1; j <= 1; ++j)
     {
