@@ -1,6 +1,6 @@
 /**
  * @file idweatheraudio.cpp
- * @brief <ID> Weather sound: how open the sky is around the listener, and the rain heard there.
+ * @brief <ID> Weather sound: how open the sky is around the listener, and the rain and thunder heard there.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -24,6 +24,7 @@
 #include "llstartup.h"
 #include "llsurface.h"
 #include "lltimer.h"
+#include "llviewercamera.h"
 #include "llviewercontrol.h"
 #include "llviewerobject.h"
 #include "llviewerregion.h"
@@ -271,13 +272,13 @@ namespace
 
     enum : S32 { V_LIGHT = 0, V_HEAVY = 4, V_ROOF = 8, V_PATTER = 9, V_MUFFLED_LIGHT = 10, V_MUFFLED_HEAVY = 11 };
 
-    struct RainSound
+    struct WeatherSound
     {
         const char* mFile;
         LLUUID mAsset;
     };
 
-    const RainSound RAIN_SOUNDS[IDWeatherAudio::RAIN_VOICES] = {
+    const WeatherSound RAIN_SOUNDS[IDWeatherAudio::RAIN_VOICES] = {
         { "rain-light-0.ogg", LLUUID("3d6da1f5-1d66-4a62-924a-5419b98566d1") },
         { "rain-light-1.ogg", LLUUID("42134b65-95f0-443a-a326-e6e2809cfae9") },
         { "rain-light-2.ogg", LLUUID("4922007a-1b17-47e8-8750-9cb1a320479d") },
@@ -292,8 +293,102 @@ namespace
         { "rain-muffled-heavy.ogg", LLUUID("445cc7cb-f6f7-4816-b19a-4cb51d1d31ed") },
     };
 
+    // Aurora thunder.rs
+    constexpr F32 THUNDER_LEVEL = 0.9f;
+    constexpr F32 THUNDER_MIN_RAIN = 0.4f;
+    constexpr F32 INDOOR_LEVEL = 0.6f;
+    constexpr F32 INDOOR_MUFFLE = 0.95f;
+    constexpr F32 OPEN_GLIDE_S = 0.5f;
+    constexpr F32 OPEN_SETTLED = 1e-3f;
+    constexpr F32 PAN_WIDTH = 0.6f;
+    constexpr F32 SKY_ELEVATION = 0.3f;
+
+    constexpr F64 THUNDER_STALE_S = 1.0;
+
+    const WeatherSound THUNDER_SOUNDS[IDWeatherAudio::THUNDER_CLIPS * 2] = {
+        { "thunder-crack-1.ogg", LLUUID("ae6eeae8-b75c-4080-acb8-1b8a71e08153") },
+        { "thunder-crack-2.ogg", LLUUID("6faff6e7-76c0-4a4a-8874-0332da580dc3") },
+        { "thunder-double.ogg", LLUUID("b4d75c3c-82ba-40f0-97ef-aa2489e699c8") },
+        { "thunder-roll.ogg", LLUUID("4b6bfbe2-7dfd-4827-9dfa-ed4460558214") },
+        { "thunder-far.ogg", LLUUID("42b1da61-ad94-4143-b3b8-8df4ae73b5c7") },
+        { "thunder-crack-1-muffled.ogg", LLUUID("35b1c413-72ba-43ff-8a58-d8a0e289769f") },
+        { "thunder-crack-2-muffled.ogg", LLUUID("3ac6ffb4-330f-4ab5-80f0-f9b776021b74") },
+        { "thunder-double-muffled.ogg", LLUUID("a3cde2d7-a36c-497a-9fc7-505d79c77dd3") },
+        { "thunder-roll-muffled.ogg", LLUUID("b3d6ce01-7bd0-47cf-8a3e-db8db4a47045") },
+        { "thunder-far-muffled.ogg", LLUUID("eb0b2702-c7d7-42b2-9d84-c40aab236ce7") },
+    };
+
+    // Writes a weather sound into the asset cache under its fixed UUID, once.
+    bool registerWeatherSound(const WeatherSound& sound, bool& broken)
+    {
+        if (broken)
+        {
+            return false;
+        }
+        if (gAudiop && gAudiop->isCorruptSound(sound.mAsset))
+        {
+            LL_WARNS("IDWeather") << "weather sound corrupt: " << sound.mFile << LL_ENDL;
+            broken = true;
+            return false;
+        }
+        if (LLFileSystem::getExists(sound.mAsset, LLAssetType::AT_SOUND))
+        {
+            return true;
+        }
+
+        const std::string path = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, "weather", "sounds", sound.mFile);
+        std::error_code ec;
+        const std::string data = LLFile::getContents(path, ec);
+        if (data.empty())
+        {
+            LL_WARNS("IDWeather") << "weather sound missing: " << path << LL_ENDL;
+            broken = true;
+            return false;
+        }
+        LLFileSystem file(sound.mAsset, LLAssetType::AT_SOUND, LLFileSystem::WRITE);
+        if (!file.write(reinterpret_cast<const U8*>(data.data()), static_cast<S32>(data.size())))
+        {
+            LL_WARNS("IDWeather") << "weather sound not cached: " << sound.mFile << LL_ENDL;
+            return false;
+        }
+        return true;
+    }
+
+    // Aurora Ringing::heard, panned: the level and the muffle (0 clear .. 1 muffled) of a clap for a
+    // listener with `open` of the sky around them.
+    std::pair<F32, F32> thunderHeard(F32 gain, F32 muffle, F32 open, bool under)
+    {
+        const F32 closed = 1.f - llclamp(open, 0.f, 1.f);
+        gain *= 1.f - (1.f - INDOOR_LEVEL) * closed;
+        muffle = std::max(muffle, INDOOR_MUFFLE * closed);
+        if (under)
+        {
+            gain *= 0.5f;
+            muffle = 1.f;
+        }
+        return { gain, muffle };
+    }
+
+    // Where a clap from `from` is placed around the listener: Aurora's pan (from across the listener's
+    // right, 0.6 wide) turned into a direction, straight ahead at pan 0 and fully to one side at +-1,
+    // raised to SKY_ELEVATION. Thunder from behind is heard ahead, as with a stereo pan.
+    LLVector3 thunderDirection(const LLVector2& from)
+    {
+        const LLVector3 at = LLViewerCamera::getInstance()->getAtAxis();
+        LLVector2 right(at.mV[VY], -at.mV[VX]);
+        if (right.normalize() < 1e-3f)
+        {
+            right.set(1.f, 0.f);
+        }
+        const LLVector2 ahead(-right.mV[VY], right.mV[VX]);
+        const F32 pan = llclamp((from.mV[VX] * right.mV[VX] + from.mV[VY] * right.mV[VY]) * PAN_WIDTH, -1.f, 1.f);
+        const LLVector2 flat = right * pan + ahead * std::sqrt(1.f - pan * pan);
+        const F32 level = std::sqrt(1.f - SKY_ELEVATION * SKY_ELEVATION);
+        return LLVector3(flat.mV[VX] * level, flat.mV[VY] * level, SKY_ELEVATION);
+    }
+
     // The speakers move with the listener, so they carry its velocity: no Doppler shift.
-    class IDRainVoice : public LLAudioSource
+    class IDWeatherVoice : public LLAudioSource
     {
     public:
         using LLAudioSource::LLAudioSource;
@@ -323,13 +418,15 @@ F32 IDWeatherAudio::windOpenness() const
 void IDWeatherAudio::update()
 {
     updateSky();
+    takeThunder();
 }
 
 void IDWeatherAudio::updateSky()
 {
     IDWeather& weather = IDWeather::instance();
     const bool raining = weather.rainLook().mRain > 0.f;
-    if (!weather.inEffect().mEnabled || !(weather.windInEffect() || raining))
+    const bool thunder = !mThunderVoices.empty() || weather.thunder().rumbling(LLFrameTimer::getElapsedSeconds());
+    if (!weather.inEffect().mEnabled || !(weather.windInEffect() || raining || thunder))
     {
         mHasSky = false;
         mMeasuring = false;
@@ -544,39 +641,12 @@ void IDWeatherAudio::finishMeasure()
 
 bool IDWeatherAudio::registerRainSound(S32 voice)
 {
-    RainVoice& v = mVoices[voice];
-    const RainSound& sound = RAIN_SOUNDS[voice];
-    if (v.mBroken)
-    {
-        return false;
-    }
-    if (gAudiop && gAudiop->isCorruptSound(sound.mAsset))
-    {
-        LL_WARNS("IDWeather") << "rain sound corrupt: " << sound.mFile << LL_ENDL;
-        v.mBroken = true;
-        return false;
-    }
-    if (LLFileSystem::getExists(sound.mAsset, LLAssetType::AT_SOUND))
-    {
-        return true;
-    }
+    return registerWeatherSound(RAIN_SOUNDS[voice], mVoices[voice].mBroken);
+}
 
-    const std::string path = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, "weather", "sounds", sound.mFile);
-    std::error_code ec;
-    const std::string data = LLFile::getContents(path, ec);
-    if (data.empty())
-    {
-        LL_WARNS("IDWeather") << "rain sound missing: " << path << LL_ENDL;
-        v.mBroken = true;
-        return false;
-    }
-    LLFileSystem file(sound.mAsset, LLAssetType::AT_SOUND, LLFileSystem::WRITE);
-    if (!file.write(reinterpret_cast<const U8*>(data.data()), static_cast<S32>(data.size())))
-    {
-        LL_WARNS("IDWeather") << "rain sound not cached: " << sound.mFile << LL_ENDL;
-        return false;
-    }
-    return true;
+bool IDWeatherAudio::registerThunderSound(S32 sound)
+{
+    return registerWeatherSound(THUNDER_SOUNDS[sound], mThunderBroken[sound]);
 }
 
 void IDWeatherAudio::stopRain()
@@ -598,6 +668,8 @@ void IDWeatherAudio::stopRain()
 
 void IDWeatherAudio::updateRain()
 {
+    updateThunder();
+
     if (gIDHeadless || !gAudiop)
     {
         stopRain();
@@ -709,7 +781,7 @@ void IDWeatherAudio::updateRain()
             continue;
         }
 
-        IDRainVoice* source = sounding[i] ? static_cast<IDRainVoice*>(gAudiop->findAudioSource(v.mSource)) : nullptr;
+        IDWeatherVoice* source = sounding[i] ? static_cast<IDWeatherVoice*>(gAudiop->findAudioSource(v.mSource)) : nullptr;
         const bool start = !source;
         if (start)
         {
@@ -718,7 +790,7 @@ void IDWeatherAudio::updateRain()
                 continue;
             }
             v.mSource.generate();
-            source = new IDRainVoice(v.mSource, gAgent.getID(), gains[i], LLAudioEngine::AUDIO_TYPE_AMBIENT, LLUUID::null, false);
+            source = new IDWeatherVoice(v.mSource, gAgent.getID(), gains[i], LLAudioEngine::AUDIO_TYPE_AMBIENT, LLUUID::null, false);
             source->setLoop(true);
             source->setForcedPriority(!speaker);
             gAudiop->addAudioSource(source);
@@ -735,4 +807,152 @@ void IDWeatherAudio::updateRain()
             source->play(RAIN_SOUNDS[i].mAsset);
         }
     }
+}
+
+void IDWeatherAudio::takeThunder()
+{
+    // Claps the audio update did not play since the last call are dropped, as are claps after a pause.
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    mThunderDue.clear();
+    IDWeather::instance().thunder().takeDue(now, mThunderDue);
+    if (now - mThunderTaken > THUNDER_STALE_S)
+    {
+        mThunderDue.clear();
+    }
+    mThunderTaken = now;
+}
+
+void IDWeatherAudio::stopThunder()
+{
+    for (const ThunderVoice& v : mThunderVoices)
+    {
+        for (const LLUUID& id : { v.mClear, v.mMuffled })
+        {
+            if (LLAudioSource* source = gAudiop ? gAudiop->findAudioSource(id) : nullptr)
+            {
+                gAudiop->cleanupAudioSource(source);
+            }
+        }
+    }
+    mThunderVoices.clear();
+    mThunderDue.clear();
+}
+
+void IDWeatherAudio::updateThunder()
+{
+    IDWeather& weather = IDWeather::instance();
+    if (gIDHeadless || !gAudiop || !weather.inEffect().mEnabled || LLStartUp::getStartupState() != STATE_STARTED ||
+        gAgent.getTeleportState() != LLAgent::TELEPORT_NONE)
+    {
+        stopThunder();
+        mThunderReady = false;
+        return;
+    }
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    if (!weather.inEffect().mThunder)
+    {
+        mThunderReady = false;
+    }
+    if (!mThunderReady && ((weather.inEffect().mThunder && weather.rainLook().mRain >= THUNDER_MIN_RAIN) || weather.thunder().rumbling(now)))
+    {
+        mThunderReady = true;
+        for (S32 i = 0; i < THUNDER_CLIPS * 2; ++i)
+        {
+            if (registerThunderSound(i))
+            {
+                gAudiop->preloadSound(THUNDER_SOUNDS[i].mAsset);
+            }
+        }
+    }
+
+    const F32 dt = mThunderLast > 0.0 ? std::max(static_cast<F32>(now - mThunderLast), 0.f) : 0.f;
+    mThunderLast = now;
+
+    mThunderVoices.erase(std::remove_if(mThunderVoices.begin(), mThunderVoices.end(),
+                                        [](const ThunderVoice& v)
+                                        { return !gAudiop->findAudioSource(v.mClear) && !gAudiop->findAudioSource(v.mMuffled); }),
+                         mThunderVoices.end());
+
+    // Aurora: the sky around the listener glides while thunder rolls and is taken at once otherwise.
+    const F32 measured = mHasSky ? llclamp(mSky.mExposure, 0.f, 1.f) : 1.f;
+    if (mThunderVoices.empty())
+    {
+        mThunderOpen = measured;
+    }
+    else
+    {
+        const F32 glided = mThunderOpen + (measured - mThunderOpen) * (1.f - std::exp(-dt / OPEN_GLIDE_S));
+        mThunderOpen = std::abs(measured - glided) < OPEN_SETTLED ? measured : glided;
+    }
+
+    if (mThunderDue.empty() && mThunderVoices.empty())
+    {
+        return;
+    }
+
+    const LLVector3d listener = listenerGlobal();
+    bool under = false;
+    if (LLViewerRegion* region = gAgent.getRegion())
+    {
+        under = region->getWaterHeight() > gAgent.getPosAgentFromGlobal(listener).mV[VZ];
+    }
+    const LLVector3 velocity = listenerVelocity();
+
+    auto place = [&](IDWeatherVoice* source, const ThunderVoice& v, F32 gain)
+    {
+        source->setGain(gain);
+        source->setPositionGlobal(listener + LLVector3d(v.mDir) * SPEAKER_M);
+        source->setVelocity(velocity);
+    };
+
+    for (ThunderVoice& v : mThunderVoices)
+    {
+        const auto [gain, muffle] = thunderHeard(v.mGain, v.mMuffle, mThunderOpen, under);
+        if (LLAudioSource* clear = gAudiop->findAudioSource(v.mClear))
+        {
+            place(static_cast<IDWeatherVoice*>(clear), v, gain * (1.f - muffle));
+        }
+        if (LLAudioSource* muffled = gAudiop->findAudioSource(v.mMuffled))
+        {
+            place(static_cast<IDWeatherVoice*>(muffled), v, gain * muffle);
+        }
+    }
+
+    if (gAudiop->getMuted())
+    {
+        mThunderDue.clear();
+    }
+    for (const IDThunderClap& clap : mThunderDue)
+    {
+        if (clap.mClip >= static_cast<U32>(THUNDER_CLIPS))
+        {
+            continue;
+        }
+        const S32 clear_sound = static_cast<S32>(clap.mClip);
+        const S32 muffled_sound = clear_sound + THUNDER_CLIPS;
+        if (!registerThunderSound(clear_sound) || !registerThunderSound(muffled_sound))
+        {
+            continue;
+        }
+
+        ThunderVoice v;
+        v.mGain = clap.mGain * THUNDER_LEVEL;
+        v.mMuffle = clap.mMuffle;
+        v.mDir = thunderDirection(clap.mFrom);
+        const auto [gain, muffle] = thunderHeard(v.mGain, v.mMuffle, mThunderOpen, under);
+        auto start = [&](LLUUID& id, S32 sound, F32 level)
+        {
+            id.generate();
+            IDWeatherVoice* source = new IDWeatherVoice(id, gAgent.getID(), level, LLAudioEngine::AUDIO_TYPE_AMBIENT, LLUUID::null, false);
+            gAudiop->addAudioSource(source);
+            place(source, v, level);
+            source->updatePriority();
+            source->play(THUNDER_SOUNDS[sound].mAsset);
+        };
+        start(v.mClear, clear_sound, gain * (1.f - muffle));
+        start(v.mMuffled, muffled_sound, gain * muffle);
+        mThunderVoices.push_back(v);
+    }
+    mThunderDue.clear();
 }

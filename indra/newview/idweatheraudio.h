@@ -1,6 +1,6 @@
 /**
  * @file idweatheraudio.h
- * @brief <ID> Weather sound: how open the sky is around the listener, and the rain heard there.
+ * @brief <ID> Weather sound: how open the sky is around the listener, and the rain and thunder heard there.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -8,12 +8,14 @@
 #ifndef ID_WEATHERAUDIO_H
 #define ID_WEATHERAUDIO_H
 
+#include "idweather.h"
 #include "llsingleton.h"
 #include "lluuid.h"
 #include "v3dmath.h"
 #include "v3math.h"
 
 #include <array>
+#include <vector>
 
 // The sky around the listener (Aurora sound_reverb.rs Sky): how open it is toward the east, north,
 // west and south, how much of the sky above a roof within 15 m covers and how far that roof is, how
@@ -37,6 +39,7 @@ public:
     static constexpr S32 RAIN_LEVELS = 3;
     static constexpr S32 RAIN_RAYS = RAIN_AZIMUTHS * RAIN_LEVELS + 1;
     static constexpr S32 RAIN_VOICES = 12;
+    static constexpr S32 THUNDER_CLIPS = 5;
 
     void update();
     const IDWeatherSky* sky() const { return mHasSky ? &mSky : nullptr; }
@@ -54,8 +57,21 @@ private:
         bool mBroken = false;
     };
 
+    struct ThunderVoice
+    {
+        LLUUID mClear;
+        LLUUID mMuffled;
+        F32 mGain = 0.f;
+        F32 mMuffle = 0.f;
+        LLVector3 mDir;
+    };
+
     void updateSky();
     bool registerRainSound(S32 voice);
+    bool registerThunderSound(S32 sound);
+    void takeThunder();
+    void updateThunder();
+    void stopThunder();
     void startMeasure(const LLVector3d& from, bool raining);
     void stepMeasure(const LLVector3& from);
     void finishMeasure();
@@ -91,6 +107,14 @@ private:
     bool mRainPlaying = false;
     IDWeatherSky mRainSky;
     F64 mRainLast = 0.0;
+
+    std::vector<IDThunderClap> mThunderDue;
+    std::vector<ThunderVoice> mThunderVoices;
+    std::array<bool, THUNDER_CLIPS * 2> mThunderBroken{};
+    bool mThunderReady = false;
+    F32 mThunderOpen = 1.f;
+    F64 mThunderTaken = 0.0;
+    F64 mThunderLast = 0.0;
 };
 
 #endif // ID_WEATHERAUDIO_H

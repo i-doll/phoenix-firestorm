@@ -21,3 +21,20 @@ Files:
 - rain-muffled-light.ogg, rain-muffled-heavy.ogg: low-passed and made quieter.
 
 All are 48 kHz Ogg Vorbis (quality 4), rendered by scripts/weather/make_rain_sounds.sh.
+
+Thunder
+
+Source recording (from the Aurora Viewer rain assets):
+
+- "Three mighty thunders in row" by Nimlos, https://freesound.org/people/Nimlos/sounds/522025/
+  CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/)
+
+Files:
+
+- thunder-far.ogg, thunder-crack-1.ogg, thunder-crack-2.ogg, thunder-double.ogg, thunder-roll.ogg:
+  cut from the recording by Aurora (from 1 s, 28.2 s, 60.7 s, 94.7 s and 125.5 s), noise-reduced,
+  high-passed below 25 Hz, faded in and out and peaked at -1 dBFS. 48 kHz mono Ogg Vorbis, copied unchanged.
+- thunder-*-muffled.ogg: the same clips low-passed at 900 Hz (two poles) and made 9 dB quieter,
+  48 kHz mono Ogg Vorbis (quality 4).
+
+All are copied or rendered by scripts/weather/make_thunder_sounds.sh.
