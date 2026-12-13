@@ -18,6 +18,7 @@ uniform float sky_hdr_scale;
 uniform int   classic_mode;
 uniform int   id_fog_shadows;
 uniform float id_shadow_range;
+uniform vec3  id_cloud_color;
 
 uniform sampler3D idCloudLightCache;
 uniform int   id_light_cache_active;
@@ -45,19 +46,34 @@ float idAltitude(vec3 rel)
     return id_camera_global.z + rel.z + dot(rel.xy, rel.xy) * (0.5 / id_planet_radius);
 }
 
+const float ID_PI = 3.14159265;
+
 float idHenyeyGreenstein(float cos_theta, float g)
 {
     float g2 = g * g;
-    float denom = 1.0 + g2 - 2.0 * g * cos_theta;
-    return (1.0 - g2) / (denom * sqrt(denom));
+    return (1.0 - g2) / (4.0 * ID_PI * pow(1.0 + g2 - 2.0 * g * cos_theta, 1.5));
 }
 
-// A strong forward lobe gives the silver lining toward the sun; the broad lobe keeps the side away
-// from the sun from going flat.
-float idPhase(float cos_theta, float scale)
+float idDraine(float cos_theta, float g, float alpha)
 {
-    return mix(idHenyeyGreenstein(cos_theta, 0.85 * scale), idHenyeyGreenstein(cos_theta, 0.2 * scale), 0.7);
+    float g2 = g * g;
+    return (1.0 - g2) / (4.0 * ID_PI * (1.0 + alpha * (1.0 + 2.0 * g2) / 3.0))
+        * (1.0 + alpha * cos_theta * cos_theta) / pow(1.0 + g2 - 2.0 * g * cos_theta, 1.5);
 }
+
+// Approximate Mie phase of cloud droplets (Jendersie and d'Eon 2023), fog fit at 20 micrometres: a very
+// narrow forward lobe for the glory round the sun, blended with a Draine lobe for the wide scatter.
+float idMiePhase(float cos_theta)
+{
+    return mix(idHenyeyGreenstein(cos_theta, 0.9946), idDraine(cos_theta, 0.5938, 27.11), 0.4982);
+}
+
+// Keeps the overall level of the previous phase: its four octave weights summed at 90 degrees
+// (1.4723604) over the three octave weights of idSunPhaseWeights summed there (0.0363214).
+const float ID_MIE_GAIN = 40.537;
+
+// Cloud colour of a default sky, so a default sky keeps its brightness: min(0.41 * 2, 1) is about 0.82.
+const float ID_CLOUD_COLOR_NEUTRAL = 1.0 / 0.82;
 
 // Sun (x) and sky (y) optical depth gathered by the light cache from (xy, alt) onward, along the
 // rest of the rays idLightOpticalDepth and idSkyVisibility start. The cache tiles at
@@ -155,15 +171,20 @@ float idSkyVisibility(vec3 rel, float alt, float footprint_m)
     return exp(-0.5 * od);
 }
 
-// Four-octave multiple-scattering phase weights, constant along a view ray.
+// Three-octave multiple-scattering phase weights, constant along a view ray.
 vec4 idSunPhaseWeights(float cos_theta)
 {
-    return vec4(
-        idPhase(cos_theta, 1.0),
-        0.5 * idPhase(cos_theta, 0.5),
-        0.25 * idPhase(cos_theta, 0.25),
-        0.125 * idPhase(cos_theta, 0.125)
-    );
+    float mie = min(idMiePhase(cos_theta), 1.2);
+    vec4 w = vec4(0.0);
+    float a = 1.0;
+    float cc = 1.0;
+    for (int o = 0; o < 3; ++o)
+    {
+        w[o] = a * mix(0.25 / ID_PI, mie, cc);
+        a *= 0.5;
+        cc *= 0.5;
+    }
+    return w * ID_MIE_GAIN;
 }
 
 // The powder term darkens the soft edges of dense cloud seen away from the light. It is floored so
@@ -173,7 +194,7 @@ float idSunScattering(float od, float cos_theta, vec4 phase_w, float sigma)
     float powder = mix(0.6 + 0.4 * (1.0 - exp(-2.0 * sigma * 400.0)), 1.0, clamp(0.5 + 0.5 * cos_theta, 0.0, 1.0));
     // Multiple scattering: each octave carries light deeper with a weaker, broader lobe, which keeps
     // cloud interiors from going flat grey behind a bright rim.
-    return dot(phase_w, exp(-od * vec4(1.0, 0.35, 0.1225, 0.042875))) * powder;
+    return dot(phase_w, exp(-od * vec4(1.0, 0.5, 0.25, 0.0))) * powder;
 }
 
 float idHeightFraction(float alt)
@@ -217,6 +238,9 @@ void idCloudLighting(vec3 dir_eye, vec3 up_eye, vec3 light_eye, out vec3 sunlit,
     vec3 additive;
     vec3 atten;
     calcAtmosphericVarsLinear(dir_eye * 1000.0, up_eye, light_eye, sunlit, amblit, additive, atten);
+    vec3 tint = min(id_cloud_color * 2.0, vec3(1.0)) * ID_CLOUD_COLOR_NEUTRAL;
+    sunlit *= tint;
+    amblit *= tint;
     if (classic_mode > 0)
     {
         sunlit = srgb_to_linear(sunlit * 1.35);

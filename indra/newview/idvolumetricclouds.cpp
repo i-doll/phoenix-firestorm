@@ -1023,6 +1023,7 @@ void IDVolumetricClouds::setDensityInputs(LLGLSLShader& shader)
     static LLStaticHashedString s_min_step("id_min_step");
     static LLStaticHashedString s_probe_min("id_probe_min");
     static LLStaticHashedString s_camera_global("id_camera_global");
+    static LLStaticHashedString s_cloud_color("id_cloud_color");
 
     constexpr U32 MAX = IDCloudPreset::MAX_LAYERS;
     F32 base[MAX] = {};
@@ -1054,6 +1055,12 @@ void IDVolumetricClouds::setDensityInputs(LLGLSLShader& shader)
         idcloudnoise::cirrusLattice(l.mWindDirDeg, sa, sb);
         streak[i * 2] = (F32)sa;
         streak[i * 2 + 1] = (F32)sb;
+    }
+
+    if (const LLSettingsSky::ptr_t sky = LLEnvironment::instance().getCurrentSky())
+    {
+        const LLColor3 cloud_color = sky->getCloudColor();
+        shader.uniform3f(s_cloud_color, cloud_color.mV[VX], cloud_color.mV[VY], cloud_color.mV[VZ]);
     }
 
     shader.uniform1i(s_layer_count, (GLint)count);
