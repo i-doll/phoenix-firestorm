@@ -1618,7 +1618,7 @@ void IDWeatherRender::prepareSnowTextures()
             for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
             {
                 mSnowTex[i] = uploadSnowTexture(SNOW_STAND_IN[i], 1, 1, false);
-                mSnowMipped[i] = false;
+            mSnowMipped[i] = false;
             }
             mSnowTexReady = true;
         }
@@ -1642,7 +1642,7 @@ void IDWeatherRender::prepareSnowTextures()
         {
             LL_WARNS("IDWeather") << "Could not load " << job->mPaths[i] << "; snow draws without that detail" << LL_ENDL;
             mSnowTex[i] = uploadSnowTexture(SNOW_STAND_IN[i], 1, 1, false);
-                mSnowMipped[i] = false;
+            mSnowMipped[i] = false;
         }
     }
     mSnowTexReady = true;
