@@ -30,6 +30,7 @@
 #include "llimagepng.h"
 #include "llmaterial.h"
 #include "llrender.h"
+#include "llsky.h"
 #include "llspatialpartition.h"
 #include "llsurface.h"
 #include "lltextureentry.h"
@@ -619,7 +620,7 @@ namespace
     constexpr U32 AURORA_SKY_H = 640;
     constexpr U32 AURORA_FIELD_W = 768 + 2;
     constexpr U32 AURORA_FIELD_H = 240;
-    constexpr F32 AURORA_HALF_ROWS_WITHIN = 0.06f;
+    constexpr F64 AURORA_HALF_ROWS_WITHIN = 0.06;
     constexpr U32 AURORA_KEPT_FRAMES = 240;
 
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_WET_SURFACES("ID Weather Wet Ground");
@@ -2146,8 +2147,8 @@ void IDWeatherRender::releaseTrail()
 
 bool IDWeatherRender::auroraWanted() const
 {
-    if (gIDHeadless || !gIDAuroraFieldProgram.isComplete() || !gIDAuroraLightProgram.isComplete() ||
-        !gIDAuroraSkyProgram.isComplete())
+    if (gIDHeadless || !gSky.mVOSkyp || !gPipeline.hasRenderType(LLPipeline::RENDER_TYPE_SKY) ||
+        !gIDAuroraFieldProgram.isComplete() || !gIDAuroraLightProgram.isComplete() || !gIDAuroraSkyProgram.isComplete())
     {
         return false;
     }
@@ -2249,10 +2250,10 @@ void IDWeatherRender::updateAurora()
 
     const IDWeather& weather = IDWeather::instance();
     const LLVector4 look = weather.auroraLook();
-    const F32 time = (F32)LLFrameTimer::getElapsedSeconds();
+    const F64 time = LLFrameTimer::getElapsedSeconds();
     const U32 frame = LLFrameTimer::getFrameCount();
-    const F32 elapsed = time - mAuroraTime;
-    const bool full = !mAuroraDrawn || mAuroraFrame + 1 != frame || look != mAuroraLook || elapsed < 0.f ||
+    const F64 elapsed = time - mAuroraTime;
+    const bool full = !mAuroraDrawn || mAuroraFrame + 1 != frame || look != mAuroraLook || elapsed < 0.0 ||
                       elapsed > AURORA_HALF_ROWS_WITHIN;
     const F32 parity = (F32)(frame & 1);
     mAuroraDrawn = true;
@@ -2277,7 +2278,7 @@ void IDWeatherRender::updateAurora()
         shader.bind();
         shader.uniform4f(s_look, look.mV[VX], look.mV[VY], look.mV[VZ], look.mV[VW]);
         shader.uniform4f(s_geom, dist, 0.4f + 0.15f * dist, dist * dist * 6.f + 16.f, storm);
-        shader.uniform4f(s_step, time, (F32)parts, parity, full ? 1.f : 0.f);
+        shader.uniform4f(s_step, (F32)time, (F32)parts, parity, full ? 1.f : 0.f);
         shader.uniform2f(s_size, (F32)target.getWidth(), (F32)target.getHeight());
         for (U32 i = 0; i < count; ++i)
         {

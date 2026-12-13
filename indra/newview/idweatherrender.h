@@ -186,7 +186,7 @@ private:
     LLRenderTarget mAuroraLight;
     LLRenderTarget mAuroraSky;
     LLVector4 mAuroraLook;
-    F32 mAuroraTime = 0.f;
+    F64 mAuroraTime = 0.0;
     U32 mAuroraFrame = 0;
     bool mAuroraDrawn = false;
     U32 mAuroraIdle = 0;
