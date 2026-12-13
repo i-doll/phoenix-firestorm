@@ -252,6 +252,8 @@ public:
     LLVector4 lightningGlow() const;
     LLColor3 flashLight() const;
     LLColor3 surfaceFlash() const { return flashLight() * 0.7f; }
+    LLVector4 auroraLook() const;
+    F32 auroraNight() const;
 
     boost::signals2::signal<void()> mChanged;
 

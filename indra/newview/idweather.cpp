@@ -623,6 +623,30 @@ LLVector4 IDWeather::lightningGlow() const
     return glow;
 }
 
+LLVector4 IDWeather::auroraLook() const
+{
+    const IDWeatherSettings& s = inEffect();
+    if (gIDHeadless || !s.mAurora)
+    {
+        return LLVector4(0.f, 0.f, 0.f, 0.f);
+    }
+    F32 heading = fmodf(s.mAuroraHeading, 360.f);
+    if (heading < 0.f)
+    {
+        heading += 360.f;
+    }
+    return LLVector4(0.08f + 0.92f * llclamp(s.mAuroraIntensity, 0.f, 1.f), heading * DEG_TO_RAD, llclamp(s.mAuroraHeight, 0.f, 1.f),
+                     (F32)(U8)s.mAuroraColours);
+}
+
+F32 IDWeather::auroraNight() const
+{
+    LLVector3 sun = LLEnvironment::instance().getSunDirection();
+    sun.normalize();
+    const F32 t = llclamp((sun.mV[VZ] + 0.2f) / 0.2f, 0.f, 1.f);
+    return 1.f - t * t * (3.f - 2.f * t);
+}
+
 bool IDWeather::windInEffect() const
 {
     if (gIDHeadless)

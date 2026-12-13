@@ -83,6 +83,12 @@ public:
     bool bindSnowTextures(LLGLSLShader& shader);
     void unbindSnowTextures(LLGLSLShader& shader);
 
+    // The northern lights' map of the upper sky, redrawn each frame while they show at night and kept 240
+    // frames after. auroraMap() is null when there is none.
+    bool auroraActive();
+    void updateAurora();
+    LLRenderTarget* auroraMap();
+
 private:
     void releaseSnowTextures();
     // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
@@ -97,6 +103,8 @@ private:
     void releaseWet();
     void releaseGround();
     void releaseLightning();
+    bool auroraWanted() const;
+    void releaseAurora();
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -173,6 +181,16 @@ private:
     U32 mGroundGeneration = 0;
     F64 mGroundBuiltAt = -1.0;
     F64 mGroundFailedAt = -1.0;
+
+    LLRenderTarget mAuroraField;    // across, slope, slow
+    LLRenderTarget mAuroraLight;
+    LLRenderTarget mAuroraSky;
+    LLVector4 mAuroraLook;
+    F32 mAuroraTime = 0.f;
+    U32 mAuroraFrame = 0;
+    bool mAuroraDrawn = false;
+    U32 mAuroraIdle = 0;
+    F64 mAuroraFailedAt = -1.0;
 };
 
 #endif // ID_WEATHERRENDER_H

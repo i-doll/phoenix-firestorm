@@ -287,6 +287,9 @@ LLGLSLShader            gIDRainWetUpdateProgram;
 LLGLSLShader            gIDRainWetProgram;
 LLGLSLShader            gIDSnowPrintProgram;
 LLGLSLShader            gIDLightningProgram;
+LLGLSLShader            gIDAuroraFieldProgram;
+LLGLSLShader            gIDAuroraLightProgram;
+LLGLSLShader            gIDAuroraSkyProgram;
 // </ID:Weather>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -2387,6 +2390,9 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDRainWetProgram.unload();
         gIDSnowPrintProgram.unload();
         gIDLightningProgram.unload();
+        gIDAuroraFieldProgram.unload();
+        gIDAuroraLightProgram.unload();
+        gIDAuroraSkyProgram.unload();
         // </ID:Weather>
 
         for (auto i = 0; i < 4; ++i)
@@ -4858,6 +4864,24 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDLightningProgram.mName << " failed to build, no lightning bolts show" << LL_ENDL;
             gIDLightningProgram.unload();
+        }
+
+        LLGLSLShader* aurora_programs[] = { &gIDAuroraFieldProgram, &gIDAuroraLightProgram, &gIDAuroraSkyProgram };
+        const char* aurora_fragment[] = { "deferred/idAuroraFieldF.glsl", "deferred/idAuroraLightF.glsl", "deferred/idAuroraSkyF.glsl" };
+        for (U32 i = 0; i < 3; ++i)
+        {
+            LLGLSLShader& shader = *aurora_programs[i];
+            shader.mName = aurora_fragment[i];
+            shader.mShaderFiles.clear();
+            shader.clearPermutations();
+            shader.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+            shader.mShaderFiles.push_back(make_pair(aurora_fragment[i], GL_FRAGMENT_SHADER));
+            shader.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+            if (!shader.createShader())
+            {
+                LL_WARNS("ShaderLoading") << shader.mName << " failed to build, no northern lights show" << LL_ENDL;
+                shader.unload();
+            }
         }
     }
     // </ID:Weather>

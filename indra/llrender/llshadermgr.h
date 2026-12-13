@@ -434,6 +434,11 @@ public:
         ID_SNOW_TRAIL_MAP,                  //  "id_snow_trail_map" <ID:Weather/>
         ID_SNOW_PRINTS_MAP,                 //  "id_snow_prints_map" <ID:Weather/>
         ID_LIGHTNING_MAP,                   //  "id_lightning_map" <ID:Weather/>
+        ID_AURORA_ACROSS,                   //  "id_aurora_across" <ID:Weather/>
+        ID_AURORA_SLOPE,                    //  "id_aurora_slope" <ID:Weather/>
+        ID_AURORA_SLOW,                     //  "id_aurora_slow" <ID:Weather/>
+        ID_AURORA_LIGHT,                    //  "id_aurora_light" <ID:Weather/>
+        ID_AURORA_MAP,                      //  "id_aurora_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;

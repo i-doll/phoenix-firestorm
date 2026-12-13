@@ -605,6 +605,23 @@ namespace
     FSFrameHooks::Registration sWet(FSFramePoint::AfterShadows, 10, "ID Weather Wet Memory", FTM_ID_WEATHER_WET,
                                     [](FSFrameHookContext&) { IDWeatherRender::instance().updateWet(); }, &wet_active);
 
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_AURORA("ID Weather Northern Lights");
+
+    bool aurora_active()
+    {
+        return IDWeatherRender::instance().auroraActive();
+    }
+
+    FSFrameHooks::Registration sAurora(FSFramePoint::BeforeShadows, 0, "ID Weather Northern Lights", FTM_ID_WEATHER_AURORA,
+                                       [](FSFrameHookContext&) { IDWeatherRender::instance().updateAurora(); }, &aurora_active);
+
+    constexpr U32 AURORA_SKY_W = 2048 + 2;
+    constexpr U32 AURORA_SKY_H = 640;
+    constexpr U32 AURORA_FIELD_W = 768 + 2;
+    constexpr U32 AURORA_FIELD_H = 240;
+    constexpr F32 AURORA_HALF_ROWS_WITHIN = 0.06f;
+    constexpr U32 AURORA_KEPT_FRAMES = 240;
+
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_WET_SURFACES("ID Weather Wet Ground");
 
     bool wet_surfaces_active()
@@ -875,6 +892,7 @@ void IDWeatherRender::release()
     releaseSnowTextures();
     releaseTrail();
     releaseLightning();
+    releaseAurora();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -2124,4 +2142,175 @@ void IDWeatherRender::releaseTrail()
     mTrailExtent = 0.f;
     mTrailFallen = 0.f;
     mTrailDrawnAt = -1.0;
+}
+
+bool IDWeatherRender::auroraWanted() const
+{
+    if (gIDHeadless || !gIDAuroraFieldProgram.isComplete() || !gIDAuroraLightProgram.isComplete() ||
+        !gIDAuroraSkyProgram.isComplete())
+    {
+        return false;
+    }
+    const IDWeather& weather = IDWeather::instance();
+    return weather.auroraLook().mV[VX] > 0.001f && weather.auroraNight() > 0.f;
+}
+
+bool IDWeatherRender::auroraActive()
+{
+    return auroraWanted() || mAuroraField.isComplete() || mAuroraLight.isComplete() || mAuroraSky.isComplete();
+}
+
+LLRenderTarget* IDWeatherRender::auroraMap()
+{
+    return mAuroraSky.isComplete() ? &mAuroraSky : nullptr;
+}
+
+void IDWeatherRender::updateAurora()
+{
+    static LLStaticHashedString s_look("id_aurora_look");
+    static LLStaticHashedString s_geom("id_aurora_geom");
+    static LLStaticHashedString s_step("id_aurora_step");
+    static LLStaticHashedString s_size("id_aurora_size");
+
+    if (!auroraWanted())
+    {
+        if (++mAuroraIdle >= AURORA_KEPT_FRAMES)
+        {
+            releaseAurora();
+        }
+        return;
+    }
+    mAuroraIdle = 0;
+    if (gPipeline.mScreenTriangleVB.isNull())
+    {
+        return;
+    }
+
+    const IDWeatherQuality quality = IDWeather::instance().inEffect().mQuality;
+    const U32 light_rows = quality == IDWeatherQuality::Low ? 192 : (quality == IDWeatherQuality::Medium ? 288 : 384);
+    const U32 parts = quality == IDWeatherQuality::High ? 4 : 3;
+
+    const bool field_missing = !mAuroraField.isComplete() || mAuroraField.getNumTextures() < 3 || !mAuroraSky.isComplete();
+    const bool light_missing = !mAuroraLight.isComplete() || mAuroraLight.getHeight() != light_rows;
+    if (field_missing || light_missing)
+    {
+        const F64 now = LLFrameTimer::getElapsedSeconds();
+        if (mAuroraFailedAt >= 0.0 && now - mAuroraFailedAt < FAILED_RETRY_SECONDS && now >= mAuroraFailedAt)
+        {
+            return;
+        }
+        bool allocated = true;
+        if (field_missing)
+        {
+            mAuroraField.release();
+            mAuroraSky.release();
+            allocated = mAuroraField.allocate(AURORA_FIELD_W, AURORA_FIELD_H, GL_RGBA16F) &&
+                        mAuroraField.addColorAttachment(GL_RGBA16F) && mAuroraField.addColorAttachment(GL_RGBA16F) &&
+                        mAuroraSky.allocate(AURORA_SKY_W, AURORA_SKY_H, GL_RGBA16F);
+        }
+        if (allocated && light_missing)
+        {
+            mAuroraLight.release();
+            allocated = mAuroraLight.allocate(AURORA_SKY_W, light_rows, GL_RGBA16F);
+        }
+        if (!allocated)
+        {
+            LL_WARNS_ONCE("IDWeather") << "Northern lights: their sky map could not be allocated" << LL_ENDL;
+            releaseAurora();
+            mAuroraFailedAt = now;
+            return;
+        }
+        mAuroraFailedAt = -1.0;
+
+        gGL.flush();
+        LLGLDisable scissor(GL_SCISSOR_TEST);
+        gGL.setColorMask(true, true);
+        const GLfloat zero[4] = { 0.f, 0.f, 0.f, 0.f };
+        auto clear = [&](LLRenderTarget& target)
+        {
+            target.bindTarget();
+            for (U32 i = 0; i < target.getNumTextures(); ++i)
+            {
+                glClearBufferfv(GL_COLOR, i, zero);
+            }
+            target.flush();
+        };
+        if (field_missing)
+        {
+            clear(mAuroraField);
+            clear(mAuroraSky);
+        }
+        if (light_missing)
+        {
+            clear(mAuroraLight);
+        }
+        mAuroraDrawn = false;
+    }
+
+    const IDWeather& weather = IDWeather::instance();
+    const LLVector4 look = weather.auroraLook();
+    const F32 time = (F32)LLFrameTimer::getElapsedSeconds();
+    const U32 frame = LLFrameTimer::getFrameCount();
+    const F32 elapsed = time - mAuroraTime;
+    const bool full = !mAuroraDrawn || mAuroraFrame + 1 != frame || look != mAuroraLook || elapsed < 0.f ||
+                      elapsed > AURORA_HALF_ROWS_WITHIN;
+    const F32 parity = (F32)(frame & 1);
+    mAuroraDrawn = true;
+    mAuroraFrame = frame;
+    mAuroraTime = time;
+    mAuroraLook = look;
+
+    const F32 elev = 0.09f + (1.4f - 0.09f) * llclamp(look.mV[VZ], 0.f, 1.f);
+    const F32 dist = 1.f / tanf(elev);
+    const F32 storm = llclamp((look.mV[VX] - 0.6f) / 0.4f, 0.f, 1.f);
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLDisable scissor(GL_SCISSOR_TEST);
+    LLGLDisable blend(GL_BLEND);
+    gGL.setColorMask(true, true);
+
+    auto draw = [&](LLGLSLShader& shader, LLRenderTarget& target, LLRenderTarget* input, const S32* samplers, U32 count)
+    {
+        target.bindTarget();
+        shader.bind();
+        shader.uniform4f(s_look, look.mV[VX], look.mV[VY], look.mV[VZ], look.mV[VW]);
+        shader.uniform4f(s_geom, dist, 0.4f + 0.15f * dist, dist * dist * 6.f + 16.f, storm);
+        shader.uniform4f(s_step, time, (F32)parts, parity, full ? 1.f : 0.f);
+        shader.uniform2f(s_size, (F32)target.getWidth(), (F32)target.getHeight());
+        for (U32 i = 0; i < count; ++i)
+        {
+            const S32 channel = shader.bindTexture(samplers[i], input, false, LLTexUnit::TFO_BILINEAR, i);
+            if (channel > -1)
+            {
+                gGL.getTexUnit(channel)->setTextureAddressMode(LLTexUnit::TAM_CLAMP);
+            }
+        }
+
+        gPipeline.mScreenTriangleVB->setBuffer();
+        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+
+        for (U32 i = 0; i < count; ++i)
+        {
+            shader.unbindTexture(samplers[i]);
+        }
+        shader.unbind();
+        target.flush();
+    };
+
+    const S32 field_samplers[] = { LLShaderMgr::ID_AURORA_ACROSS, LLShaderMgr::ID_AURORA_SLOPE, LLShaderMgr::ID_AURORA_SLOW };
+    const S32 light_samplers[] = { LLShaderMgr::ID_AURORA_LIGHT };
+    draw(gIDAuroraFieldProgram, mAuroraField, nullptr, nullptr, 0);
+    draw(gIDAuroraLightProgram, mAuroraLight, &mAuroraField, field_samplers, 3);
+    draw(gIDAuroraSkyProgram, mAuroraSky, &mAuroraLight, light_samplers, 1);
+}
+
+void IDWeatherRender::releaseAurora()
+{
+    mAuroraField.release();
+    mAuroraLight.release();
+    mAuroraSky.release();
+    mAuroraDrawn = false;
+    mAuroraIdle = 0;
 }
