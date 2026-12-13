@@ -49,6 +49,7 @@ float idSnowLying(vec3 agent, vec3 cam);
 float idRainTerrainBend(vec2 xy, float terrain);
 vec3 idRainTerrainNormal(vec2 xy);
 float idSnowPillow(vec2 xy);
+float idShelterHeight(vec2 agent_xy);
 
 uniform vec4 id_wet_cover;
 uniform vec4 id_snow_far;              // x snow distance (0: no snow), y 1 with the detail textures
@@ -62,6 +63,9 @@ uniform vec4 id_snow_trail;            // xy map corner (agent), z extent (0 = n
 uniform float id_snow_trail_kept;      // how much of the map's depth is kept since it was drawn
 uniform vec2 id_sand_level;            // x how much sand blows 0..1, y the gust 0..1
 uniform vec4 id_rain_wind;             // zw wind now (m/s)
+uniform sampler2D id_avatar_snow_map;  // one row per snowy avatar
+uniform vec4 id_avatar_snow;           // x rows
+uniform vec4 id_avatar_snow_tint;      // linear rgb, a opacity
 
 const float ID_SNOW_TILE = 1.6;
 const float ID_SNOW_GRAIN_TILE = 0.21;
@@ -426,6 +430,97 @@ float idSandSnakes(vec3 agent, vec3 n, vec2 q, float dist)
     return alpha < 0.003 ? 0.0 : alpha;
 }
 
+const int ID_AV_REGIONS = 19;
+const int ID_AV_VOLUMES = 24;
+const int ID_AV_REGION_OF[24] = int[24](0, 0, 1, 1, 2, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18);
+
+vec4 idAvatarSnowTexel(int row, int t)
+{
+    return texelFetch(id_avatar_snow_map, ivec2(t, row), 0);
+}
+
+bool idAvatarSnowFind(vec3 agent, vec3 n_raw, out int row, out int r1, out float d1, out int r2, out float d2)
+{
+    row = -1;
+    r1 = -1;
+    d1 = 1.0e9;
+    r2 = -1;
+    d2 = 1.0e9;
+    int rows = int(id_avatar_snow.x + 0.5);
+    for (int i = 0; i < rows; ++i)
+    {
+        vec3 lo = idAvatarSnowTexel(i, 0).xyz;
+        vec3 hi = idAvatarSnowTexel(i, 1).xyz;
+        if (any(lessThan(agent, lo)) || any(greaterThan(agent, hi)))
+        {
+            continue;
+        }
+        int b1r = -1;
+        float b1 = 1.0e9;
+        int b2r = -1;
+        float b2 = 1.0e9;
+        for (int v = 0; v < ID_AV_VOLUMES; ++v)
+        {
+            int t = 2 + ID_AV_REGIONS * 5 + 3 * v;
+            vec4 a = idAvatarSnowTexel(i, t);
+            vec4 b = idAvatarSnowTexel(i, t + 1);
+            vec4 c = idAvatarSnowTexel(i, t + 2);
+            float d = length(vec3(dot(a.xyz, agent) + a.w, dot(b.xyz, agent) + b.w, dot(c.xyz, agent) + c.w));
+            int r = ID_AV_REGION_OF[v];
+            if (d < b1)
+            {
+                if (r != b1r)
+                {
+                    b2 = b1;
+                    b2r = b1r;
+                }
+                b1 = d;
+                b1r = r;
+            }
+            else if (r != b1r && d < b2)
+            {
+                b2 = d;
+                b2r = r;
+            }
+        }
+        if (b1 < d1)
+        {
+            row = i;
+            r1 = b1r;
+            d1 = b1;
+            r2 = b2r;
+            d2 = b2;
+        }
+    }
+    if (d1 > 1.0)
+    {
+        return false;
+    }
+    return !(n_raw.z > 0.7 && abs(agent.z - idShelterHeight(agent.xy)) <= 0.04);
+}
+
+float idAvatarSnowSides(int row, int r, vec3 n)
+{
+    int t = 2 + 5 * r;
+    vec3 nl = vec3(dot(n, idAvatarSnowTexel(row, t).xyz), dot(n, idAvatarSnowTexel(row, t + 1).xyz), dot(n, idAvatarSnowTexel(row, t + 2).xyz));
+    vec4 s0 = idAvatarSnowTexel(row, t + 3);
+    vec4 s1 = idAvatarSnowTexel(row, t + 4);
+    vec3 picked = vec3(nl.x >= 0.0 ? s0.x : s0.y, nl.y >= 0.0 ? s0.z : s0.w, nl.z >= 0.0 ? s1.x : s1.y);
+    vec3 n2 = nl * nl;
+    return dot(n2, picked) / max(n2.x + n2.y + n2.z, 1e-6);
+}
+
+float idAvatarSnowAmount(int row, int r1, float d1, int r2, float d2, vec3 n)
+{
+    float a1 = idAvatarSnowSides(row, r1, n);
+    if (r2 < 0 || d2 > 1.0)
+    {
+        return a1;
+    }
+    float t = smoothstep(0.0, 0.3, d2 - d1);
+    return mix(0.5 * (a1 + idAvatarSnowSides(row, r2, n)), a1, t);
+}
+
 void main()
 {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -450,11 +545,22 @@ void main()
     vec4 spec = texelFetch(specularRect, pixel, 0);
     bool pbr = GET_GBUFFER_FLAG(norm.a, GBUFFER_FLAG_HAS_PBR);
     vec3 base = pbr ? albedo.rgb : srgb_to_linear(albedo.rgb);
+    vec3 n_raw = mat3(id_wet_view_to_agent) * octDecode(norm.xy);
 
     if (id_wet_look.w > 0.5)
     {
         vec4 dbg = idWetDebugColor(agent);
         vec3 shown = dbg.rgb + base * (1.0 - dbg.a);
+        int row;
+        int r1;
+        int r2;
+        float d1;
+        float d2;
+        if (idAvatarSnowFind(agent, n_raw, row, r1, d1, r2, d2))
+        {
+            vec3 hue = 0.5 + 0.5 * cos(6.2832 * (float(r1) / 19.0 + vec3(0.0, 0.33, 0.67)));
+            shown = hue * (0.3 + 0.7 * clamp(idAvatarSnowAmount(row, r1, d1, r2, d2, n_raw), 0.0, 1.0));
+        }
         frag_data[0] = vec4(pbr ? shown : linear_to_srgb(shown), albedo.a);
         frag_data[1] = spec;
         frag_data[2] = norm;
@@ -467,13 +573,24 @@ void main()
     float snow_far = id_snow_far.x;
     bool snow_on = snow_far > 0.0 && !idSnowHidden() && (id_wet_cover.x > 0.0 || id_wet_cover.y > 0.0) && dist <= snow_far;
     bool sand_on = id_sand_level.x > 0.0 && dist <= ID_SAND_REACH;
-    if (dist > far && !snow_on && !sand_on)
+    int av_row;
+    int av_r1;
+    int av_r2;
+    float av_d1;
+    float av_d2;
+    bool on_avatar = idAvatarSnowFind(agent, n_raw, av_row, av_r1, av_d1, av_r2, av_d2);
+    if (on_avatar)
+    {
+        snow_on = false;
+        sand_on = false;
+    }
+    if (dist > far && !snow_on && !sand_on && !on_avatar)
     {
         discard;
     }
 
     float heavy = id_wet_rect.w;
-    vec3 n = idWetFacing(mat3(id_wet_view_to_agent) * octDecode(norm.xy), agent);
+    vec3 n = idWetFacing(n_raw, agent);
     snow_on = snow_on && n.z > -0.1;
     float reach = 0.0;
     float open = 0.0;
@@ -492,7 +609,7 @@ void main()
             reach = up * open * (1.0 - smoothstep(far * 0.75, far, dist));
         }
     }
-    if (reach < 0.01 && !snow_on && !sand_on)
+    if (reach < 0.01 && !snow_on && !sand_on && !on_avatar)
     {
         discard;
     }

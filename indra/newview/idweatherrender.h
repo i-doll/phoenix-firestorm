@@ -138,6 +138,10 @@ private:
     void updateTrail();
     void bindTrail(LLGLSLShader& shader, bool snow);
     void releaseTrail();
+    bool groundSurfacesWanted() const;
+    void bindAvatarSnow(LLGLSLShader& shader);
+    void unbindAvatarSnow(LLGLSLShader& shader);
+    void releaseAvatarSnow();
     bool wetWanted() const;
     bool groundWanted(F64 now) const;
     void updateGround(F64 now);
@@ -202,6 +206,8 @@ private:
 
     LLPointer<LLVertexBuffer> mLightningVB;
     U32 mLightningTex = 0;      // RGBA32F, the bolts' segments, five texels each
+    U32 mAvatarSnowTex = 0;     // RGBA32F, one row per snowy avatar
+    U32 mAvatarSnowFrame = 0;
 
     LLRenderTarget mWet[2];     // stepped from one into the other
     S32 mWetLatest = 0;

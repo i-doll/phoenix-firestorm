@@ -439,6 +439,7 @@ public:
         ID_AURORA_SLOW,                     //  "id_aurora_slow" <ID:Weather/>
         ID_AURORA_LIGHT,                    //  "id_aurora_light" <ID:Weather/>
         ID_AURORA_MAP,                      //  "id_aurora_map" <ID:Weather/>
+        ID_AVATAR_SNOW_MAP,                 //  "id_avatar_snow_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;

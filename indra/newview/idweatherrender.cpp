@@ -1174,6 +1174,7 @@ void IDWeatherRender::release()
     releaseWet();
     releaseGround();
     releaseWetSurfaces();
+    releaseAvatarSnow();
     releaseSnowTextures();
     releaseTrail();
     releaseLightning();
@@ -1895,12 +1896,86 @@ bool IDWeatherRender::bindWet(LLGLSLShader& shader)
     return valid;
 }
 
-bool IDWeatherRender::wetSurfacesWanted() const
+bool IDWeatherRender::groundSurfacesWanted() const
 {
     const IDWeather& weather = IDWeather::instance();
     const IDRainWet& wet = weather.rainWet();
-    return !gIDHeadless && wet.mActive && (wet.mLevel > 0.f || snowWanted() || weather.sandBlowing() > 0.f) && mWetDrawn &&
-           mWet[mWetLatest].isComplete() && gIDRainWetProgram.isComplete() && glCopyImageSubData != nullptr;
+    return wet.mActive && (wet.mLevel > 0.f || snowWanted() || weather.sandBlowing() > 0.f) && mWetDrawn && mWet[mWetLatest].isComplete();
+}
+
+bool IDWeatherRender::wetSurfacesWanted() const
+{
+    return !gIDHeadless && (groundSurfacesWanted() || IDWeather::instance().avatarSnow().rows() > 0) && gIDRainWetProgram.isComplete() &&
+           glCopyImageSubData != nullptr;
+}
+
+void IDWeatherRender::bindAvatarSnow(LLGLSLShader& shader)
+{
+    static LLStaticHashedString s_count("id_avatar_snow");
+    static LLStaticHashedString s_tint("id_avatar_snow_tint");
+
+    const IDWeather& weather = IDWeather::instance();
+    const IDWeatherAvatarSnow& snow = weather.avatarSnow();
+    const U32 rows = std::min(snow.rows(), IDWeatherAvatarSnow::ROWS);
+    if (rows == 0 || snow.texels().size() < (size_t)rows * IDWeatherAvatarSnow::TEXELS * 4)
+    {
+        shader.uniform4f(s_count, 0.f, 0.f, 0.f, 0.f);
+        releaseAvatarSnow();
+        return;
+    }
+
+    const S32 channel = shader.enableTexture(LLShaderMgr::ID_AVATAR_SNOW_MAP, LLTexUnit::TT_TEXTURE);
+    if (channel < 0)
+    {
+        shader.uniform4f(s_count, 0.f, 0.f, 0.f, 0.f);
+        return;
+    }
+    LLTexUnit* unit = gGL.getTexUnit(channel);
+    const U32 frame = LLFrameTimer::getFrameCount();
+    bool upload = mAvatarSnowFrame != frame;
+    if (!mAvatarSnowTex)
+    {
+        glGenTextures(1, &mAvatarSnowTex);
+        if (!mAvatarSnowTex)
+        {
+            LL_WARNS_ONCE("IDWeather") << "Avatar snow: its data texture could not be allocated, avatars stay bare" << LL_ENDL;
+            shader.uniform4f(s_count, 0.f, 0.f, 0.f, 0.f);
+            return;
+        }
+        unit->bindManual(LLTexUnit::TT_TEXTURE, mAvatarSnowTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, IDWeatherAvatarSnow::TEXELS, IDWeatherAvatarSnow::ROWS, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        upload = true;
+    }
+    unit->bindManual(LLTexUnit::TT_TEXTURE, mAvatarSnowTex);
+    if (upload)
+    {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, IDWeatherAvatarSnow::TEXELS, (GLsizei)rows, GL_RGBA, GL_FLOAT, snow.texels().data());
+        mAvatarSnowFrame = frame;
+    }
+    shader.uniform4f(s_count, (F32)rows, 0.f, 0.f, 0.f);
+    shader.uniform4fv(s_tint, 1, weather.rainLook().mSnowTint.mV);
+}
+
+void IDWeatherRender::unbindAvatarSnow(LLGLSLShader& shader)
+{
+    if (mAvatarSnowTex)
+    {
+        shader.unbindTexture(LLShaderMgr::ID_AVATAR_SNOW_MAP);
+    }
+}
+
+void IDWeatherRender::releaseAvatarSnow()
+{
+    if (mAvatarSnowTex)
+    {
+        LLImageGL::deleteTextures(1, &mAvatarSnowTex);
+        mAvatarSnowTex = 0;
+    }
+    mAvatarSnowFrame = 0;
 }
 
 void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
@@ -1987,7 +2062,8 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     shader.uniform4f(s_screen, (F32)width, (F32)height, 1.f / (F32)width, 1.f / (F32)height);
     shader.uniform4f(s_look, settings.mPuddles ? 1.f : 0.f, settings.mPuddleDistance, look.mThickness, debug ? 1.f : 0.f);
     shader.uniform4fv(s_tint, 1, look.mRainTint.mV);
-    const bool snow = snowWanted();
+    const bool ground = groundSurfacesWanted();
+    const bool snow = ground && snowWanted();
     const bool snow_detail = snow && bindSnowTextures(shader);
     LLVector3 sun = LLEnvironment::instance().getLightDirection();
     sun.normalize();
@@ -1995,12 +2071,14 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     shader.uniform3f(s_snow_sun, sun.mV[VX], sun.mV[VY], sun.mV[VZ]);
     static const LLColor4 SAND_LINEAR(0.62f, 0.49f, 0.32f, 1.f);
     shader.uniform4fv(s_snow_tint, 1, weather.lyingSand() ? SAND_LINEAR.mV : look.mSnowTint.mV);
-    shader.uniform2f(s_sand, weather.sandBlowing(), weather.weatherGust());
+    shader.uniform2f(s_sand, ground ? weather.sandBlowing() : 0.f, ground ? weather.weatherGust() : 0.f);
     bindTrail(shader, snow);
+    bindAvatarSnow(shader);
 
     pipe.mScreenTriangleVB->setBuffer();
     pipe.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
+    unbindAvatarSnow(shader);
     shader.unbindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP);
     if (snow_detail)
     {
@@ -2050,6 +2128,7 @@ void IDWeatherRender::releaseWetSurfaces()
             copy.release();
         }
     }
+    releaseAvatarSnow();
 }
 
 void IDWeatherRender::releaseWet()
