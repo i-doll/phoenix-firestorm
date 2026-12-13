@@ -10,6 +10,7 @@
 #include "idweather.h"
 
 #include "idheadless.h"
+#include "idweatheraudio.h"
 #include "llappviewer.h"
 #include "llframetimer.h"
 #include "lldir.h"
@@ -607,7 +608,7 @@ bool IDWeather::windInEffect() const
 
 LLVector3 IDWeather::effectWind() const
 {
-    return LLVector3(mWind.mNow.mV[VX], mWind.mNow.mV[VY], 0.f);
+    return LLVector3(mWind.mNow.mV[VX], mWind.mNow.mV[VY], 0.f) * mWindScale;
 }
 
 void IDWeather::setSettings(const IDWeatherSettings& s)
@@ -727,6 +728,9 @@ void IDWeather::update()
             mRainClock += std::min(std::max(dt, 0.f), 0.25f);
         }
     }
+
+    IDWeatherAudio::instance().update();
+    mWindScale = 0.15f + 0.85f * IDWeatherAudio::instance().windOpenness();
 
     if (!windInEffect())
     {

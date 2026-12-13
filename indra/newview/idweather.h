@@ -168,6 +168,7 @@ private:
     F64 mLastTime = 0.0;
     IDRainLook mRainLook;
     F64 mRainClock = 0.0;
+    F32 mWindScale = 1.f;
 };
 
 #endif // ID_WEATHER_H

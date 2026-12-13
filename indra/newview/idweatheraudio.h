@@ -1,0 +1,76 @@
+/**
+ * @file idweatheraudio.h
+ * @brief <ID> Weather sound: how open the sky is around the listener.
+ *
+ * Part of Five's custom Firestorm fork.
+ */
+
+#ifndef ID_WEATHERAUDIO_H
+#define ID_WEATHERAUDIO_H
+
+#include "llsingleton.h"
+#include "v3dmath.h"
+#include "v3math.h"
+
+#include <array>
+
+// The sky around the listener (Aurora sound_reverb.rs Sky): how open it is toward the east, north,
+// west and south, how much of the sky above a roof within 15 m covers and how far that roof is, how
+// much of the sky is in sight overall, and (while raining) how far the nearest thing the rain lands on is.
+struct IDWeatherSky
+{
+    F32 mOpen[4] = { 1.f, 1.f, 1.f, 1.f };
+    F32 mRoof = 0.f;
+    F32 mRoofDistance = 15.f;
+    F32 mExposure = 1.f;
+    F32 mSurface = 0.f;
+};
+
+class IDWeatherAudio : public LLSingleton<IDWeatherAudio>
+{
+    LLSINGLETON_EMPTY_CTOR(IDWeatherAudio);
+
+public:
+    static constexpr S32 RAYS = 48;
+    static constexpr S32 RAIN_AZIMUTHS = 24;
+    static constexpr S32 RAIN_LEVELS = 3;
+    static constexpr S32 RAIN_RAYS = RAIN_AZIMUTHS * RAIN_LEVELS + 1;
+
+    void update();
+    const IDWeatherSky* sky() const { return mHasSky ? &mSky : nullptr; }
+    F32 windOpenness() const;
+
+private:
+    void updateSky();
+    void startMeasure(const LLVector3d& from, bool raining);
+    void stepMeasure(const LLVector3& from);
+    void finishMeasure();
+
+    IDWeatherSky mSky;
+    bool mHasSky = false;
+
+    bool mMeasuring = false;
+    bool mRaining = false;
+    F64 mNextStart = 0.0;
+    F32 mTurn = 0.f;
+    F32 mRainTurn = 0.f;
+    LLVector3d mFrom;
+    bool mHasBelow = false;
+    F32 mBelow = 0.f;
+    bool mFar = true;
+    F32 mWater = 0.f;
+    S32 mStep = 0;
+    F32 mSpent = 0.f;
+    S32 mFrames = 0;
+
+    std::array<LLVector3, RAYS> mDirs;
+    std::array<F32, RAYS> mHits{};
+    std::array<LLVector3, RAIN_RAYS> mRainDirs;
+    F32 mHeard[4] = {};
+    F32 mWeight[4] = {};
+    F32 mAllHeard = 0.f;
+    F32 mAllWeight = 0.f;
+    F32 mRainSurface = 0.f;
+};
+
+#endif // ID_WEATHERAUDIO_H
