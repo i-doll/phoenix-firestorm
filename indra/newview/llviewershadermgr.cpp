@@ -4952,6 +4952,8 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
         gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/idRainWetF.glsl", GL_FRAGMENT_SHADER));
         gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/idSnowCoverF.glsl", GL_FRAGMENT_SHADER));
         gIDRainWetProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
         if (!gIDRainWetProgram.createShader())
         {
