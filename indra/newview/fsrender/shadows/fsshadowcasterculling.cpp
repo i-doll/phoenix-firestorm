@@ -139,9 +139,9 @@ namespace
         static LLCachedControl<bool> underwater_rays(gSavedSettings, "FSRenderUnderwaterRays", false);
         static LLCachedControl<bool> volumetric_fog(gSavedSettings, "FSRenderVolumetricFog", false);
         // <ID:Weather>
-        if (idWeatherFogWantsVolume())
+        if (idWeatherFogWanted())
         {
-            return true;
+            return sun_rays || underwater_rays || idWeatherFogWantsVolume();
         }
         // </ID:Weather>
         return sun_rays || underwater_rays || volumetric_fog;

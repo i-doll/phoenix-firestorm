@@ -597,7 +597,7 @@ namespace FSVolumetricFog
         // <ID:Weather>
         //return setting && height_fog && gGLManager.mGLVersion >= 4.3f && glBindImageTexture && glMemoryBarrier &&
         //    glTexStorage3D;
-        return ((setting && height_fog) || idWeatherFogWantsVolume()) && gGLManager.mGLVersion >= 4.3f &&
+        return (idWeatherFogWanted() ? idWeatherFogWantsVolume() : (setting && height_fog)) && gGLManager.mGLVersion >= 4.3f &&
             glBindImageTexture && glMemoryBarrier && glTexStorage3D;
         // </ID:Weather>
     }
@@ -686,7 +686,10 @@ namespace FSVolumetricFog
         const F32 reach = sRange * sqrtf(1.f + corner_x * corner_x + corner_y * corner_y);
 
         LLViewerCamera& camera = *LLViewerCamera::getInstance();
-        const F32 light_strength = local_lights ? llclamp((F32)local_strength, 0.f, 8.f) : 0.f;
+        // <ID:Weather>
+        //const F32 light_strength = local_lights ? llclamp((F32)local_strength, 0.f, 8.f) : 0.f;
+        const F32 light_strength = idWeatherFogLightStrength(local_lights ? llclamp((F32)local_strength, 0.f, 8.f) : 0.f, (F32)local_strength);
+        // </ID:Weather>
         // the surface light takes the local lights too, whatever the fog's own light strength
         const U32 light_count = (light_strength > 0.f || alpha_froxel) ? collect_lights(camera, modelview, reach) : 0;
 
@@ -720,7 +723,6 @@ namespace FSVolumetricFog
             shader.uniform4f(s_proj, sProj[0], sProj[1], sProj[2], sProj[3]);
             shader.uniform4f(s_depth, depth_params[0], depth_params[1], depth_params[2], depth_params[3]);
             shader.uniform4f(s_inject, shadowed ? 1.f : 0.f, sky, FS_VFOG_FADE_START, light_strength);
-            shader.uniform4f(s_inject, shadowed ? 1.f : 0.f, sky, FS_VFOG_FADE_START, idWeatherFogLightStrength(light_strength)); // <ID:Weather/>
             shader.uniform1i(s_light_count, (GLint)light_count);
             if (light_count > 0)
             {

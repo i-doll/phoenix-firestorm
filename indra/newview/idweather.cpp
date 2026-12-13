@@ -1336,7 +1336,10 @@ namespace
     constexpr U8 FOG_DEFINES_NONE = 0xff;
 
     bool sFogShadersFailed = false;
+    bool sFogLive = false;
     bool sFogOn = false;
+    bool sFogVolume = false;
+    IDFogTier sFogTier = IDFogTier::Height;
 
     F64 wrapPositive(F64 v, F64 period)
     {
@@ -1383,19 +1386,32 @@ namespace
     }
 }
 
+namespace
+{
+    bool fogWantedNow()
+    {
+        if (gIDHeadless || sFogShadersFailed)
+        {
+            return false;
+        }
+        const IDWeatherSettings& s = fogSettings();
+        return s.mEnabled && s.mFogOn;
+    }
+
+    bool fogVolumeNow()
+    {
+        return fogWantedNow() && fogSettings().mFogTier != IDFogTier::Height && fogVolumeCaps();
+    }
+}
+
 bool idWeatherFogWanted()
 {
-    if (gIDHeadless || sFogShadersFailed)
-    {
-        return false;
-    }
-    const IDWeatherSettings& s = fogSettings();
-    return s.mEnabled && s.mFogOn;
+    return sFogLive ? sFogOn : fogWantedNow();
 }
 
 bool idWeatherFogWantsVolume()
 {
-    return idWeatherFogWanted() && fogSettings().mFogTier != IDFogTier::Height && fogVolumeCaps();
+    return sFogLive ? sFogVolume : fogVolumeNow();
 }
 
 bool idWeatherFogOn()
@@ -1403,22 +1419,18 @@ bool idWeatherFogOn()
     return sFogOn;
 }
 
-F32 idWeatherFogLightStrength(F32 user)
+F32 idWeatherFogLightStrength(F32 user, F32 user_strength)
 {
-    if (!sFogOn)
+    if (!sFogVolume)
     {
         return user;
     }
-    const IDFogTier tier = IDWeather::instance().fogLook().mTier;
-    if (tier == IDFogTier::Height)
-    {
-        return user;
-    }
-    if (tier == IDFogTier::Volume)
+    if (sFogTier == IDFogTier::Volume)
     {
         return 0.f;
     }
-    return user > 0.f ? user : 1.f;
+    const F32 strength = llclamp(user_strength, 0.f, 8.f);
+    return strength > 0.f ? strength : 1.f;
 }
 
 bool idWeatherFogShaderFailed()
@@ -1428,6 +1440,8 @@ bool idWeatherFogShaderFailed()
         return false;
     }
     sFogShadersFailed = true;
+    sFogOn = false;
+    sFogVolume = false;
     LL_WARNS("Weather") << "Shaders failed to load with the weather fog; it stays off until the viewer restarts." << LL_ENDL;
     return true;
 }
@@ -1435,16 +1449,19 @@ bool idWeatherFogShaderFailed()
 void IDWeather::updateFog(F32 dt)
 {
     IDFogLook& look = mFogLook;
-    sFogOn = idWeatherFogWanted();
+    sFogLive = true;
+    sFogOn = fogWantedNow();
+    sFogVolume = fogVolumeNow();
+    sFogTier = sFogVolume ? inEffect().mFogTier : IDFogTier::Height;
     if (!sFogOn)
     {
         look = IDFogLook();
         return;
     }
 
-    const IDWeatherSettings& e = inEffect();
     look.mOn = true;
-    look.mTier = idWeatherFogWantsVolume() ? e.mFogTier : IDFogTier::Height;
+    look.mTier = sFogTier;
+    const IDWeatherSettings& e = inEffect();
 
     LLVector2 wind = windInEffect() ? mWind.mNow : LLVector2(gWindVec.mV[VX], gWindVec.mV[VY]);
     if (!std::isfinite(wind.mV[VX]) || !std::isfinite(wind.mV[VY]))
@@ -1511,7 +1528,7 @@ void IDWeather::checkFogDefines()
 
     static LLCachedControl<bool> user_fog(gSavedSettings, "FSRenderHeightFog", false);
     const bool weather = mFogLook.mOn;
-    const bool volume = idWeatherFogWantsVolume() || (user_fog && FSVolumetricFog::wanted());
+    const bool volume = (weather || user_fog) && FSVolumetricFog::wanted();
     const U8 want = ((weather || user_fog) ? FOG_DEFINE_HEIGHT : 0) | (volume ? FOG_DEFINE_VOLUME : 0) |
                     (weather ? FOG_DEFINE_WEATHER : 0);
     const U8 have = (loaded.count("FS_HEIGHT_FOG") ? FOG_DEFINE_HEIGHT : 0) |
