@@ -2,10 +2,12 @@
 <floater
  can_close="true"
  can_minimize="true"
- can_resize="false"
+ can_resize="true"
  save_rect="true"
- height="714"
- width="480"
+ height="580"
+ min_height="400"
+ min_width="496"
+ width="496"
  name="floater_id_weather"
  title="Weather">
     <floater.string name="load_failed">That preset could not be opened.</floater.string>
@@ -74,440 +76,459 @@
         Your environment is locked.
     </text>
 
-    <text
-     follows="left|top"
-     font="SansSerifBold"
-     height="16"
-     layout="topleft"
-     left="10"
-     name="presets_label"
-     top="76"
-     width="460">
-        Presets
-    </text>
-    <button
-     follows="left|top"
-     height="22"
-     label="Plain"
-     layout="topleft"
-     left="10"
-     top="96"
-     name="preset_clear"
-     width="74" />
-    <button
-     follows="left|top"
-     height="22"
-     label="Blood rain"
-     layout="topleft"
-     left_pad="4"
-     top_delta="0"
-     name="preset_blood_rain"
-     width="74" />
-    <button
-     follows="left|top"
-     height="22"
-     label="Ash"
-     layout="topleft"
-     left_pad="4"
-     top_delta="0"
-     name="preset_ash"
-     width="74" />
-    <button
-     follows="left|top"
-     height="22"
-     label="Acid rain"
-     layout="topleft"
-     left_pad="4"
-     top_delta="0"
-     name="preset_acid_rain"
-     width="74" />
-    <button
-     follows="left|top"
-     height="22"
-     label="Dust storm"
-     layout="topleft"
-     left_pad="4"
-     top_delta="0"
-     name="preset_dust_storm"
-     width="74" />
-    <button
-     follows="left|top"
-     height="22"
-     label="Autumn"
-     layout="topleft"
-     left_pad="4"
-     top_delta="0"
-     name="preset_autumn"
-     width="74" />
     <scroll_container
-     follows="left|top"
-     height="84"
+     follows="all"
+     height="464"
      layout="topleft"
-     left="10"
-     name="saved_scroll"
+     left="0"
+     name="weather_scroll"
      opaque="false"
-     top="124"
-     width="460">
+     top="76"
+     width="496">
         <panel
+         follows="left|top"
+         height="600"
+         layout="topleft"
+         left="0"
+         name="weather_panel"
+         top="0"
+         width="480">
+        <text
+         follows="left|top"
+         font="SansSerifBold"
+         height="16"
+         layout="topleft"
+         left="10"
+         name="presets_label"
+         top="0"
+         width="460">
+            Presets
+        </text>
+        <button
+         follows="left|top"
+         height="22"
+         label="Plain"
+         layout="topleft"
+         left="10"
+         top="20"
+         name="preset_clear"
+         width="74" />
+        <button
+         follows="left|top"
+         height="22"
+         label="Blood rain"
+         layout="topleft"
+         left_pad="4"
+         top_delta="0"
+         name="preset_blood_rain"
+         width="74" />
+        <button
+         follows="left|top"
+         height="22"
+         label="Ash"
+         layout="topleft"
+         left_pad="4"
+         top_delta="0"
+         name="preset_ash"
+         width="74" />
+        <button
+         follows="left|top"
+         height="22"
+         label="Acid rain"
+         layout="topleft"
+         left_pad="4"
+         top_delta="0"
+         name="preset_acid_rain"
+         width="74" />
+        <button
+         follows="left|top"
+         height="22"
+         label="Dust storm"
+         layout="topleft"
+         left_pad="4"
+         top_delta="0"
+         name="preset_dust_storm"
+         width="74" />
+        <button
+         follows="left|top"
+         height="22"
+         label="Autumn"
+         layout="topleft"
+         left_pad="4"
+         top_delta="0"
+         name="preset_autumn"
+         width="74" />
+        <scroll_container
          follows="left|top"
          height="84"
          layout="topleft"
-         left="0"
-         name="saved_panel"
-         top="0"
-         width="444" />
+         left="10"
+         name="saved_scroll"
+         opaque="false"
+         top="48"
+         width="460">
+            <panel
+             follows="left|top"
+             height="84"
+             layout="topleft"
+             left="0"
+             name="saved_panel"
+             top="-76"
+             width="444" />
+        </scroll_container>
+        <line_editor
+         commit_on_focus_lost="false"
+         follows="left|top"
+         height="22"
+         label="Preset name"
+         layout="topleft"
+         left="10"
+         name="name_editor"
+         top="138"
+         width="300" />
+        <button
+         follows="left|top"
+         height="22"
+         label="Save"
+         layout="topleft"
+         left_pad="6"
+         name="save_btn"
+         top_delta="0"
+         width="70" />
+
+
+        <check_box
+         follows="left|top"
+         font="SansSerifBold"
+         height="20"
+         label="Falling"
+         layout="topleft"
+         left="10"
+         name="falling_check"
+         tool_tip="Rain or snow falls as set below."
+         top="176"
+         width="120" />
+        <combo_box
+         follows="left|top"
+         height="22"
+         layout="topleft"
+         left="140"
+         name="precipitation_combo"
+         top="175"
+         width="110">
+            <combo_box.item label="Rain" name="precipitation_rain" value="0" />
+            <combo_box.item label="Snow" name="precipitation_snow" value="1" />
+        </combo_box>
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Amount"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="1"
+         min_val="0"
+         name="amount_slider"
+         show_text="false"
+         tool_tip="How much falls, from a drizzle to a downpour."
+         top="206"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="amount_word"
+         top="208"
+         width="104" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Flake size"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="1"
+         min_val="0"
+         name="snow_size_slider"
+         show_text="false"
+         top="232"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="snow_size_word"
+         top="234"
+         width="104" />
+        <text
+         follows="left|top"
+         font="SansSerifBold"
+         height="16"
+         layout="topleft"
+         left="10"
+         name="colour_label"
+         top="268"
+         width="460">
+            Colour
+        </text>
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="10"
+         name="tint_label"
+         top="292"
+         width="80">
+            Rain colour
+        </text>
+        <color_swatch
+         can_apply_immediately="true"
+         follows="left|top"
+         height="22"
+         label_height="0"
+         layout="topleft"
+         left="90"
+         name="tint_swatch"
+         top="290"
+         width="60" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Opacity"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="2"
+         min_val="0"
+         name="opacity_slider"
+         show_text="false"
+         tool_tip="How much of the rain or snow shows."
+         top="320"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="opacity_word"
+         top="322"
+         width="104" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Thickness"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="1"
+         min_val="0"
+         name="thickness_slider"
+         show_text="false"
+         tool_tip="Clear water is see-through; thick liquid like blood is not."
+         top="346"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="thickness_word"
+         top="348"
+         width="104" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Fall speed"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="1.5"
+         min_val="0.3"
+         name="fall_speed_slider"
+         show_text="false"
+         tool_tip="How fast the flakes fall."
+         top="346"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="fall_speed_word"
+         top="348"
+         width="104" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Flutter"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="3"
+         min_val="0"
+         name="flutter_slider"
+         show_text="false"
+         tool_tip="How far the flakes sway as they fall."
+         top="372"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="flutter_word"
+         top="374"
+         width="104" />
+
+        <check_box
+         follows="left|top"
+         font="SansSerifBold"
+         height="20"
+         label="Wind"
+         layout="topleft"
+         left="10"
+         name="wind_check"
+         top="404"
+         width="120" />
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Region’s wind"
+         layout="topleft"
+         left="10"
+         name="follow_check"
+         tool_tip="Blows the same way as the region’s own wind."
+         top="426"
+         width="200" />
+        <text
+         follows="left|top"
+         halign="center"
+         height="14"
+         layout="topleft"
+         left="25"
+         name="wind_north_label"
+         top="452"
+         width="90">
+            N
+        </text>
+        <id_cloud_compass_dial
+         follows="left|top"
+         height="90"
+         layout="topleft"
+         left="25"
+         name="wind_dial"
+         top="466"
+         width="90" />
+        <text
+         follows="left|top"
+         halign="center"
+         height="30"
+         layout="topleft"
+         left="10"
+         name="wind_summary"
+         top="560"
+         width="120"
+         word_wrap="true" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Lulls"
+         label_width="80"
+         layout="topleft"
+         left="140"
+         max_val="1"
+         min_val="0"
+         name="lulls_slider"
+         show_text="false"
+         top="466"
+         width="250" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="396"
+         name="lulls_word"
+         top="468"
+         width="74" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Gusts"
+         label_width="80"
+         layout="topleft"
+         left="140"
+         max_val="1"
+         min_val="0"
+         name="gusts_slider"
+         show_text="false"
+         top="494"
+         width="250" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="396"
+         name="gusts_word"
+         top="496"
+         width="74" />
+        <slider
+         can_edit_text="true"
+         decimal_digits="0"
+         follows="left|top"
+         height="18"
+         increment="5"
+         label="Wind from"
+         label_width="80"
+         layout="topleft"
+         left="140"
+         max_val="355"
+         min_val="0"
+         name="from_slider"
+         show_text="true"
+         top="522"
+         width="330" />
+        </panel>
     </scroll_container>
-    <line_editor
-     commit_on_focus_lost="false"
-     follows="left|top"
-     height="22"
-     label="Preset name"
-     layout="topleft"
-     left="10"
-     name="name_editor"
-     top="214"
-     width="300" />
-    <button
-     follows="left|top"
-     height="22"
-     label="Save"
-     layout="topleft"
-     left_pad="6"
-     name="save_btn"
-     top_delta="0"
-     width="70" />
-
-
-    <check_box
-     follows="left|top"
-     font="SansSerifBold"
-     height="20"
-     label="Falling"
-     layout="topleft"
-     left="10"
-     name="falling_check"
-     tool_tip="Rain or snow falls as set below."
-     top="252"
-     width="120" />
-    <combo_box
-     follows="left|top"
-     height="22"
-     layout="topleft"
-     left="140"
-     name="precipitation_combo"
-     top="251"
-     width="110">
-        <combo_box.item label="Rain" name="precipitation_rain" value="0" />
-        <combo_box.item label="Snow" name="precipitation_snow" value="1" />
-    </combo_box>
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Amount"
-     label_width="80"
-     layout="topleft"
-     left="10"
-     max_val="1"
-     min_val="0"
-     name="amount_slider"
-     show_text="false"
-     tool_tip="How much falls, from a drizzle to a downpour."
-     top="282"
-     width="350" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="366"
-     name="amount_word"
-     top="284"
-     width="104" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Flake size"
-     label_width="80"
-     layout="topleft"
-     left="10"
-     max_val="1"
-     min_val="0"
-     name="snow_size_slider"
-     show_text="false"
-     top="308"
-     width="350" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="366"
-     name="snow_size_word"
-     top="310"
-     width="104" />
-    <text
-     follows="left|top"
-     font="SansSerifBold"
-     height="16"
-     layout="topleft"
-     left="10"
-     name="colour_label"
-     top="344"
-     width="460">
-        Colour
-    </text>
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="10"
-     name="tint_label"
-     top="368"
-     width="80">
-        Rain colour
-    </text>
-    <color_swatch
-     can_apply_immediately="true"
-     follows="left|top"
-     height="22"
-     label_height="0"
-     layout="topleft"
-     left="90"
-     name="tint_swatch"
-     top="366"
-     width="60" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Opacity"
-     label_width="80"
-     layout="topleft"
-     left="10"
-     max_val="2"
-     min_val="0"
-     name="opacity_slider"
-     show_text="false"
-     tool_tip="How much of the rain or snow shows."
-     top="396"
-     width="350" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="366"
-     name="opacity_word"
-     top="398"
-     width="104" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Thickness"
-     label_width="80"
-     layout="topleft"
-     left="10"
-     max_val="1"
-     min_val="0"
-     name="thickness_slider"
-     show_text="false"
-     tool_tip="Clear water is see-through; thick liquid like blood is not."
-     top="422"
-     width="350" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="366"
-     name="thickness_word"
-     top="424"
-     width="104" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Fall speed"
-     label_width="80"
-     layout="topleft"
-     left="10"
-     max_val="1.5"
-     min_val="0.3"
-     name="fall_speed_slider"
-     show_text="false"
-     tool_tip="How fast the flakes fall."
-     top="422"
-     width="350" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="366"
-     name="fall_speed_word"
-     top="424"
-     width="104" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Flutter"
-     label_width="80"
-     layout="topleft"
-     left="10"
-     max_val="3"
-     min_val="0"
-     name="flutter_slider"
-     show_text="false"
-     tool_tip="How far the flakes sway as they fall."
-     top="448"
-     width="350" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="366"
-     name="flutter_word"
-     top="450"
-     width="104" />
-
-    <check_box
-     follows="left|top"
-     font="SansSerifBold"
-     height="20"
-     label="Wind"
-     layout="topleft"
-     left="10"
-     name="wind_check"
-     top="480"
-     width="120" />
-    <check_box
-     follows="left|top"
-     height="20"
-     label="Region’s wind"
-     layout="topleft"
-     left="10"
-     name="follow_check"
-     tool_tip="Blows the same way as the region’s own wind."
-     top="502"
-     width="200" />
-    <text
-     follows="left|top"
-     halign="center"
-     height="14"
-     layout="topleft"
-     left="25"
-     name="wind_north_label"
-     top="528"
-     width="90">
-        N
-    </text>
-    <id_cloud_compass_dial
-     follows="left|top"
-     height="90"
-     layout="topleft"
-     left="25"
-     name="wind_dial"
-     top="542"
-     width="90" />
-    <text
-     follows="left|top"
-     halign="center"
-     height="30"
-     layout="topleft"
-     left="10"
-     name="wind_summary"
-     top="636"
-     width="120"
-     word_wrap="true" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Lulls"
-     label_width="80"
-     layout="topleft"
-     left="140"
-     max_val="1"
-     min_val="0"
-     name="lulls_slider"
-     show_text="false"
-     top="542"
-     width="250" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="396"
-     name="lulls_word"
-     top="544"
-     width="74" />
-    <slider
-     can_edit_text="false"
-     decimal_digits="2"
-     follows="left|top"
-     height="18"
-     increment="0.01"
-     label="Gusts"
-     label_width="80"
-     layout="topleft"
-     left="140"
-     max_val="1"
-     min_val="0"
-     name="gusts_slider"
-     show_text="false"
-     top="570"
-     width="250" />
-    <text
-     follows="left|top"
-     height="18"
-     layout="topleft"
-     left="396"
-     name="gusts_word"
-     top="572"
-     width="74" />
-    <slider
-     can_edit_text="true"
-     decimal_digits="0"
-     follows="left|top"
-     height="18"
-     increment="5"
-     label="Wind from"
-     label_width="80"
-     layout="topleft"
-     left="140"
-     max_val="355"
-     min_val="0"
-     name="from_slider"
-     show_text="true"
-     top="598"
-     width="330" />
 
     <text
-     follows="left|top"
+     follows="left|bottom"
      font="SansSerifBold"
      height="16"
      layout="topleft"
      left="10"
      name="quality_label"
-     top="676"
+     top="546"
      width="70">
         Quality
     </text>
     <combo_box
-     follows="left|top"
+     follows="left|bottom"
      height="22"
      layout="topleft"
      left_pad="6"
@@ -521,12 +542,12 @@
     </combo_box>
     <check_box
      control_name="IDWeatherDebugShelter"
-     follows="left|top"
+     follows="left|bottom"
      height="20"
      label="Show sheltered areas"
      layout="topleft"
      left="260"
      name="shelter_check"
-     top="676"
+     top="546"
      width="210" />
 </floater>
