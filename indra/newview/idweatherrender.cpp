@@ -3018,7 +3018,7 @@ void IDWeatherRender::releaseFogGround()
 
 bool IDWeatherRender::debrisWanted() const
 {
-    if (gIDHeadless || mDebrisFailed || !debrisCaps())
+    if (gIDHeadless || mDebrisFailed || !debrisCaps() || !gIDDebrisProgram.isComplete())
     {
         return false;
     }
