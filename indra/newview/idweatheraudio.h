@@ -89,7 +89,7 @@ private:
 
     std::array<RainVoice, RAIN_VOICES> mVoices;
     bool mRainPlaying = false;
-    IDWeatherSky mHeard;
+    IDWeatherSky mRainSky;
     F64 mRainLast = 0.0;
 };
 

@@ -609,7 +609,7 @@ void IDWeatherAudio::updateRain()
     if (!mRainPlaying)
     {
         mRainPlaying = true;
-        mHeard = IDWeatherSky{};
+        mRainSky = IDWeatherSky{};
         mRainLast = now;
     }
     const F32 dt = std::max(static_cast<F32>(now - mRainLast), 0.f);
@@ -620,12 +620,12 @@ void IDWeatherAudio::updateRain()
     const F32 k = 1.f - std::exp(-dt / GLIDE_S);
     for (S32 q = 0; q < 4; ++q)
     {
-        mHeard.mOpen[q] += (target.mOpen[q] - mHeard.mOpen[q]) * k;
+        mRainSky.mOpen[q] += (target.mOpen[q] - mRainSky.mOpen[q]) * k;
     }
-    mHeard.mRoof += (target.mRoof - mHeard.mRoof) * k;
-    mHeard.mRoofDistance += (target.mRoofDistance - mHeard.mRoofDistance) * k;
-    mHeard.mExposure += (target.mExposure - mHeard.mExposure) * k;
-    mHeard.mSurface += (target.mSurface - mHeard.mSurface) * k;
+    mRainSky.mRoof += (target.mRoof - mRainSky.mRoof) * k;
+    mRainSky.mRoofDistance += (target.mRoofDistance - mRainSky.mRoofDistance) * k;
+    mRainSky.mExposure += (target.mExposure - mRainSky.mExposure) * k;
+    mRainSky.mSurface += (target.mSurface - mRainSky.mSurface) * k;
 
     const LLVector3d listener = listenerGlobal();
     F32 underwater = 0.f;
@@ -635,28 +635,31 @@ void IDWeatherAudio::updateRain()
     }
     const bool under = underwater > 0.f;
 
-    const F32 aloft = under ? 0.f : llsmoothstep(6.f, 38.f, mHeard.mSurface);
+    const F32 aloft = under ? 0.f : llsmoothstep(6.f, 38.f, mRainSky.mSurface);
     const F32 depth_fade = under ? std::exp(-underwater / 3.f) * 0.7f : 1.f;
     const F32 level = LEVEL * std::sqrt(rain) * depth_fade * (1.f - 0.75f * aloft);
     const F32 angle = rain * (1.f - 0.6f * aloft) * F_PI_BY_TWO;
     const F32 light = std::cos(angle) * level;
     const F32 heavy = std::sin(angle) * std::pow(10.f, HEAVY_MAKEUP_DB / 20.f) * level;
-    const F32 occ = under ? 1.f : std::max(1.f - llsmoothstep(0.03f, 0.3f, mHeard.mExposure), 0.5f * aloft);
+    const F32 occ = under ? 1.f : std::max(1.f - llsmoothstep(0.03f, 0.3f, mRainSky.mExposure), 0.5f * aloft);
 
     F32 gains[RAIN_VOICES];
+    F32 power = 0.f;
     for (S32 q = 0; q < 4; ++q)
     {
-        const F32 g = 0.5f * (0.15f + 0.85f * (under ? 1.f : mHeard.mOpen[q]));
+        const F32 g = 0.5f * (0.15f + 0.85f * (under ? 1.f : mRainSky.mOpen[q]));
+        power += g * g;
         gains[V_LIGHT + q] = light * g * (1.f - occ);
         gains[V_HEAVY + q] = heavy * g * (1.f - occ);
     }
-    const F32 cover = llsmoothstep(0.35f, 0.85f, mHeard.mRoof);
-    const F32 nearness = llclamp(3.f / std::max(mHeard.mRoofDistance, 0.5f), 0.2f, 1.f);
+    const F32 spread = std::sqrt(power);
+    const F32 cover = llsmoothstep(0.35f, 0.85f, mRainSky.mRoof);
+    const F32 nearness = llclamp(3.f / std::max(mRainSky.mRoofDistance, 0.5f), 0.2f, 1.f);
     const F32 drum = under ? 0.f : LEVEL * std::sqrt(rain) * cover * nearness;
     gains[V_ROOF] = drum * std::sin(angle) * POUR_GAIN;
     gains[V_PATTER] = drum * std::cos(angle) * PATTER_GAIN;
-    gains[V_MUFFLED_LIGHT] = light * occ;
-    gains[V_MUFFLED_HEAVY] = heavy * occ;
+    gains[V_MUFFLED_LIGHT] = light * occ * spread;
+    gains[V_MUFFLED_HEAVY] = heavy * occ * spread;
 
     // Up to MAX_SOUNDING voices, the loudest; a playing voice is kept over a slightly louder silent one.
     bool sounding[RAIN_VOICES];
