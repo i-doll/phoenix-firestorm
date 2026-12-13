@@ -30,6 +30,8 @@
 
 #include "stdtypes.h"
 
+class LLRenderTarget;   // <ID:Weather/>
+
 // FSR 3.1 upscaling of the main view. With FSRenderFSR on:
 //  - the main view's screen targets are allocated at 1 / ratio of the window on each axis (FSRenderFSRRatio, in
 //    hundredths: 100 native AA, 120, 135, 150, 175, 200, 300), through
@@ -63,6 +65,10 @@ namespace FSFSR
     bool jitterWanted();
     // FSR runs and its reactive mask is on: FSTAA keeps its copy of the scene before blended alpha
     bool reactiveWanted();
+    // <ID:Weather> For a PostHDRScene pass before the reactive mask: the media mask, cleared once this frame, where it
+    // marks what moves without motion vectors (falling rain), so FSR shows this frame there. Null without FSR this frame.
+    LLRenderTarget* idMovingMask(U32 width, U32 height);
+    // </ID:Weather>
     void nextJitter(U32 render_width, F32& px_x, F32& px_y);
     // The length of the jitter sequence nextJitter last stepped through (8 before the first)
     U32 jitterPhases();

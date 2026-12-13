@@ -13,6 +13,7 @@
 #include "fsrender/core/fsframehooks.h"
 #include "fsrender/environment/fsaerialperspective.h"
 #include "fsrender/environment/fsfoginterior.h"
+#include "fsrender/post/fsfsr.h"
 #include "fsreversez.h"
 #include "idheadless.h"
 #include "idweather.h"
@@ -833,6 +834,7 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
     static LLStaticHashedString s_light_pos("id_rain_light_pos");
     static LLStaticHashedString s_light_col("id_rain_light_col");
     static LLStaticHashedString s_light_count("id_rain_light_count");
+    static LLStaticHashedString s_mask("id_rain_mask");
 
     const FSFrameData::Camera* camera = FSFrameData::viewCamera();
     LLRenderTarget& screen = pipe.mRT->screen;
@@ -883,8 +885,17 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
     }
     mRainScene.copyContents(screen, 0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
+    // FSR takes the scene jittered, and the drops with it
+    const bool fsr = FSFSR::frameActive();
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    if (fsr)
+    {
+        FSFrameData::viewJitter(jitter_x, jitter_y);
+    }
     const glm::mat4& view = camera->mView;
-    const glm::mat4 view_proj = FSReverseZ::rasterProjection(camera->mProj) * view;
+    const glm::mat4 view_proj =
+        glm::mat4(FSFrameData::jittered(glm::dmat4(FSReverseZ::rasterProjection(camera->mProj)), jitter_x, jitter_y)) * view;
     const LLVector3 cam_right(view[0][0], view[1][0], view[2][0]);
     const LLVector3 cam_up(view[0][1], view[1][1], view[2][1]);
 
@@ -935,14 +946,15 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
     gGL.setColorMask(true, true);
     gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE_MINUS_SOURCE_ALPHA, LLRender::BF_ZERO, LLRender::BF_ONE_MINUS_SOURCE_ALPHA);
 
-    auto draw = [&](LLGLSLShader& shader, U32 vertices, U32 instances, F32 soft)
+    auto draw = [&](LLGLSLShader& shader, U32 vertices, U32 instances, F32 soft, bool mask)
     {
         if (instances == 0)
         {
             return;
         }
         shader.bind();
-        bindRainCommon(shader, pipe, false);
+        bindRainCommon(shader, pipe, fsr);
+        shader.uniform1i(s_mask, mask ? 1 : 0);
         shader.uniformMatrix4fv(s_view_proj, 1, GL_FALSE, glm::value_ptr(view_proj));
         shader.uniform3f(s_cam_right, cam_right.mV[VX], cam_right.mV[VY], cam_right.mV[VZ]);
         shader.uniform3f(s_cam_up, cam_up.mV[VX], cam_up.mV[VY], cam_up.mV[VZ]);
@@ -963,11 +975,23 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
         unbindRainCommon(shader);
         shader.unbind();
     };
-    draw(gIDRainProgram, 6, drops, 0.25f);
-    draw(gIDRainSplashProgram, 36, places, 0.03f);
+    draw(gIDRainProgram, 6, drops, 0.25f, false);
+    draw(gIDRainSplashProgram, 36, places, 0.03f, false);
+    screen.flush();
+
+    // FSR's history holds no drop where one falls this frame: marked, it shows this frame there
+    if (LLRenderTarget* mask = fsr ? FSFSR::idMovingMask(width, height) : nullptr)
+    {
+        mask->bindTarget();
+        gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
+        glBlendEquationSeparate(GL_MAX, GL_MAX);
+        draw(gIDRainProgram, 6, drops, 0.25f, true);
+        draw(gIDRainSplashProgram, 36, places, 0.03f, true);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        mask->flush();
+    }
 
     gGL.setSceneBlendType(LLRender::BT_ALPHA);
-    screen.flush();
 }
 
 bool IDWeatherRender::rainFarWanted() const

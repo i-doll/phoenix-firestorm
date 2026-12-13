@@ -31,6 +31,7 @@ uniform float id_rain_soft;             // how far (m) a drop fades into what is
 uniform vec4 id_rain_light_pos[8];      // agent xyz, radius
 uniform vec4 id_rain_light_col[8];      // linear rgb, falloff
 uniform int id_rain_light_count;
+uniform int id_rain_mask;              // 1: only where a drop covers the pixel, for FSR's mask
 
 bool idRainSnowing();
 float idRainShelteredSlanted(vec3 agent_pos);
@@ -50,6 +51,20 @@ struct IDRainSky
 };
 IDRainSky idRainSkyAt(vec3 agent);
 vec3 idRainFog(IDRainSky s, vec3 c);
+vec3 idRainSkyColor(vec3 dir_agent);
+
+// The sky on the horizon behind the drop (Aurora's sky_horizon)
+vec3 idRainHorizon(vec3 view)
+{
+    vec3 away = vec3(-view.xy, 0.0);
+    return idRainSkyColor(dot(away.xy, away.xy) > 1e-6 ? away : vec3(1.0, 0.0, 0.0));
+}
+
+// Aurora's sky_zenith * 0.55 + sky_horizon * 0.45
+vec3 idRainSkyLight(vec3 horizon)
+{
+    return idRainSkyColor(vec3(0.0, 0.0, 1.0)) * 0.55 + horizon * 0.45;
+}
 
 vec3 idRainLamps(vec3 world, vec3 view)
 {
@@ -85,6 +100,17 @@ float idRainSoftFade(vec3 world, vec3 cam, float soft)
     return clamp((length(behind.xyz) - distance(world, cam)) / soft, 0.0, 1.0);
 }
 
+// FSR's mask: a pixel any drop covers shows this frame, not a history without the drop
+vec4 idRainMaskValue(vec3 world, vec3 cam, float soft, float alpha)
+{
+    alpha *= (1.0 - idRainShelteredSlanted(world)) * idRainSoftFade(world, cam, soft);
+    if (alpha < 0.003)
+    {
+        discard;
+    }
+    return vec4(min(alpha * 25.0, 1.0));
+}
+
 vec4 idSnowFlake(vec3 world, vec3 cam, float soft)
 {
     float d = length(vary_rain_uv);
@@ -94,9 +120,13 @@ vec4 idSnowFlake(vec3 world, vec3 cam, float soft)
     {
         discard;
     }
+    if (id_rain_mask != 0)
+    {
+        return idRainMaskValue(world, cam, soft, alpha);
+    }
     vec3 view = normalize(cam - world);
     IDRainSky sky = idRainSkyAt(world);
-    vec3 ambient = sky.ambient;
+    vec3 ambient = idRainSkyLight(idRainHorizon(view));
     float toward_sun = max(dot(-view, sky.sun_dir), 0.0);
     vec3 sun = sky.sun * (0.3 * max(sky.sun_dir.z, 0.0) + 0.4 * pow(toward_sun, 6.0));
     vec3 lamps = idRainLamps(world, view);
@@ -122,20 +152,27 @@ vec4 idRainStreak(vec3 world, vec3 cam, float soft)
     vec3 normal = normalize(vary_rain_side * across + view * sqrt(r));
     float taper = 1.0 - smoothstep(0.55, 1.0, abs(vary_rain_uv.y));
     float fresnel = 0.02037 + 0.97963 * pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+    if (id_rain_mask != 0)
+    {
+        float seen_min = mix(0.22 + fresnel * 0.55, 0.95, id_rain_style.x);
+        return idRainMaskValue(world, cam, soft, taper * sqrt(r) * seen_min * vary_rain_life * id_rain_tint_rain.a);
+    }
 
     vec2 suv = gl_FragCoord.xy * id_rain_screen.zw;
     vec2 bend = vec2(dot(normal, id_rain_cam_right), dot(normal, id_rain_cam_up)) * 0.012;
     vec3 transmitted = textureLod(id_rain_scene_map, clamp(suv + bend, vec2(0.001), vec2(0.999)), 0.0).rgb;
     IDRainSky sky = idRainSkyAt(world);
-    vec3 reflected = sky.sky;
+    vec3 reflection = reflect(-view, normal);
+    vec3 reflected = idRainSkyColor(vec3(reflection.xy, abs(reflection.z)));
+    vec3 horizon = idRainHorizon(view);
+    vec3 sky_light = idRainSkyLight(horizon);
     float toward_sun = max(dot(-view, sky.sun_dir), 0.0);
     vec3 glint = sky.sun * (pow(toward_sun, 12.0) * 1.5 + pow(toward_sun, 3.0) * 0.15);
-    vec3 ambient = sky.ambient * 0.12;
+    vec3 ambient = horizon * 0.12;
     vec3 lamps = idRainLamps(world, view);
     vec4 tint = id_rain_tint_rain;
     float thick = id_rain_style.x;
     vec3 water = (mix(transmitted * 1.04, reflected, fresnel) + (glint + ambient) * (0.35 + fresnel) + lamps * (0.3 + fresnel * 0.5)) * tint.rgb;
-    vec3 sky_light = sky.ambient;
     vec3 body = tint.rgb * (sky_light * 0.8 + sky.sun * 0.25 + lamps * 0.6) + reflected * fresnel * 0.25 + glint * 0.5;
     vec3 c = mix(water, body, thick);
 

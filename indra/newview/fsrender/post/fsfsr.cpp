@@ -1083,6 +1083,31 @@ namespace FSFSR
         return sFrameWanted;
     }
 
+    // <ID:Weather>
+    LLRenderTarget* idMovingMask(U32 width, U32 height)
+    {
+        if (!frameActive())
+        {
+            return nullptr;
+        }
+        const U32 frame = LLFrameTimer::getFrameCount();
+        if (sMediaMask && sMediaMaskFrame == frame && sMediaMask->getWidth() == width && sMediaMask->getHeight() == height)
+        {
+            return sMediaMask;
+        }
+        if (fsEnsureTarget(sMediaMask, width, height, GL_R8) == FSTargetResult::Failed)
+        {
+            return nullptr;
+        }
+        sMediaMask->bindTarget();
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        sMediaMask->clear(GL_COLOR_BUFFER_BIT);
+        sMediaMask->flush();
+        sMediaMaskFrame = frame;
+        return sMediaMask;
+    }
+    // </ID:Weather>
+
     bool reactiveWanted()
     {
 #if FS_HAVE_FSR3GL
