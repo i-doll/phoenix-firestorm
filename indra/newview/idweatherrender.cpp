@@ -2951,9 +2951,13 @@ bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
     static LLStaticHashedString s_shelter_rect("id_fog_shelter_rect");
     static LLStaticHashedString s_noise_map("id_fog_noise_map");
     static LLStaticHashedString s_noise("id_fog_noise");
+    static LLStaticHashedString s_flow_map("id_fog_flow_map");
+    static LLStaticHashedString s_flow_rect("id_fog_flow_rect");
+    static LLStaticHashedString s_flow_cells("id_fog_flow_cells");
     shader->uniform1i(s_ground_map, (GLint)FOG_GROUND_UNIT);
     shader->uniform1i(s_shelter_map, (GLint)FOG_SHELTER_UNIT);
     shader->uniform1i(s_noise_map, (GLint)FOG_NOISE_UNIT);
+    shader->uniform1i(s_flow_map, (GLint)FOG_FLOW_UNIT);
     if (!idWeatherFogOn())
     {
         shader->uniform4f(s_view, 0.f, 0.f, 0.f, 0.f);
@@ -2995,6 +2999,11 @@ bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
         shader->uniform4f(s_shelter_rect, shelter.mV[VX], shelter.mV[VY], shelter.mV[VZ], 0.f);
         shader->uniform4f(s_noise, look.mNoise.mV[VX], look.mNoise.mV[VY], look.mNoise.mV[VZ],
                           IDWeatherRender::instance().fogNoiseReady() ? FOG_NOISE_STRENGTH : 0.f);
+        LLVector4 flow;
+        LLVector4 cells;
+        IDWeatherRender::instance().fogFlowRect(flow, cells);
+        shader->uniform4f(s_flow_rect, flow.mV[VX], flow.mV[VY], flow.mV[VZ], flow.mV[VW]);
+        shader->uniform3f(s_flow_cells, cells.mV[VX], cells.mV[VY], cells.mV[VZ]);
     }
     return true;
 }

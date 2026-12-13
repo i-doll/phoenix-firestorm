@@ -15,15 +15,19 @@ uniform vec3 id_fog_axes_z;
 uniform vec4 id_fog_ground_rect;    // xy agent corner, z side (m, 0 without a map), w the water's height (agent z)
 uniform vec4 id_fog_shelter_rect;   // xy agent corner, z side (m, 0 without a map)
 uniform vec4 id_fog_noise;          // xyz the noise's offset (agent m), w its strength (0 without the noise)
+uniform vec4 id_fog_flow_rect;      // xyz the flow grid's agent corner, w a cell's side (m, 0 without the flow)
+uniform vec3 id_fog_flow_cells;     // the flow grid's cells
 
 #if __VERSION__ >= 420
 layout(binding = 53) uniform sampler2D id_fog_ground_map;   // RG32F: the ground as it is, smoothed (agent z)
 layout(binding = 55) uniform sampler2D id_fog_shelter_map;  // R32F: the topmost surface (agent z)
 layout(binding = 50) uniform sampler3D id_fog_noise_map;    // R8, 96 m a tile, mipmapped
+layout(binding = 56) uniform sampler3D id_fog_flow_map;     // R16F: how open the air is, 0..1 (idWeatherFogFlowC.glsl)
 #else
 uniform sampler2D id_fog_ground_map;
 uniform sampler2D id_fog_shelter_map;
 uniform sampler3D id_fog_noise_map;
+uniform sampler3D id_fog_flow_map;
 #endif
 
 const float ID_FOG_SHELTER_CLEARANCE = 0.5;
@@ -102,7 +106,7 @@ float idFogCover(vec3 cam, vec3 mid, vec3 end)
 }
 
 // The share of the air at p under no roof: the shelter map's four texels around it, weighed as a filtered compare
-float idFogOpen(vec3 p)
+float idFogSkyOpen(vec3 p)
 {
     vec4 r = id_fog_shelter_rect;
     if (r.z <= 0.0)
@@ -127,8 +131,43 @@ float idFogOpen(vec3 p)
     return 1.0 - mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Where p lies in the flow grid (0..1 across it), read half a cell up: false outside it or without the flow
+bool idFogFlowCoord(vec3 p, out vec3 c)
+{
+    float cell = id_fog_flow_rect.w;
+    c = vec3(0.0);
+    if (cell <= 0.0)
+    {
+        return false;
+    }
+    c = (p + vec3(0.0, 0.0, 0.5 * cell) - id_fog_flow_rect.xyz) / (id_fog_flow_cells * cell);
+    return all(greaterThan(c, vec3(0.0))) && all(lessThan(c, vec3(1.0)));
+}
+
+// How open the air at p is (Aurora fog_open): the flow grid's, toward the shelter map's over its last 2 m, and the
+// shelter map's past it
+float idFogOpen(vec3 p)
+{
+    float sky = idFogSkyOpen(p);
+    vec3 c;
+    if (!idFogFlowCoord(p, c))
+    {
+        return sky;
+    }
+    float flow = textureLod(id_fog_flow_map, c, 0.0).r;
+    vec3 edge = min(min(c, vec3(1.0) - c) * id_fog_flow_cells * id_fog_flow_rect.w, vec3(2.0));
+    return mix(sky, flow, min(min(edge.x, edge.y), edge.z) * 0.5);
+}
+
+// How open the air at p is by the flow grid alone (Aurora fog_air), 1 where it does not reach
+float idFogAir(vec3 p)
+{
+    vec3 c;
+    return idFogFlowCoord(p, c) ? textureLod(id_fog_flow_map, c, 0.0).r : 1.0;
+}
+
 // The inject's extinction at view_pos, footprint metres wide (Aurora fog_density): in the main view the fog's density
-// thinning above the smoothed ground, shaped by the drifting noise read as coarse as the footprint, none under a roof;
+// thinning above the smoothed ground, shaped by the drifting noise read as coarse as the footprint, as much as the air is open;
 // a point under the ground takes the fog just above it. Elsewhere plain, open 1.
 float idWeatherFogDensity(vec3 view_pos, float footprint, float plain, out float open)
 {
@@ -227,4 +266,18 @@ float idWeatherFogStretch(vec3 view_dir, float start, float dist, float h0, floa
     }
     float depth = idFogStretchDepth(idFogAgentDir(view_dir), start, dist, h0 + fs_height_fog.z, rise);
     return min(1.0 - exp(-depth), fs_height_fog.w);
+}
+
+// The share of the volume's fog a surface view_dir * dist from the camera keeps (Aurora weather_fog): none seen
+// from sealed air through sealed air, as a closed room's walls from inside it. 1 for the sky and outside the main view.
+float idWeatherFogAirShare(vec3 view_dir, float dist, bool sky)
+{
+    if (sky || id_fog_view.w < 0.5 || id_fog_flow_rect.w <= 0.0)
+    {
+        return 1.0;
+    }
+    vec3 cam = id_fog_view.xyz;
+    vec3 end = cam + idFogAgentDir(view_dir) * dist;
+    float air = max(max(idFogAir(cam), idFogAir(mix(cam, end, 0.5))), idFogAir(end));
+    return smoothstep(0.0, 0.3, air);
 }
