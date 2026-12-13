@@ -7,9 +7,7 @@
 
 /*[EXTRA_CODE_HERE]*/
 
-layout(location = 0) out vec4 across_out;
-layout(location = 1) out vec4 slope_out;
-layout(location = 2) out vec4 slow_out;
+out vec4 frag_data[3];
 
 uniform vec4 id_aurora_look;    // brightness, heading (rad), foot height, colours
 uniform vec4 id_aurora_geom;    // dist, swing, span, storm
@@ -111,9 +109,9 @@ void main()
     vec4 ay = (across(q + vec2(0.0, e)) - a) / e;
     vec2 w = warped(q);
     float x = q.x + w.x;
-    across_out = a;
-    slope_out = sqrt(ax * ax + ay * ay);
-    slow_out = vec4(
+    frag_data[0] = a;
+    frag_data[1] = sqrt(ax * ax + ay * ay);
+    frag_data[2] = vec4(
         w.x,
         1.0 + 0.22 * (idAuroraNoise(vec3(x * 0.6, (q.y + w.y) * 0.4, t * 0.03)) - 0.5),
         smoothstep(0.35, 0.75, idAuroraNoise(vec3(x * 0.13, 70.0, t * 0.012))),
