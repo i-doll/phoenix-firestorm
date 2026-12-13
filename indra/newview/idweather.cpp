@@ -640,6 +640,50 @@ void IDWeather::syncEnabledSetting()
     mSyncingEnabled = false;
 }
 
+bool idWeatherSnowing(const IDWeatherSettings& s)
+{
+    return s.mPrecipitation == IDPrecipitation::Snow;
+}
+
+F32 idWeatherRain(const IDWeatherSettings& s)
+{
+    return idWeatherSnowing(s) ? 0.f : llclamp(s.mAmount, 0.f, 1.f);
+}
+
+F32 idWeatherFall(const IDWeatherSettings& s)
+{
+    return idWeatherSnowing(s) ? llclamp(s.mAmount, 0.f, 1.f) : idWeatherRain(s);
+}
+
+F32 idWeatherFlakeScale(const IDWeatherSettings& s)
+{
+    return 0.5f * std::pow(4.f, llclamp(s.mSnowSize, 0.f, 1.f));
+}
+
+namespace
+{
+    F32 srgbToLinear(F32 c)
+    {
+        c = llclamp(c, 0.f, 1.f);
+        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+
+    F32 rainShare(IDWeatherQuality q)
+    {
+        switch (q)
+        {
+            case IDWeatherQuality::Low: return 0.45f;
+            case IDWeatherQuality::Medium: return 0.7f;
+            default: return 1.f;
+        }
+    }
+}
+
+LLColor4 idWeatherLinearTint(const LLColor3& srgb, F32 opacity)
+{
+    return LLColor4(srgbToLinear(srgb.mV[VX]), srgbToLinear(srgb.mV[VY]), srgbToLinear(srgb.mV[VZ]), llclamp(opacity, 0.f, 2.f));
+}
+
 void IDWeather::update()
 {
     if (gIDHeadless)
@@ -662,6 +706,26 @@ void IDWeather::update()
     {
         mFrozen = false;
         refreshInEffect();
+    }
+
+    {
+        const IDWeatherSettings& e = inEffect();
+        IDRainLook& look = mRainLook;
+        look.mFall = idWeatherFall(e);
+        look.mRain = idWeatherRain(e);
+        look.mSnowing = idWeatherSnowing(e);
+        look.mFlakeScale = look.mSnowing ? llclamp(idWeatherFlakeScale(e), 0.5f, 2.f) : 0.f;
+        look.mRainTint = idWeatherLinearTint(e.mRainTint, e.mRainOpacity);
+        look.mSnowTint = idWeatherLinearTint(e.mSnowTint, e.mSnowOpacity);
+        look.mThickness = llclamp(e.mLiquidThickness, 0.f, 1.f);
+        look.mFallSpeed = llclamp(e.mFallSpeed, 0.1f, 3.f);
+        look.mFlutter = llclamp(e.mFlutter, 0.f, 4.f);
+        look.mShare = rainShare(e.mQuality);
+        look.mQuality = static_cast<S32>(e.mQuality);
+        if (!mFrozen)
+        {
+            mRainClock += std::min(std::max(dt, 0.f), 0.25f);
+        }
     }
 
     if (!windInEffect())

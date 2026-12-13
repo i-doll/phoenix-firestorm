@@ -13,6 +13,7 @@
 #include "v2math.h"
 #include "v3color.h"
 #include "v3math.h"
+#include "v4color.h"
 
 #include <boost/signals2.hpp>
 
@@ -102,6 +103,27 @@ public:
 
 F32 idWeatherGustiness(F32 t);
 
+bool idWeatherSnowing(const IDWeatherSettings& s);
+F32 idWeatherFall(const IDWeatherSettings& s);
+F32 idWeatherRain(const IDWeatherSettings& s);
+F32 idWeatherFlakeScale(const IDWeatherSettings& s);
+LLColor4 idWeatherLinearTint(const LLColor3& srgb, F32 opacity);
+
+struct IDRainLook
+{
+    F32 mFall = 0.f;
+    F32 mRain = 0.f;
+    bool mSnowing = false;
+    F32 mFlakeScale = 0.f;
+    LLColor4 mRainTint;
+    LLColor4 mSnowTint;
+    F32 mThickness = 0.f;
+    F32 mFallSpeed = 1.f;
+    F32 mFlutter = 1.f;
+    F32 mShare = 1.f;
+    S32 mQuality = 2;
+};
+
 struct IDWeatherWind
 {
     LLVector2 mHeading{ 0.94f, 0.34f };
@@ -127,6 +149,8 @@ public:
     const IDWeatherWind& wind() const { return mWind; }
     bool windInEffect() const;
     LLVector3 effectWind() const;
+    const IDRainLook& rainLook() const { return mRainLook; }
+    F64 rainClock() const { return mRainClock; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -142,6 +166,8 @@ private:
     bool mFrozen = false;
     IDWeatherWind mWind;
     F64 mLastTime = 0.0;
+    IDRainLook mRainLook;
+    F64 mRainClock = 0.0;
 };
 
 #endif // ID_WEATHER_H
