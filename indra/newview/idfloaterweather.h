@@ -112,6 +112,14 @@ private:
     LLSliderCtrl*       mThunderFrequencySlider = nullptr;
     LLTextBox*          mThunderFrequencyWord = nullptr;
     LLTextBox*          mThunderSnowNote = nullptr;
+    LLCheckBoxCtrl*     mAuroraCheck = nullptr;
+    LLSliderCtrl*       mAuroraIntensitySlider = nullptr;
+    LLTextBox*          mAuroraIntensityWord = nullptr;
+    IDCloudCompassDial* mAuroraDial = nullptr;
+    LLTextBox*          mAuroraDirectionWord = nullptr;
+    LLSliderCtrl*       mAuroraHeightSlider = nullptr;
+    LLTextBox*          mAuroraHeightWord = nullptr;
+    LLComboBox*         mAuroraColoursCombo = nullptr;
     LLPanel*            mWeatherPanel = nullptr;
 
     struct WindRow

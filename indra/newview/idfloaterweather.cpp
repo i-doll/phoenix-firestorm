@@ -47,7 +47,9 @@ namespace
     const char* const WIND_ROWS[] = { "wind_check", "follow_check", "wind_north_label", "wind_dial",
                                       "wind_summary", "lulls_slider", "lulls_word", "gusts_slider",
                                       "gusts_word", "from_slider", "thunder_label", "thunder_check",
-                                      "thunder_frequency_slider", "thunder_frequency_word", "thunder_snow_note" };
+                                      "thunder_frequency_slider", "thunder_frequency_word", "thunder_snow_note",
+                                      "aurora_label", "aurora_check", "aurora_intensity_slider", "aurora_intensity_word", "aurora_north_label", "aurora_dial",
+                                      "aurora_direction_word", "aurora_height_slider", "aurora_height_word", "aurora_colours_label", "aurora_colours_combo", "aurora_note" };
 
     F32 snapDirection(F32 degrees)
     {
@@ -114,6 +116,14 @@ bool IDFloaterWeather::postBuild()
     mThunderFrequencySlider = getChild<LLSliderCtrl>("thunder_frequency_slider");
     mThunderFrequencyWord = getChild<LLTextBox>("thunder_frequency_word");
     mThunderSnowNote = getChild<LLTextBox>("thunder_snow_note");
+    mAuroraCheck = getChild<LLCheckBoxCtrl>("aurora_check");
+    mAuroraIntensitySlider = getChild<LLSliderCtrl>("aurora_intensity_slider");
+    mAuroraIntensityWord = getChild<LLTextBox>("aurora_intensity_word");
+    mAuroraDial = getChild<IDCloudCompassDial>("aurora_dial");
+    mAuroraDirectionWord = getChild<LLTextBox>("aurora_direction_word");
+    mAuroraHeightSlider = getChild<LLSliderCtrl>("aurora_height_slider");
+    mAuroraHeightWord = getChild<LLTextBox>("aurora_height_word");
+    mAuroraColoursCombo = getChild<LLComboBox>("aurora_colours_combo");
     mWeatherPanel = getChild<LLPanel>("weather_panel");
 
     mPanelHeight = mWeatherPanel->getRect().getHeight();
@@ -252,6 +262,30 @@ bool IDFloaterWeather::postBuild()
         editFloat(llclamp(mThunderFrequencySlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mThunderFrequency);
     });
 
+    mAuroraCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mAuroraCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mAurora = on; });
+    });
+    mAuroraIntensitySlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mAuroraIntensitySlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mAuroraIntensity);
+    });
+    mAuroraDial->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const F32 v = snapDirection(static_cast<F32>(mAuroraDial->getValue().asReal()));
+        editFloat(v, &IDWeatherSettings::mAuroraHeading);
+    });
+    mAuroraHeightSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mAuroraHeightSlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mAuroraHeight);
+    });
+    mAuroraColoursCombo->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const S32 index = llclamp(mAuroraColoursCombo->getCurrentIndex(), 0, 3);
+        edit([index](IDWeatherSettings& s) { s.mAuroraColours = static_cast<IDAuroraColours>(index); });
+    });
+
     mStateConnection = IDWeather::instance().mChanged.connect([this]() { refreshFromState(); });
 
     refreshSaved();
@@ -363,6 +397,15 @@ void IDFloaterWeather::refreshFromState()
     mThunderFrequencyWord->setText(thunderWord(s.mThunderFrequency));
     mThunderSnowNote->setVisible(mSnowing);
 
+    mAuroraCheck->setValue(s.mAurora);
+    mAuroraIntensitySlider->setValue(s.mAuroraIntensity);
+    mAuroraIntensityWord->setText(llformat("%d %%", static_cast<S32>(std::lround(s.mAuroraIntensity * 100.f))));
+    mAuroraDial->setValue(s.mAuroraHeading);
+    mAuroraDirectionWord->setText(compassPoint(s.mAuroraHeading));
+    mAuroraHeightSlider->setValue(s.mAuroraHeight);
+    mAuroraHeightWord->setText(llformat("%d %%", static_cast<S32>(std::lround(s.mAuroraHeight * 100.f))));
+    mAuroraColoursCombo->setCurrentByIndex(static_cast<S32>(s.mAuroraColours));
+
     mSnowSizeSlider->setVisible(mSnowing);
     mSnowSizeWord->setVisible(mSnowing);
     mThicknessSlider->setVisible(!mSnowing);
@@ -426,6 +469,12 @@ void IDFloaterWeather::updateEnabled()
     mThunderCheck->setEnabled(thunderCard);
     mThunderFrequencySlider->setEnabled(thunderCard && s.mThunder);
     mFillSnowBtn->setEnabled(settles && s.mEnabled);
+    mAuroraCheck->setEnabled(editable);
+    const bool aurora = editable && s.mAurora;
+    mAuroraIntensitySlider->setEnabled(aurora);
+    mAuroraDial->setEnabled(aurora);
+    mAuroraHeightSlider->setEnabled(aurora);
+    mAuroraColoursCombo->setEnabled(aurora);
 }
 
 void IDFloaterWeather::layoutGround()
