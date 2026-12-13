@@ -15,10 +15,12 @@
 #include "v3color.h"
 #include "v3math.h"
 #include "v4color.h"
+#include "v4math.h"
 
 #include <boost/signals2.hpp>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 enum class IDPrecipitation : U8 { Rain, Snow };
@@ -152,6 +154,73 @@ struct IDWeatherWind
     void advance(F32 dt, F32 lo, F32 hi, const LLVector2* chosen_heading, const LLVector2& region_wind);
 };
 
+struct IDBoltSegment
+{
+    LLVector3 mA, mB;
+    LLColor4 mCore, mHalo;
+    F32 mWidth = 0.f;
+    F32 mCoreAlpha = 0.f, mHaloAlpha = 0.f;
+    F32 mCoreGlow = 0.f, mHaloGlow = 0.f;
+};
+
+struct IDThunderClap
+{
+    U32 mClip = 0;
+    F32 mGain = 0.f;
+    F32 mMuffle = 0.f;
+    LLVector2 mFrom;
+};
+
+class IDThunder
+{
+public:
+    IDThunder();
+    void update(F64 now, bool enabled, F32 rain, F32 frequency);
+    F32 flash() const { return mFlash; }
+    LLVector3 flashAt() const { return mFlashAt; }
+    void bolts(F64 now, const LLVector3& eye_agent, F32 ground_z, F32 reach, std::vector<IDBoltSegment>& out) const;
+    void takeDue(F64 now, std::vector<IDThunderClap>& out);
+    bool rumbling(F64 now) const;
+    void strikeAt(F64 now, F32 distance);
+
+private:
+    struct Segment
+    {
+        LLVector3 mA, mB;
+        F32 mWeight;
+        bool mFork;
+    };
+    struct Flash
+    {
+        F64 mAt;
+        F32 mLeader;
+        std::vector<std::pair<F32, F32>> mStrokes;
+        std::vector<Segment> mBolt;
+        LLVector2 mFrom;
+        F32 mDistance;
+    };
+    struct Pending
+    {
+        F64 mAt;
+        IDThunderClap mClap;
+    };
+
+    F32 rand();
+    F32 signed1();
+    std::vector<LLVector3> jagged(const LLVector3& a, const LLVector3& b, U32 depth, F32 rough);
+    void buildBolt(std::vector<Segment>& out);
+    void strike(F64 now, F32 distance);
+
+    U64 mSeed;
+    bool mScheduled = false;
+    F64 mNext = 0.0;
+    bool mWasActive = false;
+    std::vector<Flash> mFlashes;
+    std::vector<Pending> mClaps;
+    F32 mFlash = 0.f;
+    LLVector3 mFlashAt{ 1.f, 0.f, 0.3f };
+};
+
 class IDWeather : public LLSingleton<IDWeather>
 {
     LLSINGLETON(IDWeather);
@@ -175,6 +244,8 @@ public:
     U32 groundEpoch() const { return mGroundEpoch; }
     IDWeatherTrail& trail() { return mTrail; }
     const IDWeatherTrail& trail() const { return mTrail; }
+    const IDThunder& thunder() const { return mThunder; }
+    LLVector4 lightningLight() const { return mLightningLight; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -200,6 +271,8 @@ private:
     bool mTeleporting = false;
     U64 mTeleportFrom = 0;
     F32 mWindScale = 1.f;
+    IDThunder mThunder;
+    LLVector4 mLightningLight{ 0.f, 0.f, 0.f, 0.f };
 };
 
 #endif // ID_WEATHER_H

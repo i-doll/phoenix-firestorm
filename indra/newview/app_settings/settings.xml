@@ -36871,6 +36871,17 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Value</key>
     <integer>0</integer>
   </map>
+  <key>IDWeatherThunderStrike</key>
+  <map>
+    <key>Comment</key>
+    <string>Strike lightning once at this distance in metres, for testing. Resets to 0.</string>
+    <key>Persist</key>
+    <integer>0</integer>
+    <key>Type</key>
+    <string>F32</string>
+    <key>Value</key>
+    <real>0.0</real>
+  </map>
   <key>IDMouselookRequireAltForDrag</key>
   <map>
     <key>Comment</key>

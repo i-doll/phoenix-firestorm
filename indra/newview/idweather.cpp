@@ -17,6 +17,7 @@
 #include "llframetimer.h"
 #include "lldir.h"
 #include "lldiriterator.h"
+#include "llenvironment.h"
 #include "llfile.h"
 #include "llsdserialize.h"
 #include "llviewercontrol.h"
@@ -24,6 +25,7 @@
 #include "rlvactions.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace
@@ -695,6 +697,336 @@ LLColor4 idWeatherLinearTint(const LLColor3& srgb, F32 opacity)
 
 namespace
 {
+    constexpr F32 THUNDER_MIN_RAIN = 0.4f;
+    constexpr F32 THUNDER_NEAREST = 300.f;
+    constexpr F32 THUNDER_FARTHEST = 6000.f;
+    constexpr F32 BOLT_FARTHEST = 4500.f;
+    constexpr F32 SHORTEST_WAIT = 2.f;
+    constexpr F32 LONGEST_WAIT = 480.f;
+    constexpr F32 SOUND_SPEED = 343.f;
+    constexpr F32 CRACK_FARTHEST = 700.f;
+    constexpr F32 CRACK_MUFFLE = 0.25f;
+    constexpr F64 FLASH_LIFE = 1.5;
+
+    F32 thunderMeanInterval(F32 rain, F32 frequency)
+    {
+        const F32 t = llclamp((rain - THUNDER_MIN_RAIN) / (1.f - THUNDER_MIN_RAIN), 0.f, 1.f);
+        const F32 f = llclamp(frequency, 0.f, 1.f);
+        return 70.f * std::pow(10.f / 70.f, t) * std::pow(4.f, 1.f - 2.f * f);
+    }
+
+    U32 thunderClipFor(F32 d, F32 r)
+    {
+        if (d < CRACK_FARTHEST)
+        {
+            return std::min(static_cast<U32>(r * 2.99f), 2u);
+        }
+        if (d < 3000.f)
+        {
+            return r < 0.8f ? 3u : 4u;
+        }
+        return r < 0.6f ? 4u : 3u;
+    }
+
+    LLColor4 boltTint(const U8 (&near_srgb)[3], const U8 (&far_srgb)[3], F32 air)
+    {
+        F32 c[3];
+        for (S32 i = 0; i < 3; ++i)
+        {
+            const F32 a = near_srgb[i];
+            const F32 b = far_srgb[i];
+            c[i] = srgbToLinear(std::floor(b + (a - b) * air) / 255.f);
+        }
+        return LLColor4(c[0], c[1], c[2], 1.f);
+    }
+}
+
+IDThunder::IDThunder()
+{
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    mSeed = (ns > 0 ? static_cast<U64>(ns) : 0x9e3779b9ull) | 1ull;
+}
+
+F32 IDThunder::rand()
+{
+    mSeed ^= mSeed << 13;
+    mSeed ^= mSeed >> 7;
+    mSeed ^= mSeed << 17;
+    return static_cast<F32>(mSeed >> 40) / static_cast<F32>(1u << 24);
+}
+
+F32 IDThunder::signed1()
+{
+    return rand() * 2.f - 1.f;
+}
+
+std::vector<LLVector3> IDThunder::jagged(const LLVector3& a, const LLVector3& b, U32 depth, F32 rough)
+{
+    std::vector<LLVector3> pts{ a, b };
+    std::vector<LLVector3> next;
+    for (U32 d = 0; d < depth; ++d)
+    {
+        next.clear();
+        next.reserve(pts.size() * 2);
+        for (size_t i = 0; i + 1 < pts.size(); ++i)
+        {
+            const LLVector3& p = pts[i];
+            const LLVector3& q = pts[i + 1];
+            const F32 len = dist_vec(p, q);
+            const F32 x = signed1();
+            const F32 y = signed1() * 0.6f;
+            const F32 z = signed1() * 0.25f;
+            next.push_back(p);
+            next.push_back((p + q) * 0.5f + LLVector3(x, y, z) * (len * rough));
+        }
+        next.push_back(pts.back());
+        pts.swap(next);
+    }
+    return pts;
+}
+
+void IDThunder::buildBolt(std::vector<Segment>& out)
+{
+    const F32 tx = signed1() * 150.f;
+    const F32 ty = signed1() * 100.f;
+    const F32 tz = 1200.f + rand() * 800.f;
+    const LLVector3 top(tx, ty, tz);
+    const LLVector3 ground(signed1() * 200.f, 0.f, 0.f);
+    const std::vector<LLVector3> channel = jagged(top, ground, 6, 0.22f);
+    for (size_t i = 0; i + 1 < channel.size(); ++i)
+    {
+        out.push_back({ channel[i], channel[i + 1], 1.f, false });
+    }
+    const S32 forks = 2 + static_cast<S32>(rand() * 3.99f);
+    for (S32 n = 0; n < forks; ++n)
+    {
+        const size_t i = static_cast<size_t>(rand() * static_cast<F32>(channel.size()) * 0.66f);
+        const LLVector3 start = channel[std::min(i, channel.size() - 1)];
+        const F32 length = tz * (0.15f + rand() * 0.3f);
+        const F32 ox = signed1();
+        const F32 oy = signed1() * 0.5f;
+        const F32 oz = -(0.8f + rand() * 0.8f);
+        LLVector3 dir(ox, oy, oz);
+        dir.normalize();
+        LLVector3 end = start + dir * length;
+        end.mV[VZ] = std::max(end.mV[VZ], 0.f);
+        const std::vector<LLVector3> path = jagged(start, end, 4, 0.25f);
+        const F32 last = static_cast<F32>(path.size() - 1);
+        for (size_t k = 0; k + 1 < path.size(); ++k)
+        {
+            out.push_back({ path[k], path[k + 1], 0.55f * (1.f - 0.7f * static_cast<F32>(k) / last), true });
+        }
+    }
+}
+
+void IDThunder::strike(F64 now, F32 d)
+{
+    const F32 angle = rand() * F_TWO_PI;
+    Flash f;
+    f.mAt = now;
+    f.mFrom.set(std::cos(angle), std::sin(angle));
+    f.mDistance = d;
+    const F32 bright = llclamp(1400.f / (400.f + d), 0.15f, 1.6f);
+    const S32 n = 2 + static_cast<S32>(rand() * 2.99f);
+    f.mLeader = 0.05f + rand() * 0.07f;
+    F32 t = f.mLeader;
+    for (S32 i = 0; i < n; ++i)
+    {
+        const F32 amp = i == 0 ? 1.f : 0.4f + rand() * 0.6f;
+        f.mStrokes.emplace_back(t, amp * bright);
+        t += 0.04f + rand() * 0.14f;
+    }
+    if (d <= BOLT_FARTHEST && rand() < 0.85f)
+    {
+        buildBolt(f.mBolt);
+    }
+
+    Pending p;
+    p.mAt = now + d / SOUND_SPEED;
+    p.mClap.mClip = thunderClipFor(d, rand());
+    p.mClap.mGain = llclamp(1500.f / (500.f + d), 0.12f, 1.f);
+    p.mClap.mMuffle = llclamp((d - 800.f) / 5000.f, 0.f, 0.7f);
+    if (p.mClap.mClip <= 2)
+    {
+        p.mClap.mMuffle = std::max(p.mClap.mMuffle, CRACK_MUFFLE);
+    }
+    p.mClap.mFrom = f.mFrom;
+    mClaps.push_back(p);
+    mFlashes.push_back(std::move(f));
+}
+
+void IDThunder::strikeAt(F64 now, F32 distance)
+{
+    strike(now, llclamp(distance, THUNDER_NEAREST, THUNDER_FARTHEST));
+}
+
+void IDThunder::update(F64 now, bool enabled, F32 rain, F32 frequency)
+{
+    const bool active = enabled && rain >= THUNDER_MIN_RAIN;
+    if (!active)
+    {
+        mScheduled = false;
+    }
+    else if (!mScheduled)
+    {
+        F32 wait = -std::log(std::max(rand(), 1e-4f)) * thunderMeanInterval(rain, frequency);
+        if (!mWasActive)
+        {
+            wait = std::min(wait, 3.f + rand() * 5.f);
+        }
+        mNext = now + llclamp(wait, SHORTEST_WAIT, LONGEST_WAIT);
+        mScheduled = true;
+    }
+    else if (now >= mNext)
+    {
+        mScheduled = false;
+        strike(now, THUNDER_NEAREST * std::pow(THUNDER_FARTHEST / THUNDER_NEAREST, rand()));
+    }
+    mWasActive = active;
+
+    mFlashes.erase(std::remove_if(mFlashes.begin(), mFlashes.end(),
+                                  [now](const Flash& f) { return now - f.mAt > FLASH_LIFE; }),
+                   mFlashes.end());
+    F32 flash = 0.f;
+    F32 brightest = 0.f;
+    for (const Flash& f : mFlashes)
+    {
+        const F32 t = static_cast<F32>(std::max(now - f.mAt, 0.0));
+        F32 lit = 0.f;
+        for (const auto& [at, amp] : f.mStrokes)
+        {
+            if (t >= at)
+            {
+                const F32 k = t - at;
+                lit += amp * (std::exp(-k / 0.06f) + 0.25f * std::exp(-k / 0.4f));
+            }
+        }
+        if (lit > brightest)
+        {
+            brightest = lit;
+            const F32 height = std::sin(std::atan(1500.f / std::max(f.mDistance, 1.f)));
+            mFlashAt.set(f.mFrom.mV[VX], f.mFrom.mV[VY], height);
+        }
+        flash += lit;
+    }
+    mFlash = flash;
+}
+
+void IDThunder::takeDue(F64 now, std::vector<IDThunderClap>& out)
+{
+    auto later = std::stable_partition(mClaps.begin(), mClaps.end(), [now](const Pending& p) { return now >= p.mAt; });
+    for (auto it = mClaps.begin(); it != later; ++it)
+    {
+        out.push_back(it->mClap);
+    }
+    mClaps.erase(mClaps.begin(), later);
+}
+
+bool IDThunder::rumbling(F64) const
+{
+    return !mClaps.empty();
+}
+
+void IDThunder::bolts(F64 now, const LLVector3& eye_agent, F32 ground_z, F32 reach, std::vector<IDBoltSegment>& out) const
+{
+    static const U8 CORE_NEAR[3] = { 240, 242, 255 };
+    static const U8 CORE_FAR[3] = { 185, 192, 225 };
+    static const U8 HALO_NEAR[3] = { 150, 160, 255 };
+    static const U8 HALO_FAR[3] = { 130, 138, 190 };
+
+    for (const Flash& f : mFlashes)
+    {
+        if (f.mBolt.empty())
+        {
+            continue;
+        }
+        const F32 t = static_cast<F32>(std::max(now - f.mAt, 0.0));
+        const F32 top = std::max(f.mBolt.front().mA.mV[VZ], 1.f);
+        const F32 amp0 = std::max(f.mStrokes.front().second, 1e-3f);
+        F32 channel = 0.f;
+        F32 fork = 0.f;
+        for (size_t i = 0; i < f.mStrokes.size(); ++i)
+        {
+            const auto& [at, amp] = f.mStrokes[i];
+            if (t >= at)
+            {
+                const F32 k = t - at;
+                const F32 lit = (amp / amp0) * (std::exp(-k / 0.045f) + 0.15f * std::exp(-k / 0.25f));
+                channel += lit;
+                if (i == 0)
+                {
+                    fork += lit;
+                }
+            }
+        }
+        const bool leading = t < f.mLeader;
+        if (!leading && channel < 0.02f)
+        {
+            continue;
+        }
+
+        const LLVector2& from = f.mFrom;
+        const LLVector2 across(-from.mV[VY], from.mV[VX]);
+        const LLVector3 base(eye_agent.mV[VX] + from.mV[VX] * f.mDistance,
+                             eye_agent.mV[VY] + from.mV[VY] * f.mDistance, ground_z);
+        auto world = [&](const LLVector3& p)
+        {
+            return base + LLVector3(across.mV[VX] * p.mV[VX] + from.mV[VX] * p.mV[VY],
+                                    across.mV[VY] * p.mV[VX] + from.mV[VY] * p.mV[VY], p.mV[VZ]);
+        };
+        F32 farthest = 1.f;
+        for (const Segment& s : f.mBolt)
+        {
+            farthest = std::max(farthest, std::max(dist_vec(world(s.mA), eye_agent), dist_vec(world(s.mB), eye_agent)));
+        }
+        const F32 scale = std::min(reach * 0.97f / farthest, 1.f);
+        auto place = [&](const LLVector3& p) { return eye_agent + (world(p) - eye_agent) * scale; };
+
+        const F32 air = std::exp(-f.mDistance / 3500.f);
+        const F32 dim = 0.35f + 0.65f * air;
+        const LLColor4 core = boltTint(CORE_NEAR, CORE_FAR, air);
+        const LLColor4 halo = boltTint(HALO_NEAR, HALO_FAR, air);
+        const F32 width = (2.f + f.mDistance * 0.0025f) * scale;
+
+        for (const Segment& s : f.mBolt)
+        {
+            F32 lit;
+            if (leading)
+            {
+                const F32 reached = f.mLeader * (top - std::min(s.mA.mV[VZ], s.mB.mV[VZ])) / top;
+                lit = t < reached ? 0.f : 0.25f;
+            }
+            else
+            {
+                lit = s.mFork ? fork : channel;
+            }
+            lit *= s.mWeight * dim;
+            if (lit < 0.02f)
+            {
+                continue;
+            }
+            const LLVector3 a = place(s.mA);
+            const LLVector3 b = place(s.mB);
+            const LLVector3 half = (b - a) * 0.54f;
+            const LLVector3 mid = (a + b) * 0.5f;
+            IDBoltSegment seg;
+            seg.mA = mid - half;
+            seg.mB = mid + half;
+            seg.mCore = core;
+            seg.mHalo = halo;
+            seg.mWidth = width * std::max(s.mWeight, 0.35f);
+            seg.mCoreAlpha = std::min(lit, 1.f);
+            seg.mHaloAlpha = std::min(lit, 1.f) * 90.f / 255.f;
+            seg.mCoreGlow = 2.f * lit;
+            seg.mHaloGlow = 0.5f * lit;
+            out.push_back(seg);
+        }
+    }
+}
+
+namespace
+{
     constexpr F32 WET_DRY = 0.02f;
     constexpr F32 WET_SNAP = 8.f;
     constexpr F32 SOAK_SECS = 8.f;
@@ -887,6 +1219,33 @@ void IDWeather::update()
         look.mShare = rainShare(e.mQuality);
         look.mQuality = static_cast<S32>(e.mQuality);
         mRainClock += std::min(std::max(dt, 0.f), 0.25f);
+    }
+
+    {
+        static LLCachedControl<F32> debug_strike(gSavedSettings, "IDWeatherThunderStrike", 0.f);
+        if (debug_strike() > 0.f)
+        {
+            mThunder.strikeAt(now, debug_strike());
+            gSavedSettings.setF32("IDWeatherThunderStrike", 0.f);
+        }
+        const IDWeatherSettings& e = inEffect();
+        mThunder.update(now, e.mThunder, mRainLook.mRain, e.mThunderFrequency);
+
+        F32 k = 0.f;
+        const F32 flash = mThunder.flash();
+        if (!mFrozen && flash > 0.001f)
+        {
+            F32 lum = 0.f;
+            if (const LLSettingsSky::ptr_t sky = LLEnvironment::instance().getCurrentSky())
+            {
+                const LLColor3 amb = linearColor3(sky->getTotalAmbient());
+                lum = 0.2126f * amb.mV[VRED] + 0.7152f * amb.mV[VGREEN] + 0.0722f * amb.mV[VBLUE];
+            }
+            const F32 t = llclamp((lum - 0.05f) / 0.35f, 0.f, 1.f);
+            const F32 dark = 1.f - t * t * (3.f - 2.f * t);
+            k = flash * (0.25f + 1.75f * dark);
+        }
+        mLightningLight = LLVector4(mThunder.flashAt(), k);
     }
 
     cleanOnArrival();
