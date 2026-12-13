@@ -1160,6 +1160,11 @@ void IDWeatherRender::updateWet()
     static LLStaticHashedString s_step("id_wet_step");
     static LLStaticHashedString s_cover("id_wet_cover");
 
+    if (snowWanted())
+    {
+        prepareSnowTextures();
+    }
+
     const F64 now = LLFrameTimer::getElapsedSeconds();
     updateGround(now);
     if (!wetWanted())
@@ -1499,7 +1504,7 @@ void IDWeatherRender::releaseGround()
 
 struct IDSnowTextureJob
 {
-    static constexpr size_t COUNT = 3;
+    static constexpr size_t COUNT = IDWeatherRender::SNOW_TEXTURES;
     std::string mPaths[COUNT];
     std::vector<U8> mPixels[COUNT];
     S32 mWidth[COUNT] = {};
@@ -1581,11 +1586,11 @@ bool IDWeatherRender::snowWanted() const
            (weather.rainWet().mSnowRate > 0.f || weather.snowLying());
 }
 
-bool IDWeatherRender::snowTexturesReady()
+void IDWeatherRender::prepareSnowTextures()
 {
-    if (mSnowTexReady)
+    if (mSnowTexReady || gIDHeadless)
     {
-        return true;
+        return;
     }
 
     if (!mSnowJob)
@@ -1613,15 +1618,16 @@ bool IDWeatherRender::snowTexturesReady()
             for (size_t i = 0; i < IDSnowTextureJob::COUNT; ++i)
             {
                 mSnowTex[i] = uploadSnowTexture(SNOW_STAND_IN[i], 1, 1, false);
+                mSnowMipped[i] = false;
             }
             mSnowTexReady = true;
         }
-        return mSnowTexReady;
+        return;
     }
 
     if (!mSnowJob->mDone.load(std::memory_order_acquire))
     {
-        return false;
+        return;
     }
 
     std::shared_ptr<IDSnowTextureJob> job = std::move(mSnowJob);
@@ -1630,20 +1636,21 @@ bool IDWeatherRender::snowTexturesReady()
         if (job->mOk[i])
         {
             mSnowTex[i] = uploadSnowTexture(job->mPixels[i].data(), job->mWidth[i], job->mHeight[i], true);
+            mSnowMipped[i] = true;
         }
         else
         {
             LL_WARNS("IDWeather") << "Could not load " << job->mPaths[i] << "; snow draws without that detail" << LL_ENDL;
             mSnowTex[i] = uploadSnowTexture(SNOW_STAND_IN[i], 1, 1, false);
+                mSnowMipped[i] = false;
         }
     }
     mSnowTexReady = true;
-    return true;
 }
 
 bool IDWeatherRender::bindSnowTextures(LLGLSLShader& shader)
 {
-    if (gIDHeadless || !snowTexturesReady())
+    if (gIDHeadless || !mSnowTexReady)
     {
         return false;
     }
@@ -1655,7 +1662,7 @@ bool IDWeatherRender::bindSnowTextures(LLGLSLShader& shader)
         const S32 channel = shader.enableTexture(slots[i], LLTexUnit::TT_TEXTURE);
         if (channel > -1)
         {
-            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mSnowTex[i], true);
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mSnowTex[i], mSnowMipped[i]);
         }
     }
     return true;
@@ -1678,6 +1685,10 @@ void IDWeatherRender::releaseSnowTextures()
             LLImageGL::deleteTextures(1, &name);
             name = 0;
         }
+    }
+    for (bool& mipped : mSnowMipped)
+    {
+        mipped = false;
     }
     mSnowTexReady = false;
 }

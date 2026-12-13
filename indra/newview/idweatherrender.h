@@ -21,13 +21,12 @@
 
 class LLGLSLShader;
 class LLPipeline;
+struct IDSnowTextureJob;
 
 // What is under cover near the camera: a top-down render of the topmost surface over a square around
 // the camera, world anchored and snapped to whole texels, kept in an R32F target. Drawn again when the
 // camera leaves the drawn centre by SHELTER_MARGIN_M, the quality or region changes, or a check every
 // few seconds finds the geometry changed. Never for probes, mirrors or snapshots, and no readbacks.
-struct IDSnowTextureJob;
-
 class IDWeatherRender : public LLSingleton<IDWeatherRender>
 {
     LLSINGLETON_EMPTY_CTOR(IDWeatherRender);
@@ -70,16 +69,14 @@ public:
     // falling it still sets the liquid amount, to 0, which turns them off. True when it bound the shelter map.
     bool bindWaterRain(LLGLSLShader& shader);
 
-    // The lying snow's detail textures: the height and normal, the colour and roughness, and the rougher snow's
-    // normal and height. snowWanted() is the first need that loads them. bindSnowTextures() decodes them off
-    // the main thread on first call and returns false until they are on the GPU; once true they stay for the session
-    // (a stand-in flat, white detail replaces any that fail to load), and unbindSnowTextures() releases the units.
+    // The lying snow's detail textures: prepareSnowTextures() loads them in the background, bindSnowTextures() binds them once ready.
+    static constexpr size_t SNOW_TEXTURES = 3;
     bool snowWanted() const;
+    void prepareSnowTextures();
     bool bindSnowTextures(LLGLSLShader& shader);
     void unbindSnowTextures(LLGLSLShader& shader);
 
 private:
-    bool snowTexturesReady();
     void releaseSnowTextures();
     bool wetWanted() const;
     bool groundWanted(F64 now) const;
@@ -131,7 +128,8 @@ private:
     F64 mWetFailedAt = -1.0;
 
     std::shared_ptr<IDSnowTextureJob> mSnowJob;
-    U32 mSnowTex[3] = { 0, 0, 0 };  // detail, colour and roughness, rough detail
+    U32 mSnowTex[SNOW_TEXTURES] = {};  // detail, colour and roughness, rough detail
+    bool mSnowMipped[SNOW_TEXTURES] = {};
     bool mSnowTexReady = false;
 
     LLRenderTarget mWetGBuffer[3];  // attachments 0-2 of the G-buffer, read while it is written
