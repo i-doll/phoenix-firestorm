@@ -1,0 +1,506 @@
+/**
+ * @file idweather.cpp
+ * @brief <ID> Weather settings model and preset files.
+ *
+ * Part of Five's custom Firestorm fork.
+ */
+
+#include "llviewerprecompiledheaders.h"
+
+#include "idweather.h"
+
+#include "lldir.h"
+#include "lldiriterator.h"
+#include "llfile.h"
+#include "llsdserialize.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+    const char* PRESET_DIR = "weather";
+    const S32   FORMAT_VERSION = 1;
+
+    const char* const PRECIPITATION_NAMES[] = { "rain", "snow" };
+    const char* const QUALITY_NAMES[]       = { "low", "medium", "high" };
+    const char* const AURORA_NAMES[]        = { "green", "violet", "red", "aurora" };
+    const char* const FOG_TIER_NAMES[]      = { "height", "volume", "volume_lights" };
+    const char* const DEBRIS_NAMES[]        = { "leaves", "sand", "paper", "embers", "motes" };
+    const char* const PRESET_NAMES[]        = { "Clear", "Blood rain", "Ash", "Acid rain", "Dust storm", "Autumn" };
+
+    F32 clampF(F32 v, F32 lo, F32 hi)
+    {
+        if (!std::isfinite(v))
+        {
+            return lo;
+        }
+        return std::min(std::max(v, lo), hi);
+    }
+
+    F32 wrapDegrees(F32 v)
+    {
+        F32 d = std::isfinite(v) ? std::fmod(v, 360.f) : 0.f;
+        if (d < 0.f)
+        {
+            d += 360.f;
+        }
+        return d >= 360.f ? 0.f : d;
+    }
+
+    template <typename E, size_t N>
+    const char* enumName(E e, const char* const (&names)[N])
+    {
+        const size_t i = static_cast<size_t>(e);
+        return i < N ? names[i] : names[0];
+    }
+
+    template <typename E, size_t N>
+    E enumFrom(const LLSD& v, const char* const (&names)[N], E fallback)
+    {
+        if (!v.isString())
+        {
+            return fallback;
+        }
+        const std::string s = v.asString();
+        for (size_t i = 0; i < N; ++i)
+        {
+            if (s == names[i])
+            {
+                return static_cast<E>(i);
+            }
+        }
+        return fallback;
+    }
+
+    LLSD colourToLLSD(const LLColor3& c)
+    {
+        LLSD a = LLSD::emptyArray();
+        a.append(c.mV[0]);
+        a.append(c.mV[1]);
+        a.append(c.mV[2]);
+        return a;
+    }
+
+    LLColor3 colourFrom(const LLSD& v, const LLColor3& fallback)
+    {
+        if (!v.isArray() || v.size() != 3)
+        {
+            return fallback;
+        }
+        LLColor3 c;
+        for (S32 i = 0; i < 3; ++i)
+        {
+            if (!v[i].isReal() && !v[i].isInteger())
+            {
+                return fallback;
+            }
+            c.mV[i] = clampF(static_cast<F32>(v[i].asReal()), 0.f, 1.f);
+        }
+        return c;
+    }
+
+    bool boolFrom(const LLSD& sd, const char* key, bool fallback)
+    {
+        return sd[key].isBoolean() ? sd[key].asBoolean() : fallback;
+    }
+
+    F32 floatFrom(const LLSD& sd, const char* key, F32 fallback, F32 lo, F32 hi)
+    {
+        const LLSD& v = sd[key];
+        if (!v.isReal() && !v.isInteger())
+        {
+            return clampF(fallback, lo, hi);
+        }
+        return clampF(static_cast<F32>(v.asReal()), lo, hi);
+    }
+
+    F32 degreesFrom(const LLSD& sd, const char* key, F32 fallback)
+    {
+        const LLSD& v = sd[key];
+        if (!v.isReal() && !v.isInteger())
+        {
+            return fallback;
+        }
+        return wrapDegrees(static_cast<F32>(v.asReal()));
+    }
+
+    std::string presetDir()
+    {
+        return gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, PRESET_DIR);
+    }
+
+    std::string tidyName(const std::string& raw)
+    {
+        std::string out;
+        for (char c : raw)
+        {
+            if (static_cast<unsigned char>(c) >= 0x20 && c != 0x7f)
+            {
+                out.push_back(c);
+            }
+        }
+        const size_t first = out.find_first_not_of(' ');
+        if (first == std::string::npos)
+        {
+            return std::string();
+        }
+        out = out.substr(first, out.find_last_not_of(' ') - first + 1);
+        return out;
+    }
+
+    bool validName(const std::string& name)
+    {
+        return !name.empty() && name == tidyName(name) && name.front() != '.'
+            && utf8str_to_wstring(name).size() <= IDWeatherPresets::NAME_LENGTH_MAX
+            && name.find_first_of("/\\:*?\"<>|") == std::string::npos;
+    }
+
+    std::string presetPath(const std::string& name)
+    {
+        return gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, PRESET_DIR, name + ".xml");
+    }
+
+    bool ensureDir()
+    {
+        const std::string dir = presetDir();
+        if (LLFile::isdir(dir))
+        {
+            return true;
+        }
+        LLFile::mkdir(dir);
+        return LLFile::isdir(dir);
+    }
+
+    void keepOwn(IDWeatherSettings& s, const IDWeatherSettings& own)
+    {
+        s.mQuality = own.mQuality;
+        s.mPuddleDistance = own.mPuddleDistance;
+        s.mSnowDistance = own.mSnowDistance;
+        s.mSnowFootprintsReach = own.mSnowFootprintsReach;
+        s.mSnowDeep = own.mSnowDeep;
+        s.mSnowDeepReach = own.mSnowDeepReach;
+        s.mFogTier = own.mFogTier;
+    }
+}
+
+const char* idWeatherPresetName(IDWeatherPreset p)
+{
+    return enumName(p, PRESET_NAMES);
+}
+
+IDWeatherSettings idWeatherInEffect(const IDWeatherSettings& s)
+{
+    IDWeatherSettings w = s;
+    if (!(w.mEnabled && w.mPrecipitationOn))
+    {
+        w.mAmount = 0.f;
+        w.mThunder = false;
+    }
+    if (!(w.mEnabled && w.mWindOn))
+    {
+        w.mWindMin = 0.f;
+        w.mWindMax = 0.f;
+    }
+    if (!w.mEnabled)
+    {
+        w.mAurora = false;
+        w.mFogOn = false;
+        w.mDebrisOn = false;
+        w.mTumbleweeds = false;
+    }
+    return w;
+}
+
+void idWeatherApplyPreset(IDWeatherSettings& s, IDWeatherPreset p)
+{
+    const IDWeatherSettings clear;
+    s.mRainTint = clear.mRainTint;
+    s.mRainOpacity = clear.mRainOpacity;
+    s.mLiquidThickness = clear.mLiquidThickness;
+    s.mSnowTint = clear.mSnowTint;
+    s.mSnowOpacity = clear.mSnowOpacity;
+    s.mSnowSize = clear.mSnowSize;
+    s.mPuddles = clear.mPuddles;
+    s.mFallSpeed = clear.mFallSpeed;
+    s.mFlutter = clear.mFlutter;
+    s.mFallMelts = clear.mFallMelts;
+    s.mFogOn = clear.mFogOn;
+    s.mFogFollowsFall = clear.mFogFollowsFall;
+    s.mFogFollowSky = clear.mFogFollowSky;
+    s.mFogColour = clear.mFogColour;
+    s.mFogDensity = clear.mFogDensity;
+    s.mFogHeight = clear.mFogHeight;
+    s.mFogDrift = clear.mFogDrift;
+    s.mWindMin = clear.mWindMin;
+    s.mWindMax = clear.mWindMax;
+    s.mDebrisOn = clear.mDebrisOn;
+    s.mDebrisKind = clear.mDebrisKind;
+    s.mDebrisDensity = clear.mDebrisDensity;
+    s.mDebrisStream = clear.mDebrisStream;
+    s.mTumbleweeds = clear.mTumbleweeds;
+    if (p == IDWeatherPreset::Clear)
+    {
+        return;
+    }
+    s.mEnabled = true;
+    switch (p)
+    {
+        case IDWeatherPreset::Clear:
+            break;
+        case IDWeatherPreset::BloodRain:
+            s.mPrecipitationOn = true;
+            s.mPrecipitation = IDPrecipitation::Rain;
+            s.mRainTint = LLColor3(0.42f, 0.02f, 0.03f);
+            s.mRainOpacity = 1.3f;
+            s.mLiquidThickness = 0.9f;
+            s.mFogOn = true;
+            s.mFogFollowsFall = true;
+            s.mFogDensity = 0.25f;
+            break;
+        case IDWeatherPreset::Ash:
+            s.mPrecipitationOn = true;
+            s.mPrecipitation = IDPrecipitation::Snow;
+            s.mSnowTint = LLColor3(0.36f, 0.35f, 0.34f);
+            s.mSnowSize = 0.75f;
+            s.mPuddles = false;
+            s.mDebrisOn = true;
+            s.mDebrisKind = IDDebrisKind::Embers;
+            s.mDebrisDensity = 0.2f;
+            s.mFallSpeed = 0.6f;
+            s.mFlutter = 1.8f;
+            s.mFallMelts = false;
+            s.mFogOn = true;
+            s.mFogFollowsFall = true;
+            s.mFogDensity = 0.35f;
+            break;
+        case IDWeatherPreset::AcidRain:
+            s.mPrecipitationOn = true;
+            s.mPrecipitation = IDPrecipitation::Rain;
+            s.mRainTint = LLColor3(0.62f, 0.9f, 0.18f);
+            s.mRainOpacity = 1.2f;
+            s.mLiquidThickness = 0.35f;
+            s.mFogOn = true;
+            s.mFogFollowsFall = true;
+            s.mFogDensity = 0.3f;
+            break;
+        case IDWeatherPreset::DustStorm:
+            s.mPrecipitationOn = false;
+            s.mFogOn = true;
+            s.mFogFollowsFall = false;
+            s.mFogFollowSky = false;
+            s.mFogColour = LLColor3(0.78f, 0.62f, 0.42f);
+            s.mFogDensity = 0.75f;
+            s.mFogHeight = 20.f;
+            s.mFogDrift = 1.f;
+            s.mWindOn = true;
+            s.mWindMin = 0.45f;
+            s.mWindMax = 0.85f;
+            s.mDebrisOn = true;
+            s.mDebrisKind = IDDebrisKind::Sand;
+            s.mDebrisDensity = 0.8f;
+            s.mTumbleweeds = true;
+            break;
+        case IDWeatherPreset::Autumn:
+            s.mPrecipitationOn = false;
+            s.mFogFollowsFall = false;
+            s.mWindOn = true;
+            s.mWindMin = 0.12f;
+            s.mWindMax = 0.45f;
+            s.mDebrisOn = true;
+            s.mDebrisKind = IDDebrisKind::Leaves;
+            s.mDebrisDensity = 0.6f;
+            s.mTumbleweeds = false;
+            break;
+    }
+}
+
+LLSD toLLSD(const IDWeatherSettings& s)
+{
+    LLSD sd;
+    sd["version"] = FORMAT_VERSION;
+    sd["enabled"] = s.mEnabled;
+    sd["precipitation_on"] = s.mPrecipitationOn;
+    sd["precipitation"] = enumName(s.mPrecipitation, PRECIPITATION_NAMES);
+    sd["amount"] = s.mAmount;
+    sd["wind_on"] = s.mWindOn;
+    sd["wind_min"] = s.mWindMin;
+    sd["wind_max"] = s.mWindMax;
+    sd["wind_follow_region"] = s.mWindFollowRegion;
+    sd["wind_from"] = s.mWindFrom;
+    sd["puddles"] = s.mPuddles;
+    sd["puddle_distance"] = s.mPuddleDistance;
+    sd["thunder"] = s.mThunder;
+    sd["thunder_frequency"] = s.mThunderFrequency;
+    sd["snow_size"] = s.mSnowSize;
+    sd["snow_settles"] = s.mSnowSettles;
+    sd["snow_distance"] = s.mSnowDistance;
+    sd["snow_footprints"] = s.mSnowFootprints;
+    sd["snow_footprints_reach"] = s.mSnowFootprintsReach;
+    sd["snow_on_avatars"] = s.mSnowOnAvatars;
+    sd["ice"] = s.mIce;
+    sd["snow_deep"] = s.mSnowDeep;
+    sd["snow_deep_reach"] = s.mSnowDeepReach;
+    sd["aurora"] = s.mAurora;
+    sd["aurora_intensity"] = s.mAuroraIntensity;
+    sd["aurora_heading"] = s.mAuroraHeading;
+    sd["aurora_height"] = s.mAuroraHeight;
+    sd["aurora_colours"] = enumName(s.mAuroraColours, AURORA_NAMES);
+    sd["fog_on"] = s.mFogOn;
+    sd["fog_density"] = s.mFogDensity;
+    sd["fog_height"] = s.mFogHeight;
+    sd["fog_drift"] = s.mFogDrift;
+    sd["fog_follow_sky"] = s.mFogFollowSky;
+    sd["fog_colour"] = colourToLLSD(s.mFogColour);
+    sd["fog_from_sky"] = s.mFogFromSky;
+    sd["fog_tier"] = enumName(s.mFogTier, FOG_TIER_NAMES);
+    sd["fog_anisotropy"] = s.mFogAnisotropy;
+    sd["rain_tint"] = colourToLLSD(s.mRainTint);
+    sd["rain_opacity"] = s.mRainOpacity;
+    sd["liquid_thickness"] = s.mLiquidThickness;
+    sd["snow_tint"] = colourToLLSD(s.mSnowTint);
+    sd["snow_opacity"] = s.mSnowOpacity;
+    sd["fall_speed"] = s.mFallSpeed;
+    sd["flutter"] = s.mFlutter;
+    sd["fall_melts"] = s.mFallMelts;
+    sd["fog_follows_fall"] = s.mFogFollowsFall;
+    sd["debris_on"] = s.mDebrisOn;
+    sd["debris_kind"] = enumName(s.mDebrisKind, DEBRIS_NAMES);
+    sd["debris_density"] = s.mDebrisDensity;
+    sd["debris_stream"] = s.mDebrisStream;
+    sd["tumbleweeds"] = s.mTumbleweeds;
+    sd["quality"] = enumName(s.mQuality, QUALITY_NAMES);
+    return sd;
+}
+
+IDWeatherSettings fromLLSD(const LLSD& sd)
+{
+    IDWeatherSettings d;
+    if (!sd.isMap() || !sd.has("version") || sd["version"].asInteger() != FORMAT_VERSION)
+    {
+        return d;
+    }
+
+    IDWeatherSettings s;
+    s.mEnabled = boolFrom(sd, "enabled", d.mEnabled);
+    s.mPrecipitationOn = boolFrom(sd, "precipitation_on", d.mPrecipitationOn);
+    s.mPrecipitation = enumFrom(sd["precipitation"], PRECIPITATION_NAMES, d.mPrecipitation);
+    s.mAmount = floatFrom(sd, "amount", d.mAmount, 0.f, 1.f);
+    s.mWindOn = boolFrom(sd, "wind_on", d.mWindOn);
+    s.mWindMin = floatFrom(sd, "wind_min", d.mWindMin, 0.f, 1.f);
+    s.mWindMax = floatFrom(sd, "wind_max", d.mWindMax, 0.f, 1.f);
+    s.mWindFollowRegion = boolFrom(sd, "wind_follow_region", d.mWindFollowRegion);
+    s.mWindFrom = degreesFrom(sd, "wind_from", d.mWindFrom);
+    s.mPuddles = boolFrom(sd, "puddles", d.mPuddles);
+    s.mPuddleDistance = floatFrom(sd, "puddle_distance", d.mPuddleDistance, 10.f, 256.f);
+    s.mThunder = boolFrom(sd, "thunder", d.mThunder);
+    s.mThunderFrequency = floatFrom(sd, "thunder_frequency", d.mThunderFrequency, 0.f, 1.f);
+    s.mSnowSize = floatFrom(sd, "snow_size", d.mSnowSize, 0.f, 1.f);
+    s.mSnowSettles = boolFrom(sd, "snow_settles", d.mSnowSettles);
+    s.mSnowDistance = floatFrom(sd, "snow_distance", d.mSnowDistance, 20.f, 256.f);
+    s.mSnowFootprints = boolFrom(sd, "snow_footprints", d.mSnowFootprints);
+    s.mSnowFootprintsReach = floatFrom(sd, "snow_footprints_reach", d.mSnowFootprintsReach, 32.f, 64.f);
+    s.mSnowFootprintsReach = clampF(std::round(s.mSnowFootprintsReach / 8.f) * 8.f, 32.f, 64.f);
+    s.mSnowOnAvatars = boolFrom(sd, "snow_on_avatars", d.mSnowOnAvatars);
+    s.mIce = boolFrom(sd, "ice", d.mIce);
+    s.mSnowDeep = boolFrom(sd, "snow_deep", d.mSnowDeep);
+    s.mSnowDeepReach = floatFrom(sd, "snow_deep_reach", d.mSnowDeepReach, 10.f, 40.f);
+    s.mAurora = boolFrom(sd, "aurora", d.mAurora);
+    s.mAuroraIntensity = floatFrom(sd, "aurora_intensity", d.mAuroraIntensity, 0.f, 1.f);
+    s.mAuroraHeading = degreesFrom(sd, "aurora_heading", d.mAuroraHeading);
+    s.mAuroraHeight = floatFrom(sd, "aurora_height", d.mAuroraHeight, 0.f, 1.f);
+    s.mAuroraColours = enumFrom(sd["aurora_colours"], AURORA_NAMES, d.mAuroraColours);
+    s.mFogOn = boolFrom(sd, "fog_on", d.mFogOn);
+    s.mFogDensity = floatFrom(sd, "fog_density", d.mFogDensity, 0.f, 1.f);
+    s.mFogHeight = floatFrom(sd, "fog_height", d.mFogHeight, 1.f, 60.f);
+    s.mFogDrift = floatFrom(sd, "fog_drift", d.mFogDrift, 0.f, 1.f);
+    s.mFogFollowSky = boolFrom(sd, "fog_follow_sky", d.mFogFollowSky);
+    s.mFogColour = colourFrom(sd["fog_colour"], d.mFogColour);
+    s.mFogFromSky = boolFrom(sd, "fog_from_sky", d.mFogFromSky);
+    s.mFogTier = enumFrom(sd["fog_tier"], FOG_TIER_NAMES, d.mFogTier);
+    s.mFogAnisotropy = floatFrom(sd, "fog_anisotropy", d.mFogAnisotropy, 0.f, 0.9f);
+    s.mRainTint = colourFrom(sd["rain_tint"], d.mRainTint);
+    s.mRainOpacity = floatFrom(sd, "rain_opacity", d.mRainOpacity, 0.f, 2.f);
+    s.mLiquidThickness = floatFrom(sd, "liquid_thickness", d.mLiquidThickness, 0.f, 1.f);
+    s.mSnowTint = colourFrom(sd["snow_tint"], d.mSnowTint);
+    s.mSnowOpacity = floatFrom(sd, "snow_opacity", d.mSnowOpacity, 0.f, 2.f);
+    s.mFallSpeed = floatFrom(sd, "fall_speed", d.mFallSpeed, 0.3f, 1.5f);
+    s.mFlutter = floatFrom(sd, "flutter", d.mFlutter, 0.f, 3.f);
+    s.mFallMelts = boolFrom(sd, "fall_melts", d.mFallMelts);
+    s.mFogFollowsFall = boolFrom(sd, "fog_follows_fall", d.mFogFollowsFall);
+    s.mDebrisOn = boolFrom(sd, "debris_on", d.mDebrisOn);
+    s.mDebrisKind = enumFrom(sd["debris_kind"], DEBRIS_NAMES, d.mDebrisKind);
+    s.mDebrisDensity = floatFrom(sd, "debris_density", d.mDebrisDensity, 0.f, 1.f);
+    s.mDebrisStream = boolFrom(sd, "debris_stream", d.mDebrisStream);
+    s.mTumbleweeds = boolFrom(sd, "tumbleweeds", d.mTumbleweeds);
+    s.mQuality = enumFrom(sd["quality"], QUALITY_NAMES, d.mQuality);
+    return s;
+}
+
+std::vector<std::string> IDWeatherPresets::list()
+{
+    std::vector<std::string> names;
+    LLDirIterator iter(presetDir(), "*.xml");
+    std::string file;
+    while (iter.next(file))
+    {
+        names.push_back(gDirUtilp->getBaseFileName(file, true));
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+bool IDWeatherPresets::save(const std::string& raw_name, const IDWeatherSettings& s)
+{
+    const std::string name = tidyName(raw_name);
+    if (!validName(name) || !ensureDir())
+    {
+        return false;
+    }
+    if (!LLFile::isfile(presetPath(name)) && list().size() >= SAVED_MAX)
+    {
+        return false;
+    }
+
+    IDWeatherSettings w = s;
+    keepOwn(w, IDWeatherSettings());
+    w.mEnabled = true;
+
+    llofstream out(presetPath(name).c_str());
+    if (!out.is_open())
+    {
+        return false;
+    }
+    LLSDSerialize::toPrettyXML(toLLSD(w), out);
+    out.flush();
+    return out.good();
+}
+
+bool IDWeatherPresets::load(const std::string& name, IDWeatherSettings& inout)
+{
+    if (!validName(name))
+    {
+        return false;
+    }
+    llifstream in(presetPath(name).c_str());
+    if (!in.is_open())
+    {
+        return false;
+    }
+    LLSD sd;
+    if (LLSDSerialize::fromXML(sd, in) == LLSDParser::PARSE_FAILURE
+        || !sd.isMap() || sd["version"].asInteger() != FORMAT_VERSION)
+    {
+        return false;
+    }
+    IDWeatherSettings w = fromLLSD(sd);
+    keepOwn(w, inout);
+    w.mEnabled = true;
+    inout = w;
+    return true;
+}
+
+bool IDWeatherPresets::remove(const std::string& name)
+{
+    return validName(name) && LLFile::remove(presetPath(name)) == 0;
+}

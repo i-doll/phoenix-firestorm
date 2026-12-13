@@ -99,6 +99,7 @@ set(viewer_SOURCE_FILES
     idfloaterwornitems.cpp  # <ID> Another avatar's worn attachments
     idmcpserver.cpp  # <ID> Embedded MCP server
     idvolumetriccloudsettings.cpp  # <ID> Volumetric clouds: layer model and presets
+    idweather.cpp  # <ID> Weather: settings model and presets
     idvolumetricclouds.cpp  # <ID> Volumetric clouds: renderer
     idfloatervolumetricclouds.cpp  # <ID> Volumetric clouds: editor floater
     idmaterialtheme.cpp  # <ID:MaterialTheme> Material You colour table
@@ -1166,6 +1167,7 @@ set(viewer_HEADER_FILES
     idmcpserver.h  # <ID> Embedded MCP server
     idcloudnoise.h  # <ID> Volumetric clouds: noise and weather map generation
     idvolumetriccloudsettings.h  # <ID> Volumetric clouds: layer model and presets
+    idweather.h  # <ID> Weather: settings model and presets
     idvolumetricclouds.h  # <ID> Volumetric clouds: renderer
     idfloatervolumetricclouds.h  # <ID> Volumetric clouds: editor floater
     idmaterialpalette.h  # <ID:MaterialTheme> Material You palette generator
