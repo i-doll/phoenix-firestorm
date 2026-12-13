@@ -1,6 +1,6 @@
 /**
  * @file idweatherrender.h
- * @brief <ID> Weather rendering: the shelter map and its debug view.
+ * @brief <ID> Weather rendering: the shelter map and its debug view, and the falling rain and snow.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -8,11 +8,14 @@
 #ifndef ID_WEATHERRENDER_H
 #define ID_WEATHERRENDER_H
 
+#include "llpointer.h"
 #include "llrendertarget.h"
 #include "llsingleton.h"
+#include "llvertexbuffer.h"
 #include "v3dmath.h"
 
 class LLGLSLShader;
+class LLPipeline;
 
 // What is under cover near the camera: a top-down render of the topmost surface over a square around
 // the camera, world anchored and snapped to whole texels, kept in an R32F target. Drawn again when the
@@ -34,6 +37,12 @@ public:
     void renderShelterDebug(LLRenderTarget& target);
     void release();
 
+    // The drops and flakes near the camera, their splashes and the flakes that land, drawn over the lit
+    // scene. rainWanted() decides whether they run; releaseRain() frees the scene copy when they stop.
+    bool rainWanted() const;
+    void renderRain(LLPipeline& pipe);
+    void releaseRain();
+
 private:
     LLRenderTarget mMap;
     bool mValid = false;
@@ -47,6 +56,9 @@ private:
     F64 mLastCheck = -1.0;
     F64 mSettleUntil = -1.0;
     F64 mFailedAt = -1.0;
+
+    LLRenderTarget mRainScene;  // the lit scene, for the drops to bend
+    LLPointer<LLVertexBuffer> mRainVB;
 };
 
 #endif // ID_WEATHERRENDER_H

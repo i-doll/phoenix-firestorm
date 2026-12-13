@@ -323,6 +323,8 @@ extern LLGLSLShader         gIDCloudLightCacheProgram;
 // <ID:Weather>
 extern LLGLSLShader         gIDShelterProgram;
 extern LLGLSLShader         gIDShelterDebugProgram;
+extern LLGLSLShader         gIDRainProgram;
+extern LLGLSLShader         gIDRainSplashProgram;
 // </ID:Weather>
 extern LLGLSLShader         gExposureProgram;
 extern LLGLSLShader         gExposureProgramNoFade;

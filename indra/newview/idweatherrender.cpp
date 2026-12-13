@@ -1,6 +1,6 @@
 /**
  * @file idweatherrender.cpp
- * @brief <ID> Weather rendering: the shelter map and its debug view.
+ * @brief <ID> Weather rendering: the shelter map and its debug view, and the falling rain and snow.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -11,11 +11,15 @@
 
 #include "fsrender/core/fsframedata.h"
 #include "fsrender/core/fsframehooks.h"
+#include "fsrender/environment/fsaerialperspective.h"
+#include "fsrender/environment/fsfoginterior.h"
 #include "fsreversez.h"
 #include "idheadless.h"
 #include "idweather.h"
 #include "llagent.h"
 #include "lldrawable.h"
+#include "lldrawpoolalpha.h"
+#include "llenvironment.h"
 #include "llface.h"
 #include "llframetimer.h"
 #include "llgltfmaterial.h"
@@ -32,6 +36,7 @@
 #include "llviewerregion.h"
 #include "llviewershadermgr.h"
 #include "llviewertexture.h"
+#include "llvovolume.h"
 #include "llworld.h"
 #include "pipeline.h"
 
@@ -467,6 +472,7 @@ namespace
 
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_SHELTER("ID Weather Shelter");
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_SHELTER_DEBUG("ID Weather Shelter Debug");
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_RAIN("ID Weather Rain");
 
     bool shelter_active()
     {
@@ -491,6 +497,33 @@ namespace
                                                  }
                                              },
                                              &debug_active);
+
+    bool rain_active()
+    {
+        IDWeatherRender& render = IDWeatherRender::instance();
+        if (render.rainWanted())
+        {
+            return true;
+        }
+        render.releaseRain();
+        return false;
+    }
+
+    // After the FSR media mask, before its reactive mask
+    FSFrameHooks::Registration sRain(FSFramePoint::PostHDRScene, -50, "ID Weather Rain", FTM_ID_WEATHER_RAIN,
+                                     [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderRain(ctx.mPipe); }, &rain_active);
+
+    // The drops' lattices are fixed in the world, in cells of this size (a common multiple of the drop box's
+    // 44 m, the splashes' 36 m and the landed flakes' 24 m, and of the box's 30 m height)
+    constexpr F64 RAIN_LATTICE_XY = 1584.0;
+    constexpr F64 RAIN_LATTICE_Z = 30.0;
+    constexpr F64 RAIN_CLOCK_WRAP = 3600.0;
+    constexpr F64 RAIN_DRIFT_WRAP = 100000.0;
+    constexpr U32 RAIN_DROPS = 45000;
+    constexpr U32 RAIN_SPLASHES = 9000;
+    constexpr U32 SNOW_LANDED = 1200;
+    constexpr U32 RAIN_MAX_LIGHTS = 8;
+    constexpr F32 RAIN_LIGHT_FALLOFF = 0.5f;    // the stock deferred lights' fudge (DEFERRED_LIGHT_FALLOFF in pipeline.cpp)
 }
 
 bool IDWeatherRender::shelterWanted() const
@@ -696,4 +729,218 @@ void IDWeatherRender::release()
     mLastCheck = -1.0;
     mSettleUntil = -1.0;
     mFailedAt = -1.0;
+}
+
+bool IDWeatherRender::rainWanted() const
+{
+    return shelterWanted() && IDWeather::instance().rainLook().mFall > 0.f && gIDRainProgram.isComplete() &&
+           gIDRainSplashProgram.isComplete();
+}
+
+void IDWeatherRender::renderRain(LLPipeline& pipe)
+{
+    static LLStaticHashedString s_view_proj("id_rain_view_proj");
+    static LLStaticHashedString s_view("id_rain_view");
+    static LLStaticHashedString s_inv_proj("id_rain_inv_proj");
+    static LLStaticHashedString s_anchor("id_rain_anchor_agent");
+    static LLStaticHashedString s_cam("id_rain_cam");
+    static LLStaticHashedString s_screen("id_rain_screen");
+    static LLStaticHashedString s_cam_right("id_rain_cam_right");
+    static LLStaticHashedString s_cam_up("id_rain_cam_up");
+    static LLStaticHashedString s_water("id_rain_water");
+    static LLStaticHashedString s_underwater("id_rain_underwater");
+    static LLStaticHashedString s_wind("id_rain_wind");
+    static LLStaticHashedString s_look("id_rain_look");
+    static LLStaticHashedString s_tint_rain("id_rain_tint_rain");
+    static LLStaticHashedString s_tint_snow("id_rain_tint_snow");
+    static LLStaticHashedString s_style("id_rain_style");
+    static LLStaticHashedString s_soft("id_rain_soft");
+    static LLStaticHashedString s_light_pos("id_rain_light_pos");
+    static LLStaticHashedString s_light_col("id_rain_light_col");
+    static LLStaticHashedString s_light_count("id_rain_light_count");
+
+    const FSFrameData& frame = FSFrameData::get();
+    LLRenderTarget& screen = pipe.mRT->screen;
+    LLRenderTarget& deferred = pipe.mRT->deferredScreen;
+    if (!frame.mCameraTaken || !screen.isComplete() || !deferred.getDepth())
+    {
+        return;
+    }
+
+    const IDWeather& weather = IDWeather::instance();
+    const IDRainLook& look = weather.rainLook();
+    const F32 fall = llclamp(look.mFall, 0.f, 1.f);
+    const U32 drops = (U32)(fall * (F32)RAIN_DROPS * look.mShare);
+    const U32 places = (U32)(fall * (F32)(look.mSnowing ? SNOW_LANDED : RAIN_SPLASHES) * look.mShare);
+    if (drops == 0 && places == 0)
+    {
+        return;
+    }
+
+    if (mRainVB.isNull())
+    {
+        LLPointer<LLVertexBuffer> vb = new LLVertexBuffer(LLVertexBuffer::MAP_VERTEX);
+        LLStrider<LLVector3> pos;
+        if (!vb->allocateBuffer(6, 0) || !vb->getVertexStrider(pos))
+        {
+            LL_WARNS_ONCE("IDWeather") << "Rain: its vertex buffer could not be allocated, no rain falls" << LL_ENDL;
+            return;
+        }
+        for (U32 i = 0; i < 6; ++i)
+        {
+            *pos++ = LLVector3::zero;
+        }
+        vb->unmapBuffer();
+        mRainVB = vb;
+    }
+
+    const U32 width = screen.getWidth();
+    const U32 height = screen.getHeight();
+    if (!mRainScene.isComplete() || mRainScene.getWidth() != width || mRainScene.getHeight() != height)
+    {
+        mRainScene.release();
+        if (!mRainScene.allocate(width, height, GL_RGBA16F))
+        {
+            LL_WARNS_ONCE("IDWeather") << "Rain: the scene copy could not be allocated, no rain falls" << LL_ENDL;
+            mRainScene.release();
+            return;
+        }
+    }
+    mRainScene.copyContents(screen, 0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+    const glm::mat4& view = frame.mCamera.mView;
+    const glm::mat4 view_proj = FSReverseZ::rasterProjection(frame.mCamera.mProj) * view;
+    const glm::mat4 inv_proj = glm::inverse(FSReverseZ::depthProjection(frame.mCamera.mProj));
+    const glm::mat4 view_to_agent = glm::inverse(view);
+    const LLVector3 cam_agent(view_to_agent[3][0], view_to_agent[3][1], view_to_agent[3][2]);
+    const LLVector3 cam_right(view[0][0], view[1][0], view[2][0]);
+    const LLVector3 cam_up(view[0][1], view[1][1], view[2][1]);
+
+    const LLVector3d cam_global = gAgent.getPosGlobalFromAgent(cam_agent);
+    const LLVector3d anchor_global(floor(cam_global.mdV[VX] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
+                                   floor(cam_global.mdV[VY] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
+                                   floor(cam_global.mdV[VZ] / RAIN_LATTICE_Z) * RAIN_LATTICE_Z);
+    const LLVector3 anchor_agent = gAgent.getPosAgentFromGlobal(anchor_global);
+    const LLVector3d cam_lattice = cam_global - anchor_global;
+    const F32 clock = (F32)fmod(weather.rainClock(), RAIN_CLOCK_WRAP);
+
+    const IDWeatherWind& wind = weather.wind();
+    const LLVector2 wind_now = weather.windInEffect() ? wind.mNow : LLVector2::zero;
+    const F32 drift_x = (F32)fmod(wind.mDrift[0], RAIN_DRIFT_WRAP);
+    const F32 drift_y = (F32)fmod(wind.mDrift[1], RAIN_DRIFT_WRAP);
+
+    const F32 water = LLEnvironment::instance().getWaterHeight();
+    const bool underwater = LLViewerCamera::getInstance()->cameraUnderWater();
+    const LLVector4& sun = pipe.mSunDir;
+    const LLVector4& moon = pipe.mMoonDir;
+    const glm::vec3 sun_eye(view * glm::vec4(sun.mV[VX], sun.mV[VY], sun.mV[VZ], 0.f));
+    const glm::vec3 moon_eye(view * glm::vec4(moon.mV[VX], moon.mV[VY], moon.mV[VZ], 0.f));
+    const bool sun_up = LLEnvironment::instance().getIsSunUp();
+
+    F32 light_pos[RAIN_MAX_LIGHTS * 4] = {};
+    F32 light_col[RAIN_MAX_LIGHTS * 4] = {};
+    S32 light_count = 0;
+    static std::vector<LLDrawable*> nearby;
+    pipe.fsGetNearbyLights(nearby);
+    for (LLDrawable* drawable : nearby)
+    {
+        if (light_count >= (S32)RAIN_MAX_LIGHTS)
+        {
+            break;
+        }
+        LLVOVolume* volume = (drawable && !drawable->isDead()) ? drawable->getVOVolume() : nullptr;
+        // Point lights only: Aurora leaves the projectors out
+        if (!volume || volume->isLightSpotlight() || (volume->isAttachment() && !LLPipeline::sRenderAttachedLights))
+        {
+            continue;
+        }
+        // The reach the deferred light passes give it
+        const F32 radius = volume->getLightRadius() * 1.5f;
+        const LLColor3 color = volume->getLightLinearColor();
+        if (radius <= 0.001f || color.magVecSquared() < 0.001f)
+        {
+            continue;
+        }
+        const LLVector3 pos = volume->getRenderPosition();
+        F32* p = light_pos + light_count * 4;
+        F32* c = light_col + light_count * 4;
+        p[0] = pos.mV[VX];
+        p[1] = pos.mV[VY];
+        p[2] = pos.mV[VZ];
+        p[3] = radius;
+        c[0] = color.mV[VRED];
+        c[1] = color.mV[VGREEN];
+        c[2] = color.mV[VBLUE];
+        c[3] = volume->getLightFalloff(RAIN_LIGHT_FALLOFF);
+        ++light_count;
+    }
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLEnable blend(GL_BLEND);
+
+    screen.bindTarget();
+    gGL.setColorMask(true, true);
+    gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE_MINUS_SOURCE_ALPHA, LLRender::BF_ZERO, LLRender::BF_ONE_MINUS_SOURCE_ALPHA);
+
+    auto draw = [&](LLGLSLShader& shader, U32 vertices, U32 instances, F32 soft)
+    {
+        if (instances == 0)
+        {
+            return;
+        }
+        shader.bind();
+        shader.uniformMatrix4fv(s_view_proj, 1, GL_FALSE, glm::value_ptr(view_proj));
+        shader.uniformMatrix4fv(s_view, 1, GL_FALSE, glm::value_ptr(view));
+        shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(inv_proj));
+        shader.uniform3f(s_anchor, anchor_agent.mV[VX], anchor_agent.mV[VY], anchor_agent.mV[VZ]);
+        shader.uniform4f(s_cam, (F32)cam_lattice.mdV[VX], (F32)cam_lattice.mdV[VY], (F32)cam_lattice.mdV[VZ], clock);
+        shader.uniform4f(s_screen, (F32)width, (F32)height, 1.f / (F32)width, 1.f / (F32)height);
+        shader.uniform3f(s_cam_right, cam_right.mV[VX], cam_right.mV[VY], cam_right.mV[VZ]);
+        shader.uniform3f(s_cam_up, cam_up.mV[VX], cam_up.mV[VY], cam_up.mV[VZ]);
+        shader.uniform1f(s_water, water);
+        shader.uniform1i(s_underwater, underwater ? 1 : 0);
+        shader.uniform4f(s_wind, drift_x, drift_y, wind_now.mV[VX], wind_now.mV[VY]);
+        shader.uniform4f(s_look, fall, look.mSnowing ? 1.f : 0.f, look.mFlakeScale, (F32)look.mQuality);
+        shader.uniform4fv(s_tint_rain, 1, look.mRainTint.mV);
+        shader.uniform4fv(s_tint_snow, 1, look.mSnowTint.mV);
+        shader.uniform4f(s_style, look.mThickness, look.mFallSpeed, look.mFlutter, 0.f);
+        shader.uniform1f(s_soft, soft);
+        shader.uniform4fv(s_light_pos, RAIN_MAX_LIGHTS, light_pos);
+        shader.uniform4fv(s_light_col, RAIN_MAX_LIGHTS, light_col);
+        shader.uniform1i(s_light_count, light_count);
+        shader.uniform3fv(LLShaderMgr::DEFERRED_SUN_DIR, 1, glm::value_ptr(sun_eye));
+        shader.uniform3fv(LLShaderMgr::DEFERRED_MOON_DIR, 1, glm::value_ptr(moon_eye));
+        shader.uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up ? 1 : 0);
+        shader.uniform4fv(LLShaderMgr::WATER_WATERPLANE, 1, LLDrawPoolAlpha::sWaterPlane.mV);
+        FSFogInterior::uploadUniforms(shader);
+        FSAerialPerspective::uploadUniforms(shader);
+        shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, &deferred, true, LLTexUnit::TFO_POINT);
+        shader.bindTexture(LLShaderMgr::ID_RAIN_SCENE_MAP, &mRainScene, false, LLTexUnit::TFO_BILINEAR);
+        bindShelter(shader);
+
+        mRainVB->setBuffer();
+        gGL.syncMatrices();
+        glDrawArraysInstanced(GL_TRIANGLES, 0, vertices, instances);
+
+        shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_RAIN_SCENE_MAP);
+        shader.unbindTexture(LLShaderMgr::DEFERRED_DEPTH);
+        shader.unbind();
+    };
+    draw(gIDRainProgram, 6, drops, 0.25f);
+    draw(gIDRainSplashProgram, 36, places, 0.03f);
+
+    gGL.setSceneBlendType(LLRender::BT_ALPHA);
+    screen.flush();
+}
+
+void IDWeatherRender::releaseRain()
+{
+    if (mRainScene.isComplete())
+    {
+        mRainScene.release();
+    }
+    mRainVB = nullptr;
 }
