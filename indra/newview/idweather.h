@@ -246,6 +246,7 @@ public:
     const IDWeatherTrail& trail() const { return mTrail; }
     const IDThunder& thunder() const { return mThunder; }
     LLVector4 lightningLight() const { return mLightningLight; }
+    LLColor3 flashLight() const;
 
     boost::signals2::signal<void()> mChanged;
 

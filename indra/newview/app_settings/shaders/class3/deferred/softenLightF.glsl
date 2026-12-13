@@ -70,6 +70,7 @@ uniform float blur_fidelity;
 uniform float ssao_irradiance_scale;
 uniform float ssao_irradiance_max;
 #endif
+uniform vec3 id_flash; // <ID:Weather/> lightning
 
 // Inputs
 uniform vec4 clipPlane;
@@ -544,6 +545,7 @@ void main()
 #else
         sampleReflectionProbes(irradiance, radiance, tc, pos.xyz, gb.normal, gloss, false, amblit_linear);
 #endif
+        irradiance += id_flash; // <ID:Weather/>
 
         // A normal map can aim the reflection below the surface it sits on, where the probe
         // returns radiance arriving through the geometry. The forward path tests against
@@ -689,6 +691,7 @@ void main()
 #else
         sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, tc, pos.xyz, gb.normal, spec.a, envIntensity, false, amblit_linear);
 #endif
+        irradiance += id_flash; // <ID:Weather/>
 
         adjustIrradiance(irradiance, ambocc);
 #if defined(HAS_SSAO)

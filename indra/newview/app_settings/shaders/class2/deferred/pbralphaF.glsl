@@ -47,6 +47,7 @@ uniform sampler2D lightMap;
 uniform int sun_up_factor;
 uniform vec3 sun_dir;
 uniform vec3 moon_dir;
+uniform vec3 id_flash; // <ID:Weather/> lightning
 // Classic (legacy pre-PBR) sky lighting is a per-program compile-time variant, not a runtime
 // uniform: the two paths differ by whole blocks of maths and a probe sample, and only one of
 // them is ever live for a given sky. A macro rather than a const global -- these sources are
@@ -543,6 +544,7 @@ void main()
         sampleReflectionProbes(irradiance, radiance, frag, pos.xyz, norm.xyz, gloss, true, amblit);
     }
     // </FS:Trish>
+    irradiance += id_flash; // <ID:Weather/>
 
     // A normal map can aim the reflection below the surface it sits on, where the probe happily
     // returns radiance arriving through the geometry. vary_normal is the untouched interpolated

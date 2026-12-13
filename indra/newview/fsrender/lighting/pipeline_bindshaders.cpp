@@ -33,6 +33,7 @@
 #include "fstaajitter.h"
 #include "fsrender/core/fsframedata.h"
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
+#include "idweather.h" // <ID:Weather/>
 #include "fsrender/post/fsfsr.h" // FSRenderGTAOFromSSGI: whether FSR averages the walk's noise
 
 // ---- pipeline.cpp lines 12916-14117 (from LLPipeline::bindBrdfLut) ----
@@ -79,6 +80,12 @@ void LLPipeline::bindShadowMaps(LLGLSLShader& shader)
     // <ID:VolumetricClouds> Here so the fast bind path rebinds it too
     IDVolumetricClouds::instance().bindForSampling(shader);
     // </ID:VolumetricClouds>
+
+    // <ID:Weather> Lightning on lit surfaces (zero while nothing flashes)
+    static LLStaticHashedString s_id_flash("id_flash");
+    const LLColor3 flash = IDWeather::instance().flashLight() * 0.7f;
+    shader.uniform3fv(s_id_flash, 1, flash.mV);
+    // </ID:Weather>
 }
 
 // <Vulkanstorm> PCSS: bind (or release) shadowDepth0/1/4/5, the same depth maps as shadowMap0/1/4/5

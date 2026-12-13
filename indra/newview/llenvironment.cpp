@@ -70,6 +70,7 @@
 #include "llviewernetwork.h"
 #include "fsrender/gpudriven/fsgpudrivenalpha.h" // <FS:Trish/> fsGDDAlphaMarkUniformsDirty
 #include "fsrender/lighting/fstiledsoften.h" // <FS:Trish/> FSTiledSoften::markUniformsDirty
+#include "idweather.h" // <ID:Weather/>
 
 //=========================================================================
 namespace
@@ -1945,6 +1946,30 @@ void LLEnvironment::updateSettingsUniforms()
     if (mCurrentEnvironment->getSky())
     {
         updateGLVariablesForSettings(mSkyUniforms, mCurrentEnvironment->getSky());
+
+        // <ID:Weather> Lightning brightens the sky, haze and clouds while it flashes. Appended
+        // entries win over the ones the sky just set, so the boost is in the shaders' own space.
+        const LLColor3 flash = IDWeather::instance().flashLight();
+        if (flash != LLColor3::black)
+        {
+            auto boost = [](LLShaderUniforms& uniforms, S32 key, const LLColor3& add)
+            {
+                for (auto it = uniforms.mVector3s.rbegin(); it != uniforms.mVector3s.rend(); ++it)
+                {
+                    if (it->mUniform == key)
+                    {
+                        const LLVector3 value = it->mValue + LLVector3(add.mV);
+                        uniforms.uniform3fv(key, value);
+                        return;
+                    }
+                }
+            };
+            boost(mSkyUniforms[LLGLSLShader::SG_ANY], LLShaderMgr::AMBIENT, flash * 0.7f);
+            boost(mSkyUniforms[LLGLSLShader::SG_ANY], LLShaderMgr::BLUE_HORIZON, flash * 0.12f);
+            boost(mSkyUniforms[LLGLSLShader::SG_SKY], LLShaderMgr::SUNLIGHT_COLOR, flash * 1.8f);
+            boost(mSkyUniforms[LLGLSLShader::SG_SKY], LLShaderMgr::CLOUD_COLOR, flash * 0.8f);
+        }
+        // </ID:Weather>
     }
     else
     {

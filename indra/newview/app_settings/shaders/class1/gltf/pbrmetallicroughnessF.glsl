@@ -135,6 +135,7 @@ uniform vec2 light_deferred_attenuation[8]; // light size and falloff
 uniform int sun_up_factor;
 uniform vec3 sun_dir;
 uniform vec3 moon_dir;
+uniform vec3 id_flash; // <ID:Weather/> lightning
 
 void calcHalfVectors(vec3 lv, vec3 n, vec3 v, out vec3 h, out vec3 l, out float nh, out float nl, out float nv, out float vh, out float lightDist);
 float calcLegacyDistanceAttenuation(float distance, float falloff);
@@ -316,6 +317,7 @@ void main()
     vec3  irradiance = vec3(0);
     vec3  radiance  = vec3(0);
     sampleReflectionProbes(irradiance, radiance, gl_FragCoord.xy / screen_res, pos.xyz, norm.xyz, gloss, true, amblit);
+    irradiance += id_flash; // <ID:Weather/>
 
     vec3 diffuseColor;
     vec3 specularColor;

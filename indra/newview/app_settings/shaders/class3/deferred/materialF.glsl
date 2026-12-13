@@ -241,6 +241,7 @@ uniform float is_mirror;
 
 uniform vec3 sun_dir;
 uniform vec3 moon_dir;
+uniform vec3 id_flash; // <ID:Weather/> lightning
 
 uniform mat4 proj_mat;
 uniform mat4 inv_proj;
@@ -642,6 +643,7 @@ void main()
         sampleReflectionProbesLegacy(ambenv, glossenv, legacyenv, gl_FragCoord.xy / screen_res, pos.xyz, norm.xyz, glossiness, env, true, amblit_linear);
     }
     // </FS:Trish>
+    ambenv += id_flash; // <ID:Weather/>
 
     color = ambenv;
 

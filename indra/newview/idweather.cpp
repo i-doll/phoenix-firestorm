@@ -28,6 +28,8 @@
 #include <chrono>
 #include <cmath>
 
+extern bool gCubeSnapshot;
+
 namespace
 {
     const char* PRESET_DIR = "weather";
@@ -599,6 +601,16 @@ IDWeather::IDWeather()
 bool IDWeather::editable() const
 {
     return RlvActions::canChangeEnvironment();
+}
+
+LLColor3 IDWeather::flashLight() const
+{
+    const F32 k = mLightningLight.mV[VW];
+    if (gIDHeadless || gCubeSnapshot || k <= 0.001f)
+    {
+        return LLColor3::black;
+    }
+    return LLColor3(0.8f, 0.85f, 1.f) * k;
 }
 
 bool IDWeather::windInEffect() const

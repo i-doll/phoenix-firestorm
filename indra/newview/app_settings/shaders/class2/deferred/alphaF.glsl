@@ -80,6 +80,7 @@ uniform float fs_hair_cut;
 uniform mat3 env_mat;
 uniform vec3 sun_dir;
 uniform vec3 moon_dir;
+uniform vec3 id_flash; // <ID:Weather/> lightning
 uniform int classic_mode;
 
 #ifdef USE_DIFFUSE_TEX
@@ -365,6 +366,9 @@ void main()
         sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, frag, pos.xyz, norm.xyz, 0.0, 0.0, true, amblit_linear);
     }
     // </FS:Trish>
+#ifndef IS_HUD
+    irradiance += id_flash; // <ID:Weather/>
+#endif
 
 
     float da = dot(norm.xyz, light_dir.xyz);
