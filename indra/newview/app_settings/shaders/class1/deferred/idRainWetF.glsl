@@ -1,7 +1,7 @@
 /**
  * @file class1/deferred/idRainWetF.glsl
- * @brief <ID> Weather: wet ground and puddles written into the G-buffer (Aurora env.wgsl fs_rain_wet_g,
- * rain_wet_surface).
+ * @brief <ID> Weather: wet ground, puddles and lying snow written into the G-buffer (Aurora env.wgsl fs_rain_wet_g,
+ * rain_wet_surface, snow_cover_unfogged).
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -43,6 +43,22 @@ vec2 idRainTerrainShape(vec2 agent_xy, float h);
 float idWaterFxNoise(vec2 p);
 float idSnowNoise(vec2 p);
 vec2 idRainWaterChurn(vec2 xy, float time, float heavy, float footprint);
+bool idSnowHidden();
+float idSnowLying(vec3 agent, vec3 cam);
+float idRainTerrainBend(vec2 xy, float terrain);
+vec3 idRainTerrainNormal(vec2 xy);
+float idSnowPillow(vec2 xy);
+
+uniform vec4 id_wet_cover;
+uniform vec4 id_snow_far;              // x snow distance (0: no snow), y 1 with the detail textures
+uniform vec3 id_snow_sun;              // the light that shades the scene, agent space
+uniform vec4 id_rain_tint_snow;        // linear rgb, a opacity
+uniform sampler2D id_snow_detail_map;  // rgb normal, a height
+uniform sampler2D id_snow_color_map;   // rgb colour, a roughness
+
+const float ID_SNOW_TILE = 1.6;
+const float ID_SNOW_GRAIN_TILE = 0.21;
+const float ID_SNOW_TEXELS = 512.0;
 
 const vec3 ID_WET_LUM = vec3(0.2126, 0.7152, 0.0722);
 
@@ -203,6 +219,130 @@ vec4 idWetDebugColor(vec3 agent)
     return vec4(color, 0.6);
 }
 
+// x how far the snow is pressed down, yz its tilt
+vec3 idSnowPressed(vec2 xy)
+{
+    return vec3(0.0);
+}
+
+struct IDSnowLies
+{
+    float lying;
+    float slope;
+    vec3 up_n;
+};
+
+IDSnowLies idSnowLies(vec3 lies_at, vec3 n)
+{
+    IDSnowLies lies = IDSnowLies(0.0, 0.0, n);
+    float depth = idSnowLying(lies_at + n * 0.05, id_wet_cam.xyz);
+    if (depth <= 0.002)
+    {
+        return lies;
+    }
+    float facing = n.z;
+    float terrain = idRainTerrain(lies_at.xy);
+    if (terrain > -1.0e8 && abs(lies_at.z - terrain) < 0.1 + max(idRainTerrainBend(lies_at.xy, terrain), 0.0))
+    {
+        vec3 tn = idRainTerrainNormal(lies_at.xy);
+        if (tn.z > 0.0 && abs(dot(n, tn)) > 0.8)
+        {
+            facing = tn.z;
+            if (dot(n, tn) < 0.5)
+            {
+                lies.up_n = tn;
+            }
+        }
+    }
+    lies.slope = smoothstep(0.55, 0.85, facing);
+    lies.lying = depth * lies.slope;
+    return lies;
+}
+
+float idSnowCovers(float lying, float pressed, vec2 q, float dist, bool detail)
+{
+    float far = id_snow_far.x;
+    float patches = idSnowNoise(q * 2.3) * 0.65 + idSnowNoise(q * 9.1) * 0.35;
+    float lumps_fixed = detail ? textureLod(id_snow_detail_map, q / ID_SNOW_TILE, 4.0).a : 0.5;
+    float gathered = (lying * 1.3 + (0.5 - lumps_fixed) * 0.45 * (1.0 - lying)) * (1.0 - pressed * (1.0 - lying) * 0.85);
+    float cover = max(smoothstep(patches * 0.9, patches * 0.9 + 0.25, gathered), smoothstep(0.4, 0.65, lying));
+    return cover * (1.0 - smoothstep(far * 0.8, far, dist));
+}
+
+// rgb the snow's albedo (linear), a how much of the surface it covers; sn its normal (agent space)
+vec4 idSnowCover(vec3 agent, vec3 n, vec2 q, float dist, out vec3 sn)
+{
+    sn = n;
+    IDSnowLies lies = idSnowLies(agent, n);
+    float slope = lies.slope;
+    float lying = lies.lying;
+    if (lying <= 0.002)
+    {
+        return vec4(0.0);
+    }
+    vec3 up_n = lies.up_n;
+    bool detail = id_snow_far.y > 0.5;
+    sn = up_n;
+    float trough = 0.0;
+    float height = 0.5;
+    float along = max(abs(dot(normalize(id_wet_cam.xyz - agent), n)), 0.08);
+    float footprint = dist * 1.15 * id_wet_screen.w / along;
+    float lod = max(log2(footprint / (ID_SNOW_TILE / ID_SNOW_TEXELS)), 0.0);
+    if (detail)
+    {
+        vec4 t = textureLod(id_snow_detail_map, q / ID_SNOW_TILE, lod);
+        vec3 tn = t.xyz * 2.0 - vec3(1.0);
+        height = t.w;
+        sn = normalize(sn + vec3(tn.xy * 0.35, 0.0));
+        float r0 = idSnowPillow(q);
+        float rx = idSnowPillow(q + vec2(0.03, 0.0));
+        float ry = idSnowPillow(q + vec2(0.0, 0.03));
+        float rolls = 1.0 - smoothstep(25.0, 50.0, dist);
+        vec2 roll = vec2(rx - r0, ry - r0) / 0.03 * 0.05 * rolls;
+        sn = normalize(sn - vec3(roll, 0.0));
+        trough = clamp((0.8 - r0) * 1.5, 0.0, 1.0) * rolls;
+    }
+    if (detail && dist < 9.0)
+    {
+        vec2 turned = vec2(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8);
+        float grain_lod = max(log2(footprint / (ID_SNOW_GRAIN_TILE / ID_SNOW_TEXELS)), 0.0);
+        float near = (1.0 - smoothstep(3.0, 9.0, dist)) * (1.0 - smoothstep(5.0, 7.5, grain_lod));
+        if (near > 0.0)
+        {
+            vec4 gt = textureLod(id_snow_detail_map, turned / ID_SNOW_GRAIN_TILE, grain_lod);
+            vec3 gn = gt.xyz * 2.0 - vec3(1.0);
+            sn = normalize(sn + vec3(gn.xy * 0.3 * near, 0.0));
+            height = mix(height, height * (0.7 + 0.6 * gt.w), near);
+        }
+    }
+    vec3 print = idSnowPressed(agent.xy);
+    float pressed = print.x * slope;
+    if (pressed > 0.001)
+    {
+        sn = normalize(sn + vec3(print.yz * 10.0 * min(lying, 1.0), 0.0));
+        height = mix(height, 0.0, pressed * 0.6);
+    }
+    float low_sun = 1.0 - smoothstep(0.1, 0.5, id_snow_sun.z);
+    sn = normalize(mix(sn, up_n, mix(0.55, 0.25, smoothstep(0.05, 0.4, pressed)) * low_sun));
+    float cover = idSnowCovers(lying, pressed, q, dist, detail);
+    if (cover <= 0.002)
+    {
+        sn = n;
+        return vec4(0.0);
+    }
+    float cavity = (0.93 + 0.07 * height) * (1.0 - 0.16 * trough) * (1.0 - 0.4 * pressed);
+    vec3 albedo = vec3(1.0);
+    if (detail)
+    {
+        vec4 cr = textureLod(id_snow_color_map, q / ID_SNOW_TILE, lod);
+        albedo = mix(vec3(1.0), clamp(cr.rgb / 0.93, vec3(0.6), vec3(1.15)), 0.4);
+    }
+    vec4 tint = id_rain_tint_snow;
+    float hollow = min(cavity / 0.93, 1.0);
+    vec3 base = vec3(0.92) * albedo * cavity * tint.rgb * pow(vec3(hollow), vec3(0.5, 0.15, -0.2));
+    return vec4(base, cover * min(tint.a, 1.0));
+}
+
 void main()
 {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -241,160 +381,183 @@ void main()
     vec3 cam = id_wet_cam.xyz;
     float dist = distance(agent, cam);
     float far = id_wet_look.y;
-    if (dist > far)
+    float snow_far = id_snow_far.x;
+    bool snow_on = snow_far > 0.0 && !idSnowHidden() && (id_wet_cover.x > 0.0 || id_wet_cover.y > 0.0) && dist <= snow_far;
+    if (dist > far && !snow_on)
     {
         discard;
     }
 
     float heavy = id_wet_rect.w;
     vec3 n = idWetFacing(mat3(id_wet_view_to_agent) * octDecode(norm.xy), agent);
-    if (heavy <= 0.0 || n.z + 0.1 < 0.5)
+    snow_on = snow_on && n.z > -0.1;
+    float reach = 0.0;
+    float open = 0.0;
+    float level = 0.0;
+    if (dist <= far && heavy > 0.0 && n.z + 0.1 >= 0.5)
     {
-        discard;
+        open = idRainWetMemory(agent + n * 0.05);
+        if (open < 0.0)
+        {
+            open = (1.0 - idRainShelteredSlanted(agent + n * 0.08)) * step(1e-4, id_wet_time.y);
+        }
+        if (open >= 0.01)
+        {
+            level = min(idWetBuildLevel(uv, agent, n, dist), n.z + 0.1);
+            float up = smoothstep(0.5, 0.85, level);
+            reach = up * open * (1.0 - smoothstep(far * 0.75, far, dist));
+        }
     }
-    float liquid = id_wet_time.y;
-    float open = idRainWetMemory(agent + n * 0.05);
-    if (open < 0.0)
-    {
-        open = (1.0 - idRainShelteredSlanted(agent + n * 0.08)) * step(1e-4, liquid);
-    }
-    if (open < 0.01)
-    {
-        discard;
-    }
-    float level = min(idWetBuildLevel(uv, agent, n, dist), n.z + 0.1);
-    float up = smoothstep(0.5, 0.85, level);
-    float reach = up * open * (1.0 - smoothstep(far * 0.75, far, dist));
-    if (reach < 0.01)
+    if (reach < 0.01 && !snow_on)
     {
         discard;
     }
 
     float rough = pbr ? unpackRoughness(spec.ga) : 1.0 - spec.a;
     float metal = pbr ? spec.b : 0.0;
-    float porosity = clamp((rough - 0.15) / 0.7, 0.0, 1.0) * (1.0 - metal);
-    vec3 view = normalize(cam - agent);
     vec2 q = agent.xy - id_wet_anchor;
-    vec4 tint = id_wet_tint;
-    float thick = id_wet_look.z;
+    float env = norm.b;
+    vec3 spec_lin = pbr ? vec3(0.0) : srgb_to_linear(spec.rgb);
 
-    float shape = idWaterFxNoise(q * 0.16) * 0.7 + idWaterFxNoise(q * 0.55) * 0.3;
+    float a = 0.0;
     float puddle = 0.0;
-    float inside = 0.0;
-    bool frozen = idRainPuddlesFrozen();
-    bool puddles_on = idRainSnowing() ? frozen : id_wet_look.x > 0.5;
-    if (puddles_on)
-    {
-        float pool_level = mix(0.78, 0.53, sqrt(heavy));
-        float terrain = idRainTerrain(agent.xy);
-        if (terrain > -1.0e8 && abs(agent.z - terrain) < 0.12)
-        {
-            vec2 ts = idRainTerrainShape(agent.xy, terrain);
-            float flat_ground = 1.0 - smoothstep(0.12, 0.25, ts.y);
-            inside = shape + clamp(ts.x * 5.0, -0.3, 0.3) - pool_level;
-            puddle = smoothstep(0.0, 0.05, inside) * flat_ground;
-        }
-        else if (level > 0.985)
-        {
-            vec4 area = idWetAreaShape(uv, agent, dist);
-            float smooth_area = area.w < 100.0 ? 1.0 : 0.0;
-            float dip = clamp(-area.w * 4.0, 0.0, 0.15);
-            float flat_area = smoothstep(0.95, 0.98, area.z) * smooth_area * (1.0 - smoothstep(0.0, 0.02, area.w))
-                * smoothstep(0.985, 0.996, level);
-            inside = shape + dip - pool_level;
-            puddle = smoothstep(0.0, 0.05, inside) * flat_area;
-        }
-        puddle *= smoothstep(0.15, 0.4, open);
-    }
-
-    vec2 px = id_wet_screen.zw * 3.0;
-    float around = 0.0;
-    for (int k = 0; k < 4; ++k)
-    {
-        vec2 corner = vec2((k & 1) == 0 ? px.x : -px.x, k < 2 ? px.y : -px.y);
-        vec3 c = texelFetch(diffuseRect, idWetPixel(uv + corner), 0).rgb;
-        around += dot(pbr ? c : srgb_to_linear(c), ID_WET_LUM);
-    }
-    around *= 0.25;
-    float luma = dot(base, ID_WET_LUM);
-    float crack = smoothstep(0.05, 0.3, (around - luma) / max(around, 1e-3));
-    float patches = idWaterFxNoise(q * 0.35 + vec2(17.0, 3.0));
-    float soaked = clamp(heavy * 2.2 + crack * 0.6 + (patches - 0.5) * 0.5 - 0.15, 0.0, 1.0);
-
-    vec3 darker = base * mix(1.0, mix(0.82, 0.5, porosity), soaked);
-    vec3 stain = mix(vec3(1.0), tint.rgb, soaked * min(0.35 * tint.a + 0.5 * thick, 1.0));
-    vec3 wet_base = max(mix(vec3(dot(darker, ID_WET_LUM)), darker, 1.0 + 0.3 * soaked), vec3(0.0)) * stain;
-    float film = soaked * mix(0.35, 0.1, porosity) * mix(1.0, 0.3, thick);
-    float wet_rough = mix(rough, 0.05, clamp(film * 2.5, 0.0, 1.0));
+    vec3 wet_base = base;
+    float wet_rough = rough;
     float wet_metal = metal;
     vec3 wet_n = n;
-    float env = norm.b;
     float wet_env = env;
-    vec3 spec_lin = pbr ? vec3(0.0) : srgb_to_linear(spec.rgb);
-    vec3 wet_spec = max(spec_lin, vec3(0.04 * soaked));
-
-    if (puddle > 0.01)
+    vec3 wet_spec = spec_lin;
+    if (reach >= 0.01)
     {
-        float footprint = dist * 1.15 * id_wet_screen.w / max(abs(view.z), 0.05);
-        vec3 pool_base;
-        float pool_rough;
-        vec3 pool_n;
-        float pool_env;
-        if (frozen)
+        float liquid = id_wet_time.y;
+        float porosity = clamp((rough - 0.15) / 0.7, 0.0, 1.0) * (1.0 - metal);
+        vec3 view = normalize(cam - agent);
+        vec4 tint = id_wet_tint;
+        float thick = id_wet_look.z;
+
+        float shape = idWaterFxNoise(q * 0.16) * 0.7 + idWaterFxNoise(q * 0.55) * 0.3;
+        float inside = 0.0;
+        bool frozen = idRainPuddlesFrozen();
+        bool puddles_on = idRainSnowing() ? frozen : id_wet_look.x > 0.5;
+        if (puddles_on)
         {
-            float fine = 1.0 - smoothstep(0.004, 0.011, footprint);
-            float fine_n = 1.0 - smoothstep(0.006, 0.016, footprint);
-            vec2 qa = vec2(dot(q, vec2(0.809, 0.588)), dot(q, vec2(-0.588, 0.809)));
-            vec2 qb = vec2(dot(q, vec2(-0.276, 0.961)), dot(q, vec2(-0.961, -0.276)));
-            float streak = max(idSnowNoise(qa * vec2(7.0, 46.0)), idSnowNoise(qb * vec2(7.0, 46.0) + 13.0));
-            float drifts = smoothstep(0.35, 0.85, idSnowNoise(qa * 0.6 + 4.0));
-            float feather = mix(0.3, smoothstep(0.62, 0.97, streak), fine) * (0.25 + 0.75 * drifts);
-            float rim = 1.0 - smoothstep(0.0, 0.14, inside);
-            float frost = clamp(0.12 + rim * 0.75 + feather * (0.25 + 0.4 * rim), 0.0, 1.0);
-            vec2 frost_n = vec2(idSnowNoise(q * 31.0) - 0.5, idSnowNoise(q * 29.0 + 7.0) - 0.5) * fine_n;
-            pool_n = normalize(vec3(frost_n * 0.08 * (0.3 + frost), 1.0));
-            pool_base = mix(base * 0.55 * vec3(0.9, 0.95, 1.0), vec3(0.8, 0.85, 0.9), frost * 0.8);
-            pool_rough = mix(0.04, 0.5, frost * 0.8);
-            pool_env = max(env, puddle * 0.6 * (1.0 - frost));
+            float pool_level = mix(0.78, 0.53, sqrt(heavy));
+            float terrain = idRainTerrain(agent.xy);
+            if (terrain > -1.0e8 && abs(agent.z - terrain) < 0.12)
+            {
+                vec2 ts = idRainTerrainShape(agent.xy, terrain);
+                float flat_ground = 1.0 - smoothstep(0.12, 0.25, ts.y);
+                inside = shape + clamp(ts.x * 5.0, -0.3, 0.3) - pool_level;
+                puddle = smoothstep(0.0, 0.05, inside) * flat_ground;
+            }
+            else if (level > 0.985)
+            {
+                vec4 area = idWetAreaShape(uv, agent, dist);
+                float smooth_area = area.w < 100.0 ? 1.0 : 0.0;
+                float dip = clamp(-area.w * 4.0, 0.0, 0.15);
+                float flat_area = smoothstep(0.95, 0.98, area.z) * smooth_area * (1.0 - smoothstep(0.0, 0.02, area.w))
+                    * smoothstep(0.985, 0.996, level);
+                inside = shape + dip - pool_level;
+                puddle = smoothstep(0.0, 0.05, inside) * flat_area;
+            }
+            puddle *= smoothstep(0.15, 0.4, open);
         }
-        else
+
+        vec2 px = id_wet_screen.zw * 3.0;
+        float around = 0.0;
+        for (int k = 0; k < 4; ++k)
         {
-            vec2 ripple = idRainWaterChurn(q, id_wet_time.x, liquid, footprint) * puddle * sqrt(liquid);
-            pool_n = normalize(vec3(ripple * 0.06, 1.0));
-            float peak = max(max(tint.r, tint.g), max(tint.b, 1e-3));
-            vec3 hue = tint.rgb / peak;
-            pool_base = mix(base * 0.3 * tint.rgb, hue * luma * mix(0.45, 0.9, sqrt(min(peak, 1.0))), thick);
-            pool_rough = mix(0.02, 0.6, thick);
-            pool_env = max(env, puddle * mix(1.0, 0.06, thick));
+            vec2 corner = vec2((k & 1) == 0 ? px.x : -px.x, k < 2 ? px.y : -px.y);
+            vec3 c = texelFetch(diffuseRect, idWetPixel(uv + corner), 0).rgb;
+            around += dot(pbr ? c : srgb_to_linear(c), ID_WET_LUM);
         }
-        wet_base = mix(wet_base, pool_base, puddle);
-        wet_rough = mix(wet_rough, pool_rough, puddle);
-        wet_metal = mix(wet_metal, 0.0, puddle);
-        wet_n = normalize(mix(n, pool_n, puddle));
-        wet_env = pool_env;
-        wet_spec = mix(wet_spec, max(wet_spec, vec3(0.02)), puddle);
+        around *= 0.25;
+        float luma = dot(base, ID_WET_LUM);
+        float crack = smoothstep(0.05, 0.3, (around - luma) / max(around, 1e-3));
+        float patches = idWaterFxNoise(q * 0.35 + vec2(17.0, 3.0));
+        float soaked = clamp(heavy * 2.2 + crack * 0.6 + (patches - 0.5) * 0.5 - 0.15, 0.0, 1.0);
+
+        vec3 darker = base * mix(1.0, mix(0.82, 0.5, porosity), soaked);
+        vec3 stain = mix(vec3(1.0), tint.rgb, soaked * min(0.35 * tint.a + 0.5 * thick, 1.0));
+        wet_base = max(mix(vec3(dot(darker, ID_WET_LUM)), darker, 1.0 + 0.3 * soaked), vec3(0.0)) * stain;
+        float film = soaked * mix(0.35, 0.1, porosity) * mix(1.0, 0.3, thick);
+        wet_rough = mix(rough, 0.05, clamp(film * 2.5, 0.0, 1.0));
+        wet_spec = max(spec_lin, vec3(0.04 * soaked));
+
+        if (puddle > 0.01)
+        {
+            float footprint = dist * 1.15 * id_wet_screen.w / max(abs(view.z), 0.05);
+            vec3 pool_base;
+            float pool_rough;
+            vec3 pool_n;
+            float pool_env;
+            if (frozen)
+            {
+                float fine = 1.0 - smoothstep(0.004, 0.011, footprint);
+                float fine_n = 1.0 - smoothstep(0.006, 0.016, footprint);
+                vec2 qa = vec2(dot(q, vec2(0.809, 0.588)), dot(q, vec2(-0.588, 0.809)));
+                vec2 qb = vec2(dot(q, vec2(-0.276, 0.961)), dot(q, vec2(-0.961, -0.276)));
+                float streak = max(idSnowNoise(qa * vec2(7.0, 46.0)), idSnowNoise(qb * vec2(7.0, 46.0) + 13.0));
+                float drifts = smoothstep(0.35, 0.85, idSnowNoise(qa * 0.6 + 4.0));
+                float feather = mix(0.3, smoothstep(0.62, 0.97, streak), fine) * (0.25 + 0.75 * drifts);
+                float rim = 1.0 - smoothstep(0.0, 0.14, inside);
+                float frost = clamp(0.12 + rim * 0.75 + feather * (0.25 + 0.4 * rim), 0.0, 1.0);
+                vec2 frost_n = vec2(idSnowNoise(q * 31.0) - 0.5, idSnowNoise(q * 29.0 + 7.0) - 0.5) * fine_n;
+                pool_n = normalize(vec3(frost_n * 0.08 * (0.3 + frost), 1.0));
+                pool_base = mix(base * 0.55 * vec3(0.9, 0.95, 1.0), vec3(0.8, 0.85, 0.9), frost * 0.8);
+                pool_rough = mix(0.04, 0.5, frost * 0.8);
+                pool_env = max(env, puddle * 0.6 * (1.0 - frost));
+            }
+            else
+            {
+                vec2 ripple = idRainWaterChurn(q, id_wet_time.x, liquid, footprint) * puddle * sqrt(liquid);
+                pool_n = normalize(vec3(ripple * 0.06, 1.0));
+                float peak = max(max(tint.r, tint.g), max(tint.b, 1e-3));
+                vec3 hue = tint.rgb / peak;
+                pool_base = mix(base * 0.3 * tint.rgb, hue * luma * mix(0.45, 0.9, sqrt(min(peak, 1.0))), thick);
+                pool_rough = mix(0.02, 0.6, thick);
+                pool_env = max(env, puddle * mix(1.0, 0.06, thick));
+            }
+            wet_base = mix(wet_base, pool_base, puddle);
+            wet_rough = mix(wet_rough, pool_rough, puddle);
+            wet_metal = mix(wet_metal, 0.0, puddle);
+            wet_n = normalize(mix(n, pool_n, puddle));
+            wet_env = pool_env;
+            wet_spec = mix(wet_spec, max(wet_spec, vec3(0.02)), puddle);
+        }
+
+        a = reach * max(smoothstep(0.0, 0.15, heavy), puddle);
     }
 
-    float a = reach * max(smoothstep(0.0, 0.15, heavy), puddle);
-    vec3 out_base = mix(base, wet_base, a);
-    float out_rough = mix(rough, wet_rough, a);
-    vec4 out_norm = norm;
-    if (puddle > 0.01)
+    vec3 sn = n;
+    vec4 snow = snow_on ? idSnowCover(agent, n, q, dist, sn) : vec4(0.0);
+    float shown = snow.a;
+    if (a <= 0.0 && shown <= 0.002)
     {
-        vec3 out_n = normalize(mix(n, wet_n, a));
+        discard;
+    }
+
+    vec3 out_base = mix(mix(base, wet_base, a), snow.rgb, shown);
+    float out_rough = mix(mix(rough, wet_rough, a), 0.85, shown);
+    float out_metal = mix(mix(metal, wet_metal, a), 0.0, shown);
+    vec4 out_norm = norm;
+    if (puddle > 0.01 || shown > 0.002)
+    {
+        vec3 out_n = puddle > 0.01 ? normalize(mix(n, wet_n, a)) : n;
+        out_n = normalize(mix(out_n, sn, shown));
         out_norm.xy = octEncode(transpose(mat3(id_wet_view_to_agent)) * out_n);
     }
 
     if (pbr)
     {
         frag_data[0] = vec4(out_base, albedo.a);
-        frag_data[1] = packORM(vec3(spec.r, out_rough, mix(metal, wet_metal, a)));
+        frag_data[1] = packORM(vec3(spec.r, out_rough, out_metal));
     }
     else
     {
         frag_data[0] = vec4(linear_to_srgb(out_base), albedo.a);
-        frag_data[1] = vec4(linear_to_srgb(mix(spec_lin, wet_spec, a)), 1.0 - out_rough);
-        out_norm.b = mix(env, wet_env, a);
+        frag_data[1] = vec4(linear_to_srgb(mix(mix(spec_lin, wet_spec, a), vec3(0.0), shown)), 1.0 - out_rough);
+        out_norm.b = mix(mix(env, wet_env, a), 0.0, shown);
     }
     frag_data[2] = out_norm;
 }

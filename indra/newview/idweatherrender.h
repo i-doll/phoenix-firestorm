@@ -59,7 +59,7 @@ public:
     void updateWet();
     bool bindWet(LLGLSLShader& shader);
 
-    // The wet ground and its puddles, written into the G-buffer once it is drawn, so the lights, reflections and
+    // The wet ground, its puddles and the lying snow, written into the G-buffer once it is drawn, so the lights, reflections and
     // probes see them. releaseWetSurfaces() frees its copies of the G-buffer when they stop.
     bool wetSurfacesWanted() const;
     void renderWetSurfaces(LLPipeline& pipe);

@@ -290,6 +290,250 @@ vec2 idRainTerrainShape(vec2 agent_xy, float h)
     return vec2(around / 8.0 - h, length(vec2(gx, gy)));
 }
 
+float idRainTerrainBend(vec2 xy, float terrain)
+{
+    float around = idRainTerrain(xy + vec2(0.5, 0.0)) + idRainTerrain(xy - vec2(0.5, 0.0))
+        + idRainTerrain(xy + vec2(0.0, 0.5)) + idRainTerrain(xy - vec2(0.0, 0.5));
+    if (terrain < -1.0e8 || around < -1.0e8)
+    {
+        return -1.0;
+    }
+    return min(abs(around * 0.25 - terrain) * 2.0, 0.25);
+}
+
+vec3 idRainTerrainNormal(vec2 xy)
+{
+    float e = idRainTerrain(xy + vec2(0.5, 0.0));
+    float w = idRainTerrain(xy - vec2(0.5, 0.0));
+    float n = idRainTerrain(xy + vec2(0.0, 0.5));
+    float s = idRainTerrain(xy - vec2(0.0, 0.5));
+    if (min(min(e, w), min(n, s)) < -1.0e8)
+    {
+        return vec3(0.0);
+    }
+    return normalize(vec3(w - e, s - n, 1.0));
+}
+
+float idSnowGateSloped(float at, float rise)
+{
+    float e = clamp(rise, 0.0, 0.6);
+    return smoothstep(-0.3 - e, -0.05 - e, at) * (1.0 - smoothstep(0.06 + e, 0.16 + e, at));
+}
+
+float idSnowGate(float at)
+{
+    return smoothstep(-0.3, -0.05, at) * (1.0 - smoothstep(0.06, 0.16, at));
+}
+
+// The shelter map's texel position under xy (texel units, continuous); z 1 inside the map, 0 outside
+vec3 idShelterTexel(vec2 agent_xy)
+{
+    vec2 uv = (agent_xy - id_shelter_rect.xy) * id_shelter_rect.w;
+    if (!idShelterInside(uv))
+    {
+        return vec3(0.0);
+    }
+    return vec3(uv * vec2(textureSize(id_shelter_map, 0)), 1.0);
+}
+
+float idShelterHeightAt(ivec2 at)
+{
+    ivec2 res = textureSize(id_shelter_map, 0);
+    return texelFetch(id_shelter_map, clamp(at, ivec2(0), res - 1), 0).r;
+}
+
+struct IDShelterPlane
+{
+    float h;
+    vec2 g;
+    vec2 c;
+};
+
+IDShelterPlane idShelterFit(vec2 st)
+{
+    vec2 sp = st - vec2(0.5);
+    ivec2 c = ivec2(floor(sp + vec2(0.5)));
+    IDShelterPlane plane = IDShelterPlane(idShelterHeightAt(c), vec2(0.0), vec2(c));
+    if (plane.h < -1.0e8)
+    {
+        return plane;
+    }
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        ivec2 d = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        float up = idShelterHeightAt(c + d);
+        float down = idShelterHeightAt(c - d);
+        bool up_ok = up > -1.0e8 && abs(up - plane.h) < 0.25;
+        bool down_ok = down > -1.0e8 && abs(down - plane.h) < 0.25;
+        float slope = 0.0;
+        if (up_ok && down_ok) { slope = 0.5 * (up - down); }
+        else if (up_ok) { slope = up - plane.h; }
+        else if (down_ok) { slope = plane.h - down; }
+        plane.g[axis] = slope;
+    }
+    return plane;
+}
+
+float idShelterPlaneAt(IDShelterPlane plane, vec2 p)
+{
+    return plane.h + dot(plane.g, p - plane.c);
+}
+
+bool idShelterPlanar(IDShelterPlane plane, ivec2 s0, vec4 h)
+{
+    vec2 o = vec2(s0);
+    vec4 e = abs(h - vec4(idShelterPlaneAt(plane, o), idShelterPlaneAt(plane, o + vec2(1.0, 0.0)),
+                          idShelterPlaneAt(plane, o + vec2(0.0, 1.0)), idShelterPlaneAt(plane, o + vec2(1.0, 1.0))));
+    return max(max(e.x, e.y), max(e.z, e.w)) < 0.08;
+}
+
+// The surface the snow at the memory's texel i settled on, where the shelter map has no texel
+float idSnowKnownSurface(vec2 xy, ivec2 i)
+{
+    int size = textureSize(id_wet_map, 0).x;
+    ivec2 last = ivec2(size - 1);
+    float kept = texelFetch(id_wet_map, clamp(i, ivec2(0), last), 0).x;
+    float terrain = idRainTerrain(xy);
+    if (kept < -1.0e8)
+    {
+        return terrain;
+    }
+    if (terrain > -1.0e8 && abs(kept - terrain) < 0.35)
+    {
+        return terrain;
+    }
+    vec2 pos = (xy - id_wet_rect.xy) / id_wet_rect.z * float(size) - 0.5;
+    ivec2 c = ivec2(floor(pos));
+    vec2 f = fract(pos);
+    float a = texelFetch(id_wet_map, clamp(c, ivec2(0), last), 0).x;
+    float b = texelFetch(id_wet_map, clamp(c + ivec2(1, 0), ivec2(0), last), 0).x;
+    float d = texelFetch(id_wet_map, clamp(c + ivec2(0, 1), ivec2(0), last), 0).x;
+    float e = texelFetch(id_wet_map, clamp(c + ivec2(1, 1), ivec2(0), last), 0).x;
+    float lo = min(min(a, b), min(d, e));
+    float hi = max(max(a, b), max(d, e));
+    if (lo < -1.0e8 || hi - lo > 0.3)
+    {
+        return kept;
+    }
+    return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+
+// The snow's depth at the point (1 a full cover), kept to the surface it settled on
+float idSnowLying(vec3 agent, vec3 cam)
+{
+    float depth = idRainSnowMemory(agent.xy);
+    if (depth <= 0.002)
+    {
+        return 0.0;
+    }
+    int size = textureSize(id_wet_map, 0).x;
+    ivec2 i = ivec2(floor((agent.xy - id_wet_rect.xy) / id_wet_rect.z * float(size) - 0.5));
+    // far terrain is drawn in larger triangles
+    float far_off = clamp((distance(agent, cam) - 15.0) * 0.012, 0.0, 0.4);
+    vec3 st = idShelterTexel(agent.xy);
+    if (st.z < 0.5)
+    {
+        float surface = idSnowKnownSurface(agent.xy, i);
+        if (surface < -1.0e8)
+        {
+            return depth;
+        }
+        return depth * idSnowGateSloped(agent.z - surface, far_off);
+    }
+    vec2 sp = st.xy - vec2(0.5);
+    ivec2 s0 = ivec2(floor(sp));
+    vec2 sf = fract(sp);
+    float hs[16];
+    float known = 0.0;
+    bool known_read = false;
+    for (int k = 0; k < 16; ++k)
+    {
+        float h = idShelterHeightAt(s0 + ivec2(k % 4 - 1, k / 4 - 1));
+        if (h < -1.0e8)
+        {
+            if (!known_read)
+            {
+                known = idSnowKnownSurface(agent.xy, i);
+                known_read = true;
+            }
+            if (known < -1.0e8)
+            {
+                return depth;
+            }
+            h = known;
+        }
+        hs[k] = h;
+    }
+    float q00 = hs[5];
+    float q10 = hs[6];
+    float q01 = hs[9];
+    float q11 = hs[10];
+    float level = max(max(q00, q10), max(q01, q11)) - min(min(q00, q10), min(q01, q11));
+    float twist = abs((q11 - q01) - (q10 - q00));
+    vec2 tilt = vec2(0.0);
+    if (level < 0.45 && twist < 0.06)
+    {
+        tilt = vec2((q10 - q00) + (q11 - q01), (q01 - q00) + (q11 - q10)) * 0.5;
+    }
+    float rise = level < 0.45 ? max(max(abs(q10 - q00), abs(q11 - q01)), max(abs(q01 - q00), abs(q11 - q10))) : 0.0;
+    float total = 0.0;
+    float covered = 0.0;
+    float taken = 0.0;
+    float counted = 0.0;
+    for (int k = 0; k < 16; ++k)
+    {
+        vec2 d = vec2(float(k % 4 - 1), float(k / 4 - 1)) - sf;
+        float w = max(2.0 - abs(d.x), 0.0) * max(2.0 - abs(d.y), 0.0);
+        float above = hs[k] - agent.z;
+        total += w;
+        covered += w * smoothstep(0.3, 0.6, above - dot(tilt, d));
+        taken += w * idSnowGate(-above);
+        counted += w * smoothstep(-0.3, -0.05, -above);
+    }
+    float open = 1.0 - covered / max(total, 1e-6);
+    float h00 = hs[5] - agent.z > 0.3 ? agent.z : hs[5];
+    float h10 = hs[6] - agent.z > 0.3 ? agent.z : hs[6];
+    float h01 = hs[9] - agent.z > 0.3 ? agent.z : hs[9];
+    float h11 = hs[10] - agent.z > 0.3 ? agent.z : hs[10];
+    float lo = min(min(h00, h10), min(h01, h11));
+    float hi = max(max(h00, h10), max(h01, h11));
+    float surface = mix(mix(h00, h10, sf.x), mix(h01, h11, sf.x), sf.y);
+    float terrain = idRainTerrain(agent.xy);
+    if (terrain > -1.0e8)
+    {
+        float bend = max(idRainTerrainBend(agent.xy, terrain), 0.0);
+        if (abs(agent.z - terrain) < 0.1 + bend + far_off)
+        {
+            return depth * idSnowGateSloped(agent.z - terrain, rise + bend + far_off) * open;
+        }
+    }
+    IDShelterPlane plane_fit = idShelterFit(st.xy);
+    bool one_plane = hi - lo < 0.1 || (plane_fit.h > -1.0e8 && idShelterPlanar(plane_fit, s0, vec4(h00, h10, h01, h11)));
+    if (one_plane && surface - agent.z < 0.3)
+    {
+        return depth * idSnowGateSloped(agent.z - surface, rise + far_off) * open;
+    }
+    float plane = plane_fit.h > -1.0e8 ? idShelterPlaneAt(plane_fit, sp) : -1.0e9;
+    float on_plane = idSnowGate(agent.z - plane);
+    if (plane > -1.0e8 && on_plane > 0.0)
+    {
+        float corner[4] = float[4](h00, h10, h01, h11);
+        float weight[4] = float[4]((1.0 - sf.x) * (1.0 - sf.y), sf.x * (1.0 - sf.y), (1.0 - sf.x) * sf.y, sf.x * sf.y);
+        float same = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            float on = idShelterPlaneAt(plane_fit, vec2(s0) + vec2(float(k & 1), float(k >> 1)));
+            same += weight[k] * (1.0 - smoothstep(0.08, 0.2, abs(corner[k] - on)));
+        }
+        return depth * on_plane * same * open;
+    }
+    if (counted < 1e-3)
+    {
+        return 0.0;
+    }
+    return depth * clamp(taken / counted, 0.0, 1.0) * open;
+}
+
 uniform vec4 id_wet_time;   // x rain clock (s, wrapped), y rain liquid (0 when snowing), z quality 0..2, w 0
 
 const float ID_RAIN_RING_LEAD = 0.027;
@@ -337,6 +581,12 @@ float idSnowNoise(vec2 p)
     float c = idRainRand(idRainHash(x0 ^ y1));
     float d = idRainRand(idRainHash(x1 ^ y1));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float idSnowPillow(vec2 xy)
+{
+    float n = idSnowNoise(xy * 2.5) * 0.7 + idSnowNoise(xy * 5.3 + vec2(3.1, 7.7)) * 0.3;
+    return 1.0 - (1.0 - n) * (1.0 - n);
 }
 
 float idRainRingDetail(float footprint)
