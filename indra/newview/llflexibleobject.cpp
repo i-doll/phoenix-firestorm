@@ -506,6 +506,10 @@ void LLVolumeImplFlexible::doFlexibleUpdate()
     F32 momentum = 1.0f / friction_coeff;
 
     F32 wind_factor = (mAttributes->getWindSensitivity()*0.1f) * section_length * secondsThisFrame;
+    // <ID:Weather>
+    const bool weather_wind = IDWeather::instance().windInEffect();
+    const LLVector3 weather_wind_velocity = weather_wind ? IDWeather::instance().effectWind() : LLVector3::zero;
+    // </ID:Weather>
     F32 max_angle = atan(section_length*2.f);
 
     F32 force_factor = section_length * secondsThisFrame;
@@ -533,8 +537,8 @@ void LLVolumeImplFlexible::doFlexibleUpdate()
         if (mAttributes->getWindSensitivity() > 0.001f)
         {
             // <ID:Weather>
-            const LLVector3 wind_velocity = IDWeather::instance().windInEffect()
-                ? IDWeather::instance().effectWind()
+            const LLVector3 wind_velocity = weather_wind
+                ? weather_wind_velocity
                 : gAgent.getRegion()->mWind.getVelocity( mSection[i].mPosition );
             mSection[i].mPosition += wind_velocity * wind_factor;
             // </ID:Weather>

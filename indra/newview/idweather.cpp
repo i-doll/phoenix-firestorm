@@ -593,6 +593,10 @@ bool IDWeather::editable() const
 
 bool IDWeather::windInEffect() const
 {
+    if (gIDHeadless)
+    {
+        return false;
+    }
     const IDWeatherSettings& s = inEffect();
     return s.mEnabled && s.mWindOn;
 }
