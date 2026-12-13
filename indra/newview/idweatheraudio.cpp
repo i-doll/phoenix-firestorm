@@ -295,7 +295,7 @@ namespace
 
     // Aurora thunder.rs
     constexpr F32 THUNDER_LEVEL = 0.9f;
-    constexpr F32 THUNDER_MIN_RAIN = 0.4f;
+    constexpr size_t MAX_RINGING = 4;
     constexpr F32 INDOOR_LEVEL = 0.6f;
     constexpr F32 INDOOR_MUFFLE = 0.95f;
     constexpr F32 OPEN_GLIDE_S = 0.5f;
@@ -854,7 +854,7 @@ void IDWeatherAudio::updateThunder()
     {
         mThunderReady = false;
     }
-    if (!mThunderReady && ((weather.inEffect().mThunder && weather.rainLook().mRain >= THUNDER_MIN_RAIN) || weather.thunder().rumbling(now)))
+    if (!mThunderReady && ((weather.inEffect().mThunder && weather.rainLook().mRain >= IDThunder::MIN_RAIN) || weather.thunder().rumbling(now)))
     {
         mThunderReady = true;
         for (S32 i = 0; i < THUNDER_CLIPS * 2; ++i)
@@ -934,6 +934,20 @@ void IDWeatherAudio::updateThunder()
         if (!registerThunderSound(clear_sound) || !registerThunderSound(muffled_sound))
         {
             continue;
+        }
+
+        if (mThunderVoices.size() >= MAX_RINGING)
+        {
+            auto quietest = std::min_element(mThunderVoices.begin(), mThunderVoices.end(),
+                                             [](const ThunderVoice& a, const ThunderVoice& b) { return a.mGain < b.mGain; });
+            for (const LLUUID& id : { quietest->mClear, quietest->mMuffled })
+            {
+                if (LLAudioSource* source = gAudiop->findAudioSource(id))
+                {
+                    gAudiop->cleanupAudioSource(source);
+                }
+            }
+            mThunderVoices.erase(quietest);
         }
 
         ThunderVoice v;

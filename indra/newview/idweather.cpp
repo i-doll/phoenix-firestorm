@@ -719,7 +719,6 @@ LLColor4 idWeatherLinearTint(const LLColor3& srgb, F32 opacity)
 
 namespace
 {
-    constexpr F32 THUNDER_MIN_RAIN = 0.4f;
     constexpr F32 THUNDER_NEAREST = 300.f;
     constexpr F32 THUNDER_FARTHEST = 6000.f;
     constexpr F32 BOLT_FARTHEST = 4500.f;
@@ -732,7 +731,7 @@ namespace
 
     F32 thunderMeanInterval(F32 rain, F32 frequency)
     {
-        const F32 t = llclamp((rain - THUNDER_MIN_RAIN) / (1.f - THUNDER_MIN_RAIN), 0.f, 1.f);
+        const F32 t = llclamp((rain - IDThunder::MIN_RAIN) / (1.f - IDThunder::MIN_RAIN), 0.f, 1.f);
         const F32 f = llclamp(frequency, 0.f, 1.f);
         return 70.f * std::pow(10.f / 70.f, t) * std::pow(4.f, 1.f - 2.f * f);
     }
@@ -885,7 +884,7 @@ void IDThunder::strikeAt(F64 now, F32 distance)
 
 void IDThunder::update(F64 now, bool enabled, F32 rain, F32 frequency)
 {
-    const bool active = enabled && rain >= THUNDER_MIN_RAIN;
+    const bool active = enabled && rain >= MIN_RAIN;
     if (!active)
     {
         mScheduled = false;

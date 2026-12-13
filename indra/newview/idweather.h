@@ -174,6 +174,8 @@ struct IDThunderClap
 class IDThunder
 {
 public:
+    static constexpr F32 MIN_RAIN = 0.4f;
+
     IDThunder();
     void update(F64 now, bool enabled, F32 rain, F32 frequency);
     F32 flash() const { return mFlash; }
