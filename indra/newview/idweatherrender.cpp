@@ -729,6 +729,7 @@ void IDWeatherRender::release()
     mLastCheck = -1.0;
     mSettleUntil = -1.0;
     mFailedAt = -1.0;
+    releaseRain();
 }
 
 bool IDWeatherRender::rainWanted() const
