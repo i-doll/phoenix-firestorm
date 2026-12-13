@@ -48,7 +48,7 @@ uniform mat4  id_eye_to_world;
 uniform int   id_steps;
 uniform int   id_samples;
 uniform int   id_detail_noise;
-// Changes the jitter pattern between passes that are averaged together; 0 for a single pass.
+// The live frame counter, so the jitter pattern changes every frame; 0 for a still or snapshot.
 uniform float id_jitter_seed;
 // The pixels being marched belong to a grid of id_march_grid size (half the screen size, possibly
 // fractional, at half resolution). Each fragment marches the grid pixel at its own coordinate times
@@ -74,10 +74,11 @@ const vec2 ID_SS_OFFSETS[4] = vec2[4](vec2(-0.125, -0.375), vec2(0.375, -0.125),
 
 // Interleaved gradient noise: neighbouring pixels get well-spread offsets, so the live view's
 // upsampling and a snapshot's few samples both average it away. White noise left visible grain.
+// The seed rotates the pattern by the golden ratio so successive live frames sample new offsets.
 float idJitter(vec2 frag, float seed)
 {
-    frag += seed * vec2(47.0, 17.0);
-    return fract(52.9829189 * fract(dot(frag + 0.5, vec2(0.06711056, 0.00583715))));
+    float ign = fract(52.9829189 * fract(dot(frag + 0.5, vec2(0.06711056, 0.00583715))));
+    return fract(ign + seed * 0.618034);
 }
 
 // Distances along the view ray (world direction with z component mu) to the sphere at altitude

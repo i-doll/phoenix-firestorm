@@ -52,7 +52,7 @@ private:
     void setDensityInputs(LLGLSLShader& shader);
     void clearDensityInputs(LLGLSLShader& shader);
     void march(LLRenderTarget& target, LLRenderTarget* depth_src, S32 steps, S32 samples, S32 light_steps, bool detail,
-               const glm::vec2& grid, const glm::ivec2& block, const glm::ivec2& offset);
+               const glm::vec2& grid, const glm::ivec2& block, const glm::ivec2& offset, bool live);
     bool renderLive(LLRenderTarget* depth_src);
     bool ensureLiveTargets(U32 width, U32 height);
     bool historyUsable(const LLVector3d& camera) const;

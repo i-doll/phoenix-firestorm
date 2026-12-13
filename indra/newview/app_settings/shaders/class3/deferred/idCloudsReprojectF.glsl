@@ -26,6 +26,8 @@ uniform vec2  id_march_grid;
 uniform ivec2 id_march_block;
 uniform ivec2 id_march_offset;
 uniform int   id_camera_static;
+// How much of a marched pixel's own sample enters its history.
+uniform float id_history_fresh;
 
 float getDepth(vec2 pos_screen);
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
@@ -38,6 +40,19 @@ const float ID_NO_CLOUD = 1e8;
 bool idSameSurface(float a, float b)
 {
     return abs(a - b) <= 0.05 * max(a, b) + 1.0;
+}
+
+float idBlendDist(float h, float f, float w)
+{
+    if (f > ID_NO_CLOUD)
+    {
+        return h;
+    }
+    if (h > ID_NO_CLOUD)
+    {
+        return f;
+    }
+    return mix(h, f, w);
 }
 
 float idSurfaceWeight(float a, float b)
@@ -53,12 +68,9 @@ void main()
     ivec2 march_max = textureSize(idCloudScene, 0) - 1;
     ivec2 mc = min(cell, march_max);
 
-    if (p - cell * id_march_block == id_march_offset)
-    {
-        frag_data[0] = texelFetch(idCloudScene, mc, 0);
-        frag_data[1] = vec4(texelFetch(idCloudDepth, mc, 0).rg, 0.0, 1.0);
-        return;
-    }
+    bool marched = (p - cell * id_march_block == id_march_offset);
+    vec4 own = texelFetch(idCloudScene, mc, 0);
+    vec2 own_d = texelFetch(idCloudDepth, mc, 0).rg;
 
     vec2 uv = (vec2(p) + 0.5) / id_march_grid;
     float depth = getDepth(uv);
@@ -70,8 +82,15 @@ void main()
     vec2 cur_hd = texelFetch(idCloudHistoryDepth, p, 0).rg;
     if (id_camera_static != 0 && idSameSurface(cur_hd.g, scene_t))
     {
-        frag_data[0] = texelFetch(idCloudHistory, p, 0);
-        frag_data[1] = vec4(cur_hd.r, scene_t, 0.0, 1.0);
+        vec4 h = texelFetch(idCloudHistory, p, 0);
+        float h_dist = cur_hd.r;
+        if (marched)
+        {
+            h_dist = idBlendDist(h_dist, own_d.r, id_history_fresh);
+            h = mix(h, own, id_history_fresh);
+        }
+        frag_data[0] = h;
+        frag_data[1] = vec4(h_dist, scene_t, 0.0, 1.0);
         return;
     }
 
@@ -114,6 +133,11 @@ void main()
         // Nothing nearby saw this surface and the cloud they saw lies behind it.
         fresh = vec4(0.0, 0.0, 0.0, 1.0);
         fresh_dist = 1e9;
+    }
+    if (marched)
+    {
+        fresh = own;
+        fresh_dist = own_d.r;
     }
 
     // Reproject through the cloud seen on this surface, else the cloud this pixel showed last frame.
@@ -179,11 +203,15 @@ void main()
         return;
     }
 
-    // Under camera motion, clamp to this frame's samples of the same surface so stale history cannot linger.
+    // Clamp to this frame's samples of the same surface so stale history cannot linger.
     if (matched)
     {
-        float motion_px = length((puv - uv) * id_march_grid);
-        hist = mix(hist, clamp(hist, lo, hi), clamp(motion_px * 0.5, 0.0, 1.0));
+        hist = clamp(hist, lo, hi);
+    }
+    if (marched)
+    {
+        hist = mix(hist, fresh, id_history_fresh);
+        hist_dist = idBlendDist(hist_dist, fresh_dist, id_history_fresh);
     }
 
     frag_data[0] = hist;

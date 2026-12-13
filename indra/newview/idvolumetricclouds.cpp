@@ -778,7 +778,7 @@ void IDVolumetricClouds::render(LLRenderTarget* screen, LLRenderTarget* depth_sr
     {
         mHistoryValid = false;
         march(mSceneRT, depth_src, full ? FULL_STEPS : LIVE_STEPS, full ? FULL_SAMPLES : 1, FULL_LIGHT_STEPS, true,
-              glm::vec2((F32)mSceneRT.getWidth(), (F32)mSceneRT.getHeight()), glm::ivec2(1), glm::ivec2(0));
+              glm::vec2((F32)mSceneRT.getWidth(), (F32)mSceneRT.getHeight()), glm::ivec2(1), glm::ivec2(0), false);
     }
     composite(mSceneRT, depth_src, LLPipeline::RenderDeferredAtmospheric);
     mSceneFrame = LLFrameTimer::getFrameCount();
@@ -830,12 +830,12 @@ void IDVolumetricClouds::renderProbe(LLRenderTarget* screen, LLRenderTarget* dep
     if (gIDCloudsUpsampleProgram.isComplete())
     {
         const glm::vec2 grid = size / (F32)PROBE_DIVISOR;
-        march(mProbeMarchRT[slot], depth_src, PROBE_STEPS, 1, PROBE_LIGHT_STEPS, false, grid, glm::ivec2(1), glm::ivec2(0));
+        march(mProbeMarchRT[slot], depth_src, PROBE_STEPS, 1, PROBE_LIGHT_STEPS, false, grid, glm::ivec2(1), glm::ivec2(0), false);
         upsample(mProbeMarchRT[slot], scene, depth_src, grid);
     }
     else
     {
-        march(scene, depth_src, PROBE_STEPS, 1, PROBE_LIGHT_STEPS, false, size, glm::ivec2(1), glm::ivec2(0));
+        march(scene, depth_src, PROBE_STEPS, 1, PROBE_LIGHT_STEPS, false, size, glm::ivec2(1), glm::ivec2(0), false);
     }
 
     // renderGeomPostDeferred skips the haze pass on probes at reflection detail 0.
@@ -885,7 +885,7 @@ bool IDVolumetricClouds::renderLive(LLRenderTarget* depth_src)
     if (historyUsable(camera))
     {
         const glm::ivec2 offset = MARCH_ORDER[mTemporalIndex++ % (MARCH_BLOCK_X * MARCH_BLOCK_Y)];
-        march(mMarchRT, depth_src, LIVE_STEPS, 1, FULL_LIGHT_STEPS, true, grid, glm::ivec2(MARCH_BLOCK_X, MARCH_BLOCK_Y), offset);
+        march(mMarchRT, depth_src, LIVE_STEPS, 1, FULL_LIGHT_STEPS, true, grid, glm::ivec2(MARCH_BLOCK_X, MARCH_BLOCK_Y), offset, true);
 
         // Agent coordinates jump by the change of region origin when the camera crosses a region.
         const LLVector3 shift(origin - mHistoryOrigin);
@@ -913,7 +913,7 @@ bool IDVolumetricClouds::renderLive(LLRenderTarget* depth_src)
     }
     else
     {
-        march(next, depth_src, LIVE_STEPS, 1, FULL_LIGHT_STEPS, true, grid, glm::ivec2(1), glm::ivec2(0));
+        march(next, depth_src, LIVE_STEPS, 1, FULL_LIGHT_STEPS, true, grid, glm::ivec2(1), glm::ivec2(0), true);
     }
     upsample(next, mSceneRT, depth_src, grid);
 
@@ -1114,7 +1114,7 @@ void IDVolumetricClouds::clearDensityInputs(LLGLSLShader& shader)
 }
 
 void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src, S32 steps, S32 samples, S32 light_steps, bool detail,
-                               const glm::vec2& grid, const glm::ivec2& block, const glm::ivec2& offset)
+                               const glm::vec2& grid, const glm::ivec2& block, const glm::ivec2& offset, bool live)
 {
     LL_PROFILE_GPU_ZONE("cloud march");
     static LLStaticHashedString s_eye_to_world("id_eye_to_world");
@@ -1125,6 +1125,7 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
     static LLStaticHashedString s_grid("id_march_grid");
     static LLStaticHashedString s_block("id_march_block");
     static LLStaticHashedString s_offset("id_march_offset");
+    static LLStaticHashedString s_jitter_seed("id_jitter_seed");
     static LLStaticHashedString s_fog_shadows("id_fog_shadows");
     static LLStaticHashedString s_shadow_range("id_shadow_range");
     static LLStaticHashedString s_clouds_active("id_clouds_active");
@@ -1146,6 +1147,7 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
     shader.uniform2f(s_grid, grid.x, grid.y);
     shader.uniform2f(s_block, (F32)block.x, (F32)block.y);
     shader.uniform2f(s_offset, (F32)offset.x, (F32)offset.y);
+    shader.uniform1f(s_jitter_seed, live ? (F32)(mTemporalIndex % 1024) : 0.f);
     bindLightCache(shader);
     if (!use_fast)
     {
@@ -1177,6 +1179,7 @@ void IDVolumetricClouds::reproject(LLRenderTarget& target, LLRenderTarget& histo
     static LLStaticHashedString s_block("id_march_block");
     static LLStaticHashedString s_offset("id_march_offset");
     static LLStaticHashedString s_camera_static("id_camera_static");
+    static LLStaticHashedString s_history_fresh("id_history_fresh");
 
     LLGLSLShader& shader = gIDCloudsReprojectProgram;
     LLGLDisable blend(GL_BLEND);
@@ -1194,6 +1197,7 @@ void IDVolumetricClouds::reproject(LLRenderTarget& target, LLRenderTarget& histo
     shader.uniform2i(s_block, MARCH_BLOCK_X, MARCH_BLOCK_Y);
     shader.uniform2i(s_offset, offset.x, offset.y);
     shader.uniform1i(s_camera_static, camera_static ? 1 : 0);
+    shader.uniform1f(s_history_fresh, fullQuality() ? 1.f : 0.25f);
 
     gPipeline.mScreenTriangleVB->setBuffer();
     gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
