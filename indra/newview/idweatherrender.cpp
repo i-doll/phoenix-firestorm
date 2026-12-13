@@ -3767,7 +3767,8 @@ void IDWeatherRender::renderTumbleweedShadows(LLPipeline& pipe)
         for (S32 j = 0; j < 2; ++j)
         {
             LLRenderTarget& map = pipe.mRT->shadow[j];
-            if (!map.getDepth())
+            const bool cleared = pipe.mShadowExtents[j][0].isExactlyZero() && pipe.mShadowExtents[j][1].isExactlyZero();
+            if (j > LLPipeline::RenderShadowSplits || cleared || !map.getDepth())
             {
                 continue;
             }

@@ -1606,13 +1606,12 @@ void IDWeather::update()
 
     updateDebrisLook();
     {
-        const IDWeatherSettings& s = inEffect();
         LLVector2 wind = windInEffect() ? mWind.mNow : LLVector2(gWindVec.mV[VX], gWindVec.mV[VY]);
         if (!std::isfinite(wind.mV[VX]) || !std::isfinite(wind.mV[VY]))
         {
             wind.setZero();
         }
-        mTumbleweeds.update(now, s.mEnabled && s.mTumbleweeds, wind, llclamp(weatherGust(), 0.f, 1.f));
+        mTumbleweeds.update(now, IDWeatherRender::instance().tumbleweedsWanted(), wind, llclamp(weatherGust(), 0.f, 1.f));
     }
     updateFog(dt);
     checkFogDefines();
