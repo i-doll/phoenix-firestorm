@@ -1,6 +1,6 @@
 /**
  * @file idweatherrender.h
- * @brief <ID> Weather rendering: the shelter map and its debug view, and the falling rain and snow.
+ * @brief <ID> Weather rendering: the shelter map and its debug view, the falling rain and snow, and the wet ground's memory.
  *
  * Part of Five's custom Firestorm fork.
  */
@@ -47,7 +47,20 @@ public:
     bool rainFarWanted() const;
     void renderRainFar(LLPipeline& pipe);
 
+    // Where the rain has wet the ground: a camera-following RGBA32F memory stepped each frame from the
+    // shelter map, and the terrain heights around the camera. bindWet() binds both for the passes that read them.
+    bool wetActive();
+    void updateWet();
+    bool bindWet(LLGLSLShader& shader);
+
 private:
+    bool wetWanted() const;
+    bool groundWanted(F64 now) const;
+    void updateGround(F64 now);
+    void releaseShelter();
+    void releaseWet();
+    void releaseGround();
+
     // The uniforms and textures the near and the far rain share. jittered: the depth is read before TAA's resolve.
     void bindRainCommon(LLGLSLShader& shader, LLPipeline& pipe, bool jittered);
     void unbindRainCommon(LLGLSLShader& shader);
@@ -67,6 +80,20 @@ private:
 
     LLRenderTarget mRainScene;  // the lit scene, for the drops to bend
     LLPointer<LLVertexBuffer> mRainVB;
+
+    LLRenderTarget mWet[2];     // stepped from one into the other
+    S32 mWetLatest = 0;
+    bool mWetDrawn = false;
+    LLVector3d mWetOrigin;      // global corner the latest memory was drawn at
+    F32 mWetExtent = 0.f;
+    F64 mWetFailedAt = -1.0;
+
+    LLRenderTarget mGround;
+    bool mGroundValid = false;
+    LLVector3d mGroundOrigin;   // global corner
+    U32 mGroundGeneration = 0;
+    F64 mGroundBuiltAt = -1.0;
+    F64 mGroundFailedAt = -1.0;
 };
 
 #endif // ID_WEATHERRENDER_H

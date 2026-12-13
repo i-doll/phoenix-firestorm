@@ -150,3 +150,81 @@ float idRainLightAtten(float d_over_radius, float falloff)
     float x = 1.0 - clamp((d_over_radius + f) / (1.0 + f), 0.0, 1.0);
     return x * x * 2.0;
 }
+
+uniform sampler2D id_wet_map;     // RGBA32F: x reached height (agent z; 1e9 unknown, -1e9 assumed open), y wetness, z snow (M4; 0 now), w topmost surface
+uniform vec4 id_wet_rect;         // xy corner (agent), z extent (m), w level (standing water)
+uniform vec4 id_wet_cover;        // x snow lying 0..1, y flags: 1 rain falls, 2 puddles may freeze
+uniform sampler2D id_ground_map;  // R32F terrain height, agent z; <= -1e3 no ground
+uniform vec4 id_ground_rect;      // xy corner (agent), z extent (0 = none)
+
+bool idRainPuddlesFrozen()
+{
+    int flags = int(id_wet_cover.y + 0.5);
+    return (flags & 2) != 0 && (flags & 1) == 0 && (idRainSnowing() || id_wet_cover.x > 0.05);
+}
+
+float idRainWetMemory(vec3 agent)
+{
+    float extent = id_wet_rect.z;
+    if (extent <= 0.0)
+    {
+        return -1.0;
+    }
+    int size = textureSize(id_wet_map, 0).x;
+    vec2 pos = (agent.xy - id_wet_rect.xy) / extent * float(size) - 0.5;
+    if (any(lessThan(pos, vec2(0.0))) || any(greaterThan(pos, vec2(float(size - 1)))))
+    {
+        return -1.0;
+    }
+    ivec2 i = ivec2(floor(pos));
+    vec2 f = fract(pos);
+    ivec2 last = ivec2(size - 1);
+    vec4 w = vec4(0.0);
+    for (int k = 0; k < 4; ++k)
+    {
+        vec4 s = texelFetch(id_wet_map, min(i + ivec2(k & 1, k >> 1), last), 0);
+        w[k] = smoothstep(-0.3, -0.05, agent.z - s.x) * s.y;
+    }
+    return mix(mix(w.x, w.y, f.x), mix(w.z, w.w, f.x), f.y);
+}
+
+float idRainTerrain(vec2 agent_xy)
+{
+    float extent = id_ground_rect.z;
+    if (extent <= 0.0)
+    {
+        return -1.0e9;
+    }
+    vec2 uv = (agent_xy - id_ground_rect.xy) / extent;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+    {
+        return -1.0e9;
+    }
+    int size = textureSize(id_ground_map, 0).x;
+    vec2 pos = clamp(uv * float(size) - 0.5, vec2(0.0), vec2(float(size - 1)));
+    ivec2 i = ivec2(floor(pos));
+    ivec2 j = min(i + ivec2(1), ivec2(size - 1));
+    vec2 f = fract(pos);
+    float a = texelFetch(id_ground_map, i, 0).r;
+    float b = texelFetch(id_ground_map, ivec2(j.x, i.y), 0).r;
+    float c = texelFetch(id_ground_map, ivec2(i.x, j.y), 0).r;
+    float d = texelFetch(id_ground_map, j, 0).r;
+    if (min(min(a, b), min(c, d)) < -1.0e3)
+    {
+        return -1.0e9;
+    }
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+vec2 idRainTerrainShape(vec2 agent_xy, float h)
+{
+    float around = 0.0;
+    for (int k = 0; k < 8; ++k)
+    {
+        float a = float(k) * 0.7853982;
+        around += idRainTerrain(agent_xy + vec2(cos(a), sin(a)) * 1.5);
+    }
+    float gx = idRainTerrain(agent_xy + vec2(0.5, 0.0)) - idRainTerrain(agent_xy - vec2(0.5, 0.0));
+    float gy = idRainTerrain(agent_xy + vec2(0.0, 0.5)) - idRainTerrain(agent_xy - vec2(0.0, 0.5));
+    return vec2(around / 8.0 - h, length(vec2(gx, gy)));
+}

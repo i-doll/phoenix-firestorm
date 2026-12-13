@@ -426,6 +426,8 @@ public:
         // </ID:VolumetricClouds>
         ID_SHELTER_MAP,                     //  "id_shelter_map" <ID:Weather/>
         ID_RAIN_SCENE_MAP,                  //  "id_rain_scene_map" <ID:Weather/>
+        ID_WET_MAP,                         //  "id_wet_map" <ID:Weather/>
+        ID_GROUND_MAP,                      //  "id_ground_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;
