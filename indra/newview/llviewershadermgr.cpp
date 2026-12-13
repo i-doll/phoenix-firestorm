@@ -286,6 +286,7 @@ LLGLSLShader            gIDRainFarProgram;
 LLGLSLShader            gIDRainWetUpdateProgram;
 LLGLSLShader            gIDRainWetProgram;
 LLGLSLShader            gIDSnowPrintProgram;
+LLGLSLShader            gIDLightningProgram;
 // </ID:Weather>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -2385,6 +2386,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDRainWetUpdateProgram.unload();
         gIDRainWetProgram.unload();
         gIDSnowPrintProgram.unload();
+        gIDLightningProgram.unload();
         // </ID:Weather>
 
         for (auto i = 0; i < 4; ++i)
@@ -4838,6 +4840,24 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDSnowPrintProgram.mName << " failed to build, the snow takes no prints" << LL_ENDL;
             gIDSnowPrintProgram.unload();
+        }
+
+        gIDLightningProgram.mName = "deferred/idLightningV.glsl";
+        gIDLightningProgram.mFeatures.calculatesAtmospherics = true;
+        gIDLightningProgram.mFeatures.hasAtmospherics = true;
+        gIDLightningProgram.mFeatures.hasGamma = true;
+        gIDLightningProgram.mFeatures.hasSrgb = true;
+        gIDLightningProgram.mFeatures.isDeferred = true;
+        gIDLightningProgram.mFeatures.isAlphaLighting = true;
+        gIDLightningProgram.mShaderFiles.clear();
+        gIDLightningProgram.clearPermutations();
+        gIDLightningProgram.mShaderFiles.push_back(make_pair("deferred/idLightningV.glsl", GL_VERTEX_SHADER));
+        gIDLightningProgram.mShaderFiles.push_back(make_pair("deferred/idLightningF.glsl", GL_FRAGMENT_SHADER));
+        gIDLightningProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDLightningProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDLightningProgram.mName << " failed to build, no lightning bolts show" << LL_ENDL;
+            gIDLightningProgram.unload();
         }
     }
     // </ID:Weather>

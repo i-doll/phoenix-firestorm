@@ -433,6 +433,7 @@ public:
         ID_SNOW_ROUGH_MAP,                  //  "id_snow_rough_map" <ID:Weather/>
         ID_SNOW_TRAIL_MAP,                  //  "id_snow_trail_map" <ID:Weather/>
         ID_SNOW_PRINTS_MAP,                 //  "id_snow_prints_map" <ID:Weather/>
+        ID_LIGHTNING_MAP,                   //  "id_lightning_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;

@@ -48,6 +48,7 @@
 
 #include "glm/gtc/type_ptr.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <vector>
@@ -481,6 +482,7 @@ namespace
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_SHELTER_DEBUG("ID Weather Shelter Debug");
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_RAIN("ID Weather Rain");
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_RAIN_FAR("ID Weather Distant Rain");
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_LIGHTNING("ID Weather Lightning");
 
     bool shelter_active()
     {
@@ -522,6 +524,15 @@ namespace
                                      [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderRain(ctx.mPipe); }, &rain_active,
                                      true);
 
+    bool lightning_active()
+    {
+        return IDWeatherRender::instance().lightningWanted();
+    }
+
+    FSFrameHooks::Registration sLightning(FSFramePoint::PostHDRScene, -60, "ID Weather Lightning", FTM_ID_WEATHER_LIGHTNING,
+                                          [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderLightning(ctx.mPipe); },
+                                          &lightning_active, true);
+
     bool rain_far_active()
     {
         return IDWeatherRender::instance().rainFarWanted();
@@ -562,6 +573,11 @@ namespace
     constexpr U32 PRINTS_PER_ROW = 128;
     constexpr U32 PRINT_ROWS = IDWeatherTrail::MAX_PRINTS / PRINTS_PER_ROW;
     static_assert(sizeof(IDSnowPrint) == 8 * sizeof(F32), "a print is two RGBA32F texels");
+
+    // Two of the largest bolts at once: a 64-segment channel and five 16-segment forks each (IDThunder::buildBolt)
+    constexpr U32 LIGHTNING_SEGMENTS = 2 * (64 + 5 * 16);
+    constexpr U32 LIGHTNING_TEXELS = 5;
+    std::vector<IDBoltSegment> sBolts;
 
     void bindRainLook(LLGLSLShader& shader)
     {
@@ -858,6 +874,7 @@ void IDWeatherRender::release()
     releaseWetSurfaces();
     releaseSnowTextures();
     releaseTrail();
+    releaseLightning();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -1164,6 +1181,163 @@ void IDWeatherRender::releaseRain()
         mRainScene.release();
     }
     mRainVB = nullptr;
+}
+
+bool IDWeatherRender::lightningWanted()
+{
+    sBolts.clear();
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    if (gIDHeadless || !camera || !gIDLightningProgram.isComplete() || LLViewerCamera::getInstance()->cameraUnderWater())
+    {
+        return false;
+    }
+    const glm::mat4 view_to_agent = glm::inverse(camera->mView);
+    const LLVector3 eye(view_to_agent[3][0], view_to_agent[3][1], view_to_agent[3][2]);
+    IDWeather::instance().thunder().bolts(LLFrameTimer::getElapsedSeconds(), eye, LLEnvironment::instance().getWaterHeight(),
+                                          LLViewerCamera::getInstance()->getFar(), sBolts);
+    return !sBolts.empty();
+}
+
+void IDWeatherRender::renderLightning(LLPipeline& pipe)
+{
+    static LLStaticHashedString s_view_proj("id_lightning_view_proj");
+    static LLStaticHashedString s_inv_proj("id_lightning_inv_proj");
+    static LLStaticHashedString s_cam("id_lightning_cam");
+    static LLStaticHashedString s_cam_right("id_lightning_cam_right");
+    static LLStaticHashedString s_screen("id_lightning_screen");
+    static LLStaticHashedString s_mask("id_lightning_mask");
+
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    LLRenderTarget& screen = pipe.mRT->screen;
+    LLRenderTarget& deferred = pipe.mRT->deferredScreen;
+    if (sBolts.empty() || !camera || !screen.isComplete() || !deferred.getDepth())
+    {
+        return;
+    }
+
+    if (mLightningVB.isNull())
+    {
+        mLightningVB = quadVertices();
+        if (mLightningVB.isNull())
+        {
+            LL_WARNS_ONCE("IDWeather") << "Lightning: its vertex buffer could not be allocated, no bolts show" << LL_ENDL;
+            return;
+        }
+    }
+    if (!mLightningTex)
+    {
+        glGenTextures(1, &mLightningTex);
+        if (!mLightningTex)
+        {
+            LL_WARNS_ONCE("IDWeather") << "Lightning: its segment texture could not be allocated, no bolts show" << LL_ENDL;
+            return;
+        }
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mLightningTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, LIGHTNING_TEXELS, LIGHTNING_SEGMENTS, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+    }
+
+    const U32 count = std::min((U32)sBolts.size(), LIGHTNING_SEGMENTS);
+    static std::vector<F32> texels;
+    texels.resize(count * LIGHTNING_TEXELS * 4);
+    F32* t = texels.data();
+    for (U32 i = 0; i < count; ++i)
+    {
+        const IDBoltSegment& s = sBolts[i];
+        const F32 row[LIGHTNING_TEXELS * 4] = {
+            s.mA.mV[VX], s.mA.mV[VY], s.mA.mV[VZ], s.mWidth,
+            s.mB.mV[VX], s.mB.mV[VY], s.mB.mV[VZ], 0.f,
+            s.mCore.mV[VRED], s.mCore.mV[VGREEN], s.mCore.mV[VBLUE], s.mCoreAlpha,
+            s.mHalo.mV[VRED], s.mHalo.mV[VGREEN], s.mHalo.mV[VBLUE], s.mHaloAlpha,
+            s.mCoreGlow, s.mHaloGlow, 0.f, 0.f,
+        };
+        std::copy_n(row, LIGHTNING_TEXELS * 4, t);
+        t += LIGHTNING_TEXELS * 4;
+    }
+    gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mLightningTex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, LIGHTNING_TEXELS, (GLsizei)count, GL_RGBA, GL_FLOAT, texels.data());
+    gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+
+    ViewTerms terms;
+    const bool fsr = FSFSR::frameActive();
+    if (!viewTerms(terms, fsr))
+    {
+        return;
+    }
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    if (fsr)
+    {
+        FSFrameData::viewJitter(jitter_x, jitter_y);
+    }
+    const glm::mat4& view = camera->mView;
+    const glm::mat4 view_proj =
+        glm::mat4(FSFrameData::jittered(glm::dmat4(FSReverseZ::rasterProjection(camera->mProj)), jitter_x, jitter_y)) * view;
+    const LLVector3 cam_right(view[0][0], view[1][0], view[2][0]);
+    const U32 width = screen.getWidth();
+    const U32 height = screen.getHeight();
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLEnable blend(GL_BLEND);
+
+    auto draw = [&](bool mask)
+    {
+        LLGLSLShader& shader = gIDLightningProgram;
+        shader.bind();
+        shader.uniform1i(s_mask, mask ? 1 : 0);
+        shader.uniformMatrix4fv(s_view_proj, 1, GL_FALSE, glm::value_ptr(view_proj));
+        shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(terms.mInvProj));
+        shader.uniform3f(s_cam, terms.mCamAgent.mV[VX], terms.mCamAgent.mV[VY], terms.mCamAgent.mV[VZ]);
+        shader.uniform3f(s_cam_right, cam_right.mV[VX], cam_right.mV[VY], cam_right.mV[VZ]);
+        shader.uniform4f(s_screen, (F32)width, (F32)height, 1.f / (F32)width, 1.f / (F32)height);
+        shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, &deferred, true, LLTexUnit::TFO_POINT);
+        const S32 channel = shader.enableTexture(LLShaderMgr::ID_LIGHTNING_MAP, LLTexUnit::TT_TEXTURE);
+        if (channel > -1)
+        {
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mLightningTex);
+        }
+
+        mLightningVB->setBuffer();
+        gGL.syncMatrices();
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)(count * 2));
+
+        shader.unbindTexture(LLShaderMgr::ID_LIGHTNING_MAP);
+        shader.unbindTexture(LLShaderMgr::DEFERRED_DEPTH);
+        shader.unbind();
+    };
+
+    screen.bindTarget();
+    gGL.setColorMask(true, true);
+    gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
+    draw(false);
+    screen.flush();
+
+    if (LLRenderTarget* mask = fsr ? FSFSR::idMovingMask(width, height) : nullptr)
+    {
+        mask->bindTarget();
+        glBlendEquationSeparate(GL_MAX, GL_MAX);
+        draw(true);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        mask->flush();
+    }
+
+    gGL.setSceneBlendType(LLRender::BT_ALPHA);
+}
+
+void IDWeatherRender::releaseLightning()
+{
+    mLightningVB = nullptr;
+    if (mLightningTex)
+    {
+        LLImageGL::deleteTextures(1, &mLightningTex);
+        mLightningTex = 0;
+    }
 }
 
 bool IDWeatherRender::wetWanted() const

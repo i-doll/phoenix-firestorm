@@ -2209,6 +2209,7 @@ void LLShaderMgr::initAttribsAndUniforms()
     mReservedUniforms.push_back("id_snow_rough_map"); // <ID:Weather/>
     mReservedUniforms.push_back("id_snow_trail_map"); // <ID:Weather/>
     mReservedUniforms.push_back("id_snow_prints_map"); // <ID:Weather/>
+    mReservedUniforms.push_back("id_lightning_map"); // <ID:Weather/>
 
     llassert(mReservedUniforms.size() == END_RESERVED_UNIFORMS);
 

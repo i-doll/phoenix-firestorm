@@ -56,6 +56,10 @@ public:
     bool rainFarWanted() const;
     void renderRainFar(LLPipeline& pipe);
 
+    // The lightning bolts, added to the lit scene. lightningWanted() gathers this frame's segments and says whether there are any.
+    bool lightningWanted();
+    void renderLightning(LLPipeline& pipe);
+
     // Where the rain has wet the ground: a camera-following RGBA32F memory stepped each frame from the
     // shelter map, and the terrain heights around the camera. bindWet() binds both for the passes that read them.
     bool wetActive();
@@ -92,6 +96,7 @@ private:
     void releaseShelter();
     void releaseWet();
     void releaseGround();
+    void releaseLightning();
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -126,6 +131,9 @@ private:
 
     LLRenderTarget mRainScene;  // the lit scene, for the drops to bend
     LLPointer<LLVertexBuffer> mRainVB;
+
+    LLPointer<LLVertexBuffer> mLightningVB;
+    U32 mLightningTex = 0;      // RGBA32F, the bolts' segments, five texels each
 
     LLRenderTarget mWet[2];     // stepped from one into the other
     S32 mWetLatest = 0;
