@@ -59,6 +59,7 @@ private:
     std::string windWord(F32 level) const;
     std::string amountWord(bool snow, F32 amount) const;
     std::string flakeWord(F32 size) const;
+    std::string thunderWord(F32 level) const;
 
     LLTextBox*          mSummaryText = nullptr;
     LLCheckBoxCtrl*     mEnabledCheck = nullptr;
@@ -107,6 +108,10 @@ private:
     LLTextBox*          mSnowFootprintsReachWord = nullptr;
     LLCheckBoxCtrl*     mMeltsCheck = nullptr;
     LLButton*           mFillSnowBtn = nullptr;
+    LLCheckBoxCtrl*     mThunderCheck = nullptr;
+    LLSliderCtrl*       mThunderFrequencySlider = nullptr;
+    LLTextBox*          mThunderFrequencyWord = nullptr;
+    LLTextBox*          mThunderSnowNote = nullptr;
     LLPanel*            mWeatherPanel = nullptr;
 
     struct WindRow

@@ -34,6 +34,9 @@
     <floater.string name="wind_steady">Steady wind</floater.string>
     <floater.string name="wind_strong">Strong wind</floater.string>
     <floater.string name="wind_gale">Gale</floater.string>
+    <floater.string name="thunder_seldom">Seldom</floater.string>
+    <floater.string name="thunder_pace">The storm’s pace</floater.string>
+    <floater.string name="thunder_often">Often</floater.string>
     <floater.string name="wind_region">Region’s</floater.string>
     <floater.string name="compass_n">N</floater.string>
     <floater.string name="compass_ne">NE</floater.string>
@@ -87,7 +90,7 @@
      width="496">
         <panel
          follows="left|top"
-         height="760"
+         height="856"
          layout="topleft"
          left="0"
          name="weather_panel"
@@ -646,6 +649,63 @@
          show_text="true"
          top="682"
          width="330" />
+        <text
+         follows="left|top"
+         font="SansSerifBold"
+         height="16"
+         layout="topleft"
+         left="10"
+         name="thunder_label"
+         top="758"
+         width="460">
+            Thunder
+        </text>
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Thunder"
+         layout="topleft"
+         left="10"
+         name="thunder_check"
+         tool_tip="Thunder and lightning in heavy rain."
+         top="780"
+         width="200" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="2"
+         follows="left|top"
+         height="18"
+         increment="0.01"
+         label="Strikes"
+         label_width="80"
+         layout="topleft"
+         left="10"
+         max_val="1"
+         min_val="0"
+         name="thunder_frequency_slider"
+         show_text="false"
+         tool_tip="How often lightning strikes. Heavier rain brings more."
+         top="806"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="thunder_frequency_word"
+         top="808"
+         width="104" />
+        <text
+         follows="left|top"
+         height="16"
+         layout="topleft"
+         left="10"
+         name="thunder_snow_note"
+         top="830"
+         visible="false"
+         width="460">
+            Thunder rests while it snows.
+        </text>
         </panel>
     </scroll_container>
 

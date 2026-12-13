@@ -46,7 +46,8 @@ namespace
     constexpr F32 FOOTPRINTS_REACH_STEP = 8.f;
     const char* const WIND_ROWS[] = { "wind_check", "follow_check", "wind_north_label", "wind_dial",
                                       "wind_summary", "lulls_slider", "lulls_word", "gusts_slider",
-                                      "gusts_word", "from_slider" };
+                                      "gusts_word", "from_slider", "thunder_label", "thunder_check",
+                                      "thunder_frequency_slider", "thunder_frequency_word", "thunder_snow_note" };
 
     F32 snapDirection(F32 degrees)
     {
@@ -109,6 +110,10 @@ bool IDFloaterWeather::postBuild()
     mSnowFootprintsReachWord = getChild<LLTextBox>("snow_footprints_reach_word");
     mMeltsCheck = getChild<LLCheckBoxCtrl>("melts_check");
     mFillSnowBtn = getChild<LLButton>("fill_snow_btn");
+    mThunderCheck = getChild<LLCheckBoxCtrl>("thunder_check");
+    mThunderFrequencySlider = getChild<LLSliderCtrl>("thunder_frequency_slider");
+    mThunderFrequencyWord = getChild<LLTextBox>("thunder_frequency_word");
+    mThunderSnowNote = getChild<LLTextBox>("thunder_snow_note");
     mWeatherPanel = getChild<LLPanel>("weather_panel");
 
     mPanelHeight = mWeatherPanel->getRect().getHeight();
@@ -237,6 +242,16 @@ bool IDFloaterWeather::postBuild()
         }
     });
 
+    mThunderCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mThunderCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mThunder = on; });
+    });
+    mThunderFrequencySlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mThunderFrequencySlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mThunderFrequency);
+    });
+
     mStateConnection = IDWeather::instance().mChanged.connect([this]() { refreshFromState(); });
 
     refreshSaved();
@@ -343,6 +358,11 @@ void IDFloaterWeather::refreshFromState()
     }
     layoutGround();
 
+    mThunderCheck->setValue(s.mThunder);
+    mThunderFrequencySlider->setValue(s.mThunderFrequency);
+    mThunderFrequencyWord->setText(thunderWord(s.mThunderFrequency));
+    mThunderSnowNote->setVisible(mSnowing);
+
     mSnowSizeSlider->setVisible(mSnowing);
     mSnowSizeWord->setVisible(mSnowing);
     mThicknessSlider->setVisible(!mSnowing);
@@ -402,6 +422,9 @@ void IDFloaterWeather::updateEnabled()
     mSnowFootprintsCheck->setEnabled(settles);
     mSnowFootprintsReachSlider->setEnabled(settles && s.mSnowFootprints);
     mMeltsCheck->setEnabled(editable);
+    const bool thunderCard = falling && !mSnowing;
+    mThunderCheck->setEnabled(thunderCard);
+    mThunderFrequencySlider->setEnabled(thunderCard && s.mThunder);
     mFillSnowBtn->setEnabled(settles && s.mEnabled);
 }
 
@@ -455,6 +478,11 @@ std::string IDFloaterWeather::amountWord(bool snow, F32 amount) const
 std::string IDFloaterWeather::flakeWord(F32 size) const
 {
     return getString(size < 0.33f ? "flake_fine" : size < 0.67f ? "flake_medium" : "flake_big");
+}
+
+std::string IDFloaterWeather::thunderWord(F32 level) const
+{
+    return getString(level < 0.25f ? "thunder_seldom" : level < 0.7f ? "thunder_pace" : "thunder_often");
 }
 
 std::string IDFloaterWeather::windWord(F32 level) const
