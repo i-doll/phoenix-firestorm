@@ -1165,6 +1165,13 @@ void IDWeatherRender::updateWet()
         prepareSnowTextures();
     }
 
+    IDWeather& weather = IDWeather::instance();
+    const IDWeatherSettings& effect = weather.inEffect();
+    const F32 snowing = weather.rainWet().mSnowRate;
+    const bool footprints = !gIDHeadless && effect.mEnabled && effect.mSnowFootprints && effect.mSnowSettles &&
+                            (snowing > 0.f || weather.snowLying());
+    weather.trail().press(LLFrameTimer::getFrameDeltaTimeF32(), footprints, snowing);
+
     const F64 now = LLFrameTimer::getElapsedSeconds();
     updateGround(now);
     if (!wetWanted())

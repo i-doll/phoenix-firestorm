@@ -102,6 +102,7 @@ set(viewer_SOURCE_FILES
     idweather.cpp  # <ID> Weather: settings model and presets
     idfloaterweather.cpp  # <ID> Weather: window
     idweatherrender.cpp  # <ID> Weather: shelter map
+    idweathertrail.cpp  # <ID> Weather: footprints in the lying snow
     idweatheraudio.cpp  # <ID> Weather: sky openness for sound and wind
     idvolumetricclouds.cpp  # <ID> Volumetric clouds: renderer
     idfloatervolumetricclouds.cpp  # <ID> Volumetric clouds: editor floater
@@ -1173,6 +1174,7 @@ set(viewer_HEADER_FILES
     idweather.h  # <ID> Weather: settings model and presets
     idfloaterweather.h  # <ID> Weather: window
     idweatherrender.h  # <ID> Weather: shelter map
+    idweathertrail.h  # <ID> Weather: footprints in the lying snow
     idweatheraudio.h  # <ID> Weather: sky openness for sound and wind
     idvolumetricclouds.h  # <ID> Volumetric clouds: renderer
     idfloatervolumetricclouds.h  # <ID> Volumetric clouds: editor floater

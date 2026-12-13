@@ -8,6 +8,7 @@
 #ifndef ID_WEATHER_H
 #define ID_WEATHER_H
 
+#include "idweathertrail.h"
 #include "llsd.h"
 #include "llsingleton.h"
 #include "v2math.h"
@@ -172,6 +173,8 @@ public:
     void fillSnow();
     bool snowLying() const;
     U32 groundEpoch() const { return mGroundEpoch; }
+    IDWeatherTrail& trail() { return mTrail; }
+    const IDWeatherTrail& trail() const { return mTrail; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -193,6 +196,7 @@ private:
     F64 mRainClock = 0.0;
     IDRainWet mRainWet;
     U32 mGroundEpoch = 0;
+    IDWeatherTrail mTrail;
     bool mTeleporting = false;
     U64 mTeleportFrom = 0;
     F32 mWindScale = 1.f;
