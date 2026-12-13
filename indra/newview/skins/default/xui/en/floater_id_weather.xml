@@ -153,6 +153,7 @@
          width="444" />
     </scroll_container>
     <line_editor
+     commit_on_focus_lost="false"
      follows="left|top"
      height="22"
      label="Preset name"
