@@ -341,6 +341,12 @@ bool LLShaderMgr::attachShaderFeatures(LLGLSLShader * shader)
             return false;
         }
         // </FS:Trish>
+        // <ID:Weather>
+        if (LLGLSLShader::sGlobalDefines.count("ID_WEATHER_FOG") && !shader->attachFragmentObject("deferred/idWeatherFogF.glsl"))
+        {
+            return false;
+        }
+        // </ID:Weather>
 
         // <FS:Trish> FSRenderAerialPerspectiveLUT: the haze from the main view's table, used by the haze pass and
         // the forward alpha in place of applySkyAndWaterFog's haze (LLViewerShaderMgr::loadBasicShaders)

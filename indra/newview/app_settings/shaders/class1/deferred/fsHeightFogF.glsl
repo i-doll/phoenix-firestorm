@@ -77,6 +77,12 @@ uniform float sky_hdr_scale;
 
 vec3 srgb_to_linear(vec3 col);
 
+// <ID:Weather>
+#ifdef ID_WEATHER_FOG
+float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool sky, float plain); // idWeatherFogF.glsl
+#endif
+// </ID:Weather>
+
 // Integral over height of the density relative to the base: h below the base (even density
 // there), (1 - exp(-k h)) / k above it.
 float fsHeightFogPrimitive(float h, float k)
@@ -400,6 +406,11 @@ vec4 fsHeightFog(vec3 pos, bool sky)
 
     float h1 = h0 + rise * dist;
     float opacity = fsHeightFogOpacity(h0, h1, dist, wind);
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    opacity = idWeatherFogOpacity(view_dir, dist, h0, rise, sky, opacity);
+#endif
+    // </ID:Weather>
 #ifdef FS_VOLUMETRIC_FOG
     // Within the grid's range its colour is all there is: the analytic light is not evaluated.
     // Past it the same lookup gives the near colour below.

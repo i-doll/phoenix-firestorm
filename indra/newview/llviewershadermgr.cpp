@@ -1882,6 +1882,12 @@ std::string LLViewerShaderMgr::loadBasicShaders()
         index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/fsHeightFogF.glsl",                1) );
     }
     // </FS:Trish>
+    // <ID:Weather>
+    if (attribs.count("ID_WEATHER_FOG"))
+    {
+        index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/idWeatherFogF.glsl",               1) );
+    }
+    // </ID:Weather>
     // <FS:Trish> FSRenderAerialPerspectiveLUT, attached next to waterFogF.glsl (LLShaderMgr::attachShaderFeatures)
     if (attribs.count("FS_AERIAL_LUT"))
     {

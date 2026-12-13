@@ -568,6 +568,57 @@ namespace
     constexpr F64 GROUND_KEEP_SECONDS = 1500.0;
     constexpr F32 NO_GROUND = -1.0e4f;
 
+    // The weather fog's ground (AV fog_ground.rs): 256 cells of 4 m over 1024 m, the corner snapped to 32 m
+    constexpr S32 FOG_GROUND_RES = 256;
+    constexpr F64 FOG_GROUND_EXTENT_M = 1024.0;
+    constexpr F64 FOG_GROUND_CELL_M = FOG_GROUND_EXTENT_M / FOG_GROUND_RES;
+    constexpr F64 FOG_GROUND_SNAP_M = 32.0;
+    constexpr F64 FOG_GROUND_REFRESH_SECONDS = 4.0;
+    constexpr S32 FOG_GROUND_SMOOTH = 4;
+    // Raw units outside LLRender's, bound once a frame: idWeatherFogF.glsl's layout bindings
+    constexpr GLuint FOG_GROUND_UNIT = 53;
+    constexpr GLuint FOG_SHELTER_UNIT = 55;
+
+    void bindFogUnit(GLuint unit, GLuint name)
+    {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, name);
+        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
+    }
+
+    // One box pass of FOG_GROUND_SMOOTH cells each side, along the rows or the columns; the edges average the cells they have
+    void fogBoxPass(const std::vector<F32>& src, std::vector<F32>& dst, bool along_rows)
+    {
+        const S32 n = FOG_GROUND_RES;
+        for (S32 y = 0; y < n; ++y)
+        {
+            for (S32 x = 0; x < n; ++x)
+            {
+                const S32 c = along_rows ? x : y;
+                const S32 a = llmax(c - FOG_GROUND_SMOOTH, 0);
+                const S32 b = llmin(c + FOG_GROUND_SMOOTH, n - 1);
+                F32 sum = 0.f;
+                for (S32 k = a; k <= b; ++k)
+                {
+                    sum += along_rows ? src[y * n + k] : src[k * n + x];
+                }
+                dst[y * n + x] = sum / (F32)(b - a + 1);
+            }
+        }
+    }
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_FOG_GROUND("ID Weather Fog Ground");
+
+    bool fog_ground_active()
+    {
+        return IDWeatherRender::instance().fogGroundActive();
+    }
+
+    // After the northern lights, before the shadows and everything that draws the fog
+    FSFrameHooks::Registration sFogGround(FSFramePoint::BeforeShadows, 10, "ID Weather Fog Ground", FTM_ID_WEATHER_FOG_GROUND,
+                                          [](FSFrameHookContext&) { IDWeatherRender::instance().updateFogGround(); }, &fog_ground_active,
+                                          true);
+
     // The trail map: 2048 texels over the footprints' reach, its corner snapped to 32 texels
     constexpr U32 TRAIL_SIZE = 2048;
     constexpr F32 TRAIL_SNAP_TEXELS = 32.f;
@@ -809,6 +860,10 @@ void IDWeatherRender::updateShelter()
     mOriginY = origin_y;
     mCentre = centre;
     mHash = hash;
+    if (idWeatherFogOn())
+    {
+        bindFogUnit(FOG_SHELTER_UNIT, mMap.getTexture());
+    }
 }
 
 bool IDWeatherRender::bindShelter(LLGLSLShader& shader)
@@ -897,6 +952,7 @@ void IDWeatherRender::release()
     releaseTrail();
     releaseLightning();
     releaseAurora();
+    releaseFogGround();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -2319,12 +2375,182 @@ void IDWeatherRender::releaseAurora()
     mAuroraIdle = 0;
 }
 
+bool IDWeatherRender::fogGroundActive()
+{
+    if (idWeatherFogOn())
+    {
+        return true;
+    }
+    if (mFogGroundTex || mFogGroundValid)
+    {
+        releaseFogGround();
+    }
+    return false;
+}
+
+void IDWeatherRender::updateFogGround()
+{
+    LLEnvironment& environment = LLEnvironment::instance();
+    if (!environment.getCurrentEnvironmentInstance())
+    {
+        return;
+    }
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    const F32 water = environment.getWaterHeight();
+    const LLVector3d eye = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
+    const LLVector3d origin(floor(eye.mdV[VX] / FOG_GROUND_SNAP_M) * FOG_GROUND_SNAP_M - FOG_GROUND_EXTENT_M * 0.5,
+                            floor(eye.mdV[VY] / FOG_GROUND_SNAP_M) * FOG_GROUND_SNAP_M - FOG_GROUND_EXTENT_M * 0.5, 0.0);
+    const bool moved = !mFogGroundValid || origin != mFogGroundOrigin;
+    const bool stale = now - mFogGroundBuiltAt >= FOG_GROUND_REFRESH_SECONDS || now < mFogGroundBuiltAt;
+
+    if ((moved || stale) && !mFogGroundTex)
+    {
+        glGenTextures(1, &mFogGroundTex);
+        if (mFogGroundTex)
+        {
+            gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mFogGroundTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, FOG_GROUND_RES, FOG_GROUND_RES, 0, GL_RG, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        }
+        else
+        {
+            LL_WARNS_ONCE("IDWeather") << "Weather fog: its ground texture could not be allocated, the fog lies level" << LL_ENDL;
+        }
+    }
+
+    if ((moved || stale) && mFogGroundTex)
+    {
+        // Each cell centre from the region it falls in; the water outside every region, and under the ground nowhere
+        const S32 cells = FOG_GROUND_RES * FOG_GROUND_RES;
+        std::vector<F32> raw(cells, water);
+        for (LLViewerRegion* region : LLWorld::getInstance()->getRegionList())
+        {
+            if (!region || !region->getLand().hasZData())
+            {
+                continue;
+            }
+            const LLSurface& land = region->getLand();
+            const LLVector3d& corner = region->getOriginGlobal();
+            const F64 width = region->getWidth();
+            const S32 i0 = llmax(0, (S32)ceil((corner.mdV[VX] - origin.mdV[VX]) / FOG_GROUND_CELL_M - 0.5));
+            const S32 j0 = llmax(0, (S32)ceil((corner.mdV[VY] - origin.mdV[VY]) / FOG_GROUND_CELL_M - 0.5));
+            const S32 i1 = llmin(FOG_GROUND_RES, (S32)ceil((corner.mdV[VX] + width - origin.mdV[VX]) / FOG_GROUND_CELL_M - 0.5));
+            const S32 j1 = llmin(FOG_GROUND_RES, (S32)ceil((corner.mdV[VY] + width - origin.mdV[VY]) / FOG_GROUND_CELL_M - 0.5));
+            for (S32 j = j0; j < j1; ++j)
+            {
+                const F32 y = (F32)(origin.mdV[VY] + (j + 0.5) * FOG_GROUND_CELL_M - corner.mdV[VY]);
+                for (S32 i = i0; i < i1; ++i)
+                {
+                    const F32 x = (F32)(origin.mdV[VX] + (i + 0.5) * FOG_GROUND_CELL_M - corner.mdV[VX]);
+                    raw[j * FOG_GROUND_RES + i] = llmax(land.resolveHeightRegion(x, y), water);
+                }
+            }
+        }
+
+        mFogGroundSmooth = raw;
+        std::vector<F32> across(cells);
+        for (S32 round = 0; round < 2; ++round)
+        {
+            fogBoxPass(mFogGroundSmooth, across, true);
+            fogBoxPass(across, mFogGroundSmooth, false);
+        }
+
+        std::vector<F32> texels(cells * 2);
+        for (S32 i = 0; i < cells; ++i)
+        {
+            texels[2 * i] = raw[i];
+            texels[2 * i + 1] = mFogGroundSmooth[i];
+        }
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mFogGroundTex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, FOG_GROUND_RES, FOG_GROUND_RES, GL_RG, GL_FLOAT, texels.data());
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+
+        mFogGroundValid = true;
+        mFogGroundOrigin = origin;
+        mFogGroundBuiltAt = now;
+    }
+
+    bindFogUnit(FOG_GROUND_UNIT, mFogGroundValid ? mFogGroundTex : 0);
+    bindFogUnit(FOG_SHELTER_UNIT, mValid && mMap.isComplete() ? mMap.getTexture() : 0);
+}
+
+F32 IDWeatherRender::fogGroundAt(const LLVector3& agent, F32 water) const
+{
+    const S32 n = FOG_GROUND_RES;
+    if (!mFogGroundValid || (S32)mFogGroundSmooth.size() != n * n)
+    {
+        return water;
+    }
+    const LLVector3d global = gAgent.getPosGlobalFromAgent(agent);
+    const F64 u = (global.mdV[VX] - mFogGroundOrigin.mdV[VX]) / FOG_GROUND_EXTENT_M;
+    const F64 v = (global.mdV[VY] - mFogGroundOrigin.mdV[VY]) / FOG_GROUND_EXTENT_M;
+    if (!(u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0))
+    {
+        return water;
+    }
+    const F32 px = llclamp((F32)(u * n) - 0.5f, 0.f, (F32)(n - 1));
+    const F32 py = llclamp((F32)(v * n) - 0.5f, 0.f, (F32)(n - 1));
+    const S32 x0 = (S32)floorf(px);
+    const S32 y0 = (S32)floorf(py);
+    const S32 x1 = llmin(x0 + 1, n - 1);
+    const S32 y1 = llmin(y0 + 1, n - 1);
+    const F32 fx = px - (F32)x0;
+    const F32 fy = py - (F32)y0;
+    const std::vector<F32>& h = mFogGroundSmooth;
+    const F32 top = lerp(h[y0 * n + x0], h[y0 * n + x1], fx);
+    const F32 bottom = lerp(h[y1 * n + x0], h[y1 * n + x1], fx);
+    return lerp(top, bottom, fy);
+}
+
+void IDWeatherRender::fogRects(LLVector4& ground, LLVector4& shelter) const
+{
+    ground.set(0.f, 0.f, 0.f, 0.f);
+    shelter.set(0.f, 0.f, 0.f, 0.f);
+    if (mFogGroundValid && mFogGroundTex)
+    {
+        const LLVector3 corner = gAgent.getPosAgentFromGlobal(mFogGroundOrigin);
+        ground.set(corner.mV[VX], corner.mV[VY], (F32)FOG_GROUND_EXTENT_M, 0.f);
+    }
+    if (mValid && mMap.isComplete())
+    {
+        const LLVector3 corner = gAgent.getPosAgentFromGlobal(LLVector3d((F64)mOriginX * mTexel, (F64)mOriginY * mTexel, 0.0));
+        shelter.set(corner.mV[VX], corner.mV[VY], (F32)((F64)mRes * mTexel), 0.f);
+    }
+}
+
+void IDWeatherRender::releaseFogGround()
+{
+    bindFogUnit(FOG_GROUND_UNIT, 0);
+    bindFogUnit(FOG_SHELTER_UNIT, 0);
+    if (mFogGroundTex)
+    {
+        LLImageGL::deleteTextures(1, &mFogGroundTex);
+        mFogGroundTex = 0;
+    }
+    std::vector<F32>().swap(mFogGroundSmooth);
+    mFogGroundValid = false;
+    mFogGroundBuiltAt = -1.0;
+}
+
 bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
 {
     static LLStaticHashedString s_fog("fs_height_fog");
     static LLStaticHashedString s_colour("fs_height_fog_color");
     static LLStaticHashedString s_scatter("fs_height_fog_scatter");
     static LLStaticHashedString s_view("id_fog_view");
+    static LLStaticHashedString s_ground_map("id_fog_ground_map");
+    static LLStaticHashedString s_shelter_map("id_fog_shelter_map");
+    static LLStaticHashedString s_axes_x("id_fog_axes_x");
+    static LLStaticHashedString s_axes_y("id_fog_axes_y");
+    static LLStaticHashedString s_axes_z("id_fog_axes_z");
+    static LLStaticHashedString s_ground_rect("id_fog_ground_rect");
+    static LLStaticHashedString s_shelter_rect("id_fog_shelter_rect");
+    shader->uniform1i(s_ground_map, (GLint)FOG_GROUND_UNIT);
+    shader->uniform1i(s_shelter_map, (GLint)FOG_SHELTER_UNIT);
     if (!idWeatherFogOn())
     {
         shader->uniform4f(s_view, 0.f, 0.f, 0.f, 0.f);
@@ -2350,6 +2576,21 @@ bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
     shader->uniform4f(s_colour, look.mColour.mV[VRED], look.mColour.mV[VGREEN], look.mColour.mV[VBLUE], look.mOwnHue ? 0.f : 1.f);
     shader->uniform2f(s_scatter, look.mAnisotropy, llmax(camera.getFar(), 64.f));
     shader->uniform4f(s_view, eye.mV[VX], eye.mV[VY], eye.mV[VZ], main_view ? 1.f : 0.f);
+    if (main_view)
+    {
+        // The agent's axes in view space, whose x is -left, y up and z -at
+        const LLVector3 at = camera.getAtAxis();
+        const LLVector3 left = camera.getLeftAxis();
+        const LLVector3 up = camera.getUpAxis();
+        shader->uniform3f(s_axes_x, -left.mV[VX], up.mV[VX], -at.mV[VX]);
+        shader->uniform3f(s_axes_y, -left.mV[VY], up.mV[VY], -at.mV[VY]);
+        shader->uniform3f(s_axes_z, -left.mV[VZ], up.mV[VZ], -at.mV[VZ]);
+        LLVector4 ground;
+        LLVector4 shelter;
+        IDWeatherRender::instance().fogRects(ground, shelter);
+        shader->uniform4f(s_ground_rect, ground.mV[VX], ground.mV[VY], ground.mV[VZ], environment.getWaterHeight());
+        shader->uniform4f(s_shelter_rect, shelter.mV[VX], shelter.mV[VY], shelter.mV[VZ], 0.f);
+    }
     return true;
 }
 

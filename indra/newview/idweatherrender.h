@@ -15,10 +15,12 @@
 #include "v2math.h"
 #include "v3dmath.h"
 #include "v3math.h"
+#include "v4math.h"
 
 #include "glm/mat4x4.hpp"
 
 #include <memory>
+#include <vector>
 
 class LLGLSLShader;
 class LLPipeline;
@@ -89,6 +91,14 @@ public:
     void updateAurora();
     LLRenderTarget* auroraMap();
 
+    // The ground the weather fog lies on, while it is on: 1 km around the camera in 4 m cells, the terrain and the water
+    // as they are and smoothed, on its own texture unit with the shelter map beside it. fogGroundAt() is the smoothed
+    // level under an agent position, water off the map. fogRects() gives both maps' agent corners and sides (0 without).
+    bool fogGroundActive();
+    void updateFogGround();
+    F32 fogGroundAt(const LLVector3& agent, F32 water) const;
+    void fogRects(LLVector4& ground, LLVector4& shelter) const;
+
 private:
     void releaseSnowTextures();
     // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
@@ -105,6 +115,7 @@ private:
     void releaseLightning();
     bool auroraWanted() const;
     void releaseAurora();
+    void releaseFogGround();
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -191,6 +202,12 @@ private:
     bool mAuroraDrawn = false;
     U32 mAuroraIdle = 0;
     F64 mAuroraFailedAt = -1.0;
+
+    U32 mFogGroundTex = 0;      // RG32F, raw and smoothed heights
+    std::vector<F32> mFogGroundSmooth;
+    bool mFogGroundValid = false;
+    LLVector3d mFogGroundOrigin; // global corner
+    F64 mFogGroundBuiltAt = -1.0;
 };
 
 #endif // ID_WEATHERRENDER_H

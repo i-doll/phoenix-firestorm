@@ -13,6 +13,7 @@
 #include "idheadless.h"
 #include "idweatheraudio.h"
 #include "idweatherfog.h"
+#include "idweatherrender.h"
 #include "llagent.h"
 #include "llagentcamera.h"
 #include "llappviewer.h"
@@ -24,6 +25,7 @@
 #include "llenvironment.h"
 #include "llfile.h"
 #include "llsdserialize.h"
+#include "llviewercamera.h"
 #include "llviewercontrol.h"
 #include "llviewerregion.h"
 #include "llviewershadermgr.h"
@@ -1504,7 +1506,8 @@ void IDWeather::updateFog(F32 dt)
         look.mOwnHue = false;
     }
     look.mAnisotropy = llclamp(e.mFogAnisotropy, 0.f, 0.9f);
-    look.mGroundZ = environment.getCurrentEnvironmentInstance() ? environment.getWaterHeight() : 0.f;
+    const F32 water = environment.getCurrentEnvironmentInstance() ? environment.getWaterHeight() : 0.f;
+    look.mGroundZ = IDWeatherRender::instance().fogGroundAt(LLViewerCamera::getInstance()->getOrigin(), water);
 
     LLVector3d corner;
     if (const LLViewerRegion* region = gAgent.getRegion())
