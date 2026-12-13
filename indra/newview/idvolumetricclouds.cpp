@@ -1147,7 +1147,7 @@ void IDVolumetricClouds::march(LLRenderTarget& target, LLRenderTarget* depth_src
     shader.uniform2f(s_grid, grid.x, grid.y);
     shader.uniform2f(s_block, (F32)block.x, (F32)block.y);
     shader.uniform2f(s_offset, (F32)offset.x, (F32)offset.y);
-    shader.uniform1f(s_jitter_seed, live ? (F32)(mTemporalIndex % 1024) : 0.f);
+    shader.uniform1f(s_jitter_seed, live ? (F32)((mTemporalIndex / (MARCH_BLOCK_X * MARCH_BLOCK_Y)) % 1024) : 0.f);
     bindLightCache(shader);
     if (!use_fast)
     {
