@@ -73,6 +73,7 @@ namespace
         U32 mInvisibleFaces = 0;
         U32 mRigged = 0;
         U32 mNoGeometry = 0;
+        U32 mUnloaded = 0;          // blended or masked faces whose texture has not loaded yet
         bool mCapped = false;
     };
 
@@ -97,6 +98,8 @@ namespace
         hashBytes(hash, values, sizeof(values));
         hashBytes(hash, draw.mModel->mMatrix, sizeof(draw.mModel->mMatrix));
         hashBytes(hash, &draw.mTexture, sizeof(draw.mTexture));
+        const LLGLuint name = draw.mTexture ? draw.mTexture->getTexName() : 0;
+        hashBytes(hash, &name, sizeof(name));
         hashBytes(hash, alpha, sizeof(alpha));
         hashBytes(hash, &draw.mKeepDown, sizeof(draw.mKeepDown));
     }
@@ -207,7 +210,8 @@ namespace
                 LLDrawable* drawable = child ? child->mDrawable.get() : nullptr;
                 if (drawable && !drawable->isDead() && child->getPCode() == LL_PCODE_VOLUME && !child->isAvatar())
                 {
-                    addFaces(drawable, &drawable->getRenderMatrix());
+                    addFaces(drawable, drawable->isState(LLDrawable::ANIMATED_CHILD) ? &drawable->getWorldMatrix()
+                                                                                     : &drawable->getRenderMatrix());
                 }
             }
         }
@@ -246,6 +250,13 @@ namespace
                 if (!mTerrain && !describeFace(face, draw))
                 {
                     ++mCounts.mInvisibleFaces;
+                    continue;
+                }
+                // Until it loads, the texture binds as the opaque default: the face would count as full cover.
+                // Left out, it joins the draws (and changes the hash) once it has loaded.
+                if (draw.mTexture && !draw.mTexture->hasGLTexture())
+                {
+                    ++mCounts.mUnloaded;
                     continue;
                 }
                 mOut.push_back(draw);
@@ -563,7 +574,8 @@ void IDWeatherRender::updateShelter()
                            << counts.mStaticFaces << " static, " << counts.mLinksetFaces << " in linksets, " << counts.mTerrainFaces
                            << " terrain" << (counts.mCapped ? ", capped" : "") << "); left out: " << counts.mMoving
                            << " avatars, attachments or moving objects, " << counts.mInvisibleFaces << " invisible faces, "
-                           << counts.mRigged << " rigged, " << counts.mNoGeometry << " without geometry" << LL_ENDL;
+                           << counts.mRigged << " rigged, " << counts.mNoGeometry << " without geometry, " << counts.mUnloaded
+                           << " with textures still loading" << LL_ENDL;
     draws.clear();
 
     mValid = true;
