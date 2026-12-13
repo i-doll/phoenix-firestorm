@@ -499,7 +499,49 @@ bool idAvatarSnowFind(vec3 agent, vec3 n_raw, out int row, out int r1, out float
     return !(n_raw.z > 0.7 && abs(agent.z - idShelterHeight(agent.xy)) <= 0.04);
 }
 
-float idAvatarSnowSides(int row, int r, vec3 n)
+uint idAvHash(ivec3 p)
+{
+    uint h = (uint(p.x) * 73856093u) ^ (uint(p.y) * 19349663u) ^ (uint(p.z) * 83492791u);
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return h ^ (h >> 16u);
+}
+
+float idAvRand(uint h)
+{
+    return float(h & 0xffffffu) / 16777215.0;
+}
+
+vec4 idAvNoise3(vec3 p)
+{
+    ivec3 i = ivec3(floor(p));
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    vec3 du = 6.0 * f * (1.0 - f);
+    float a = idAvRand(idAvHash(i));
+    float b = idAvRand(idAvHash(i + ivec3(1, 0, 0)));
+    float c = idAvRand(idAvHash(i + ivec3(0, 1, 0)));
+    float d = idAvRand(idAvHash(i + ivec3(1, 1, 0)));
+    float e = idAvRand(idAvHash(i + ivec3(0, 0, 1)));
+    float g = idAvRand(idAvHash(i + ivec3(1, 0, 1)));
+    float h = idAvRand(idAvHash(i + ivec3(0, 1, 1)));
+    float o = idAvRand(idAvHash(i + ivec3(1, 1, 1)));
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = e - a;
+    float k4 = a - b - c + d;
+    float k5 = a - c - e + h;
+    float k6 = a - b - e + g;
+    float k7 = -a + b + c - d + e - g - h + o;
+    float v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    vec3 grad = du * vec3(
+        k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+        k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+        k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return vec4(grad, v);
+}
+
+float idAvatarSnowAmount(int row, int r, vec3 n)
 {
     int t = 2 + 5 * r;
     vec3 nl = vec3(dot(n, idAvatarSnowTexel(row, t).xyz), dot(n, idAvatarSnowTexel(row, t + 1).xyz), dot(n, idAvatarSnowTexel(row, t + 2).xyz));
@@ -510,15 +552,69 @@ float idAvatarSnowSides(int row, int r, vec3 n)
     return dot(n2, picked) / max(n2.x + n2.y + n2.z, 1e-6);
 }
 
-float idAvatarSnowAmount(int row, int r1, float d1, int r2, float d2, vec3 n)
+vec3 idAvatarSnowLocal(int row, int r, vec3 p)
 {
-    float a1 = idAvatarSnowSides(row, r1, n);
-    if (r2 < 0 || d2 > 1.0)
+    int t = 2 + 5 * r;
+    vec4 x = idAvatarSnowTexel(row, t);
+    vec4 y = idAvatarSnowTexel(row, t + 1);
+    vec4 z = idAvatarSnowTexel(row, t + 2);
+    vec3 d = p - vec3(x.w, y.w, z.w);
+    return vec3(dot(d, x.xyz), dot(d, y.xyz), dot(d, z.xyz));
+}
+
+float idAvatarSnowJoint(float d1, int r2, float d2)
+{
+    return (r2 < 0 || d2 > 1.0) ? 1.0 : smoothstep(0.0, 0.3, d2 - d1);
+}
+
+float idAvatarSnowPatches(vec3 pl)
+{
+    return 0.5 + (idAvNoise3(pl * 5.0).w * 0.7 + idAvNoise3(pl * 13.0 + vec3(3.1, 7.7, 1.3)).w * 0.3 - 0.5) * 0.6;
+}
+
+float idAvatarSnowCover(vec3 agent, vec3 n_raw, float dist, int row, int r1, float d1, int r2, float d2, out vec3 white, out vec3 sn)
+{
+    white = vec3(1.0);
+    sn = n_raw;
+    vec3 view = normalize(id_wet_cam.xyz - agent);
+    if (dot(n_raw, view) < -0.1)
     {
-        return a1;
+        return 0.0;
     }
-    float t = smoothstep(0.0, 0.3, d2 - d1);
-    return mix(0.5 * (a1 + idAvatarSnowSides(row, r2, n)), a1, t);
+    float joint = idAvatarSnowJoint(d1, r2, d2);
+    float a1 = idAvatarSnowAmount(row, r1, n_raw);
+    vec3 pl = idAvatarSnowLocal(row, r1, agent);
+    float patches = idAvatarSnowPatches(pl);
+    float amount = a1;
+    if (joint < 1.0)
+    {
+        amount = mix(0.5 * (a1 + idAvatarSnowAmount(row, r2, n_raw)), a1, joint);
+        patches = mix(0.5 * (patches + idAvatarSnowPatches(idAvatarSnowLocal(row, r2, agent))), patches, joint);
+    }
+    if (amount <= 0.001)
+    {
+        return 0.0;
+    }
+    float level = amount * 1.25 - patches * 0.8;
+    float core = smoothstep(0.0, 0.3, level);
+    float reach = clamp((level + 0.25) / 0.4, 0.0, 1.0);
+    float grain = idAvNoise3(pl * 45.0 + vec3(11.0, 5.0, 2.0)).w;
+    float rez = 1.41 * dist * 1.15 * id_wet_screen.w / max(abs(dot(n_raw, view)), 0.25);
+    float fine = 1.0 - smoothstep(0.5, 1.5, rez * 45.0);
+    float dust = mix(reach * 0.45, smoothstep(grain - 0.06, grain + 0.06, reach * 0.85) * 0.85, fine);
+    vec4 tint = id_avatar_snow_tint;
+    float cover = max(core, dust) * min(tint.a, 1.0);
+    if (cover <= 0.0)
+    {
+        return 0.0;
+    }
+    vec4 lump = idAvNoise3(pl * 18.0);
+    vec3 slope = lump.xyz * 18.0 * 0.0007 * core;
+    int t = 2 + 5 * r1;
+    vec3 g = idAvatarSnowTexel(row, t).xyz * slope.x + idAvatarSnowTexel(row, t + 1).xyz * slope.y + idAvatarSnowTexel(row, t + 2).xyz * slope.z;
+    sn = normalize(n_raw - (g - n_raw * dot(n_raw, g)));
+    white = vec3(0.92, 0.94, 0.97) * (0.985 + 0.015 * lump.w) * tint.rgb;
+    return cover;
 }
 
 void main()
@@ -559,7 +655,10 @@ void main()
         if (idAvatarSnowFind(agent, n_raw, row, r1, d1, r2, d2))
         {
             vec3 hue = 0.5 + 0.5 * cos(6.2832 * (float(r1) / 19.0 + vec3(0.0, 0.33, 0.67)));
-            shown = hue * (0.3 + 0.7 * clamp(idAvatarSnowAmount(row, r1, d1, r2, d2, n_raw), 0.0, 1.0));
+            float joint = idAvatarSnowJoint(d1, r2, d2);
+            float amount = idAvatarSnowAmount(row, r1, n_raw);
+            amount = joint < 1.0 ? mix(0.5 * (amount + idAvatarSnowAmount(row, r2, n_raw)), amount, joint) : amount;
+            shown = hue * (0.3 + 0.7 * clamp(amount, 0.0, 1.0));
         }
         frag_data[0] = vec4(pbr ? shown : linear_to_srgb(shown), albedo.a);
         frag_data[1] = spec;
@@ -734,19 +833,23 @@ void main()
     vec3 sn = n;
     vec4 snow = snow_on ? idSnowCover(agent, n, q, dist, sn) : vec4(0.0);
     float shown = snow.a;
-    if (a <= 0.0 && shown <= 0.002 && wisps <= 0.0)
+    vec3 av_white = vec3(0.0);
+    vec3 av_sn = n_raw;
+    float av_cover = on_avatar ? idAvatarSnowCover(agent, n_raw, dist, av_row, av_r1, av_d1, av_r2, av_d2, av_white, av_sn) : 0.0;
+    if (a <= 0.0 && shown <= 0.002 && wisps <= 0.0 && av_cover <= 0.0)
     {
         discard;
     }
 
-    vec3 out_base = mix(mix(mix(base, wet_base, a), snow.rgb, shown), ID_SAND_COLOUR, wisps);
-    float out_rough = mix(mix(mix(rough, wet_rough, a), 0.85, shown), 0.85, wisps);
-    float out_metal = mix(mix(mix(metal, wet_metal, a), 0.0, shown), 0.0, wisps);
+    vec3 out_base = mix(mix(mix(mix(base, wet_base, a), snow.rgb, shown), ID_SAND_COLOUR, wisps), av_white, av_cover);
+    float out_rough = mix(mix(mix(mix(rough, wet_rough, a), 0.85, shown), 0.85, wisps), 0.7, av_cover);
+    float out_metal = mix(mix(mix(metal, wet_metal, a), 0.0, shown), 0.0, wisps) * (1.0 - av_cover);
     vec4 out_norm = norm;
-    if (puddle > 0.01 || shown > 0.002)
+    if (puddle > 0.01 || shown > 0.002 || av_cover > 0.0)
     {
-        vec3 out_n = puddle > 0.01 ? normalize(mix(n, wet_n, a)) : n;
+        vec3 out_n = puddle > 0.01 ? normalize(mix(n, wet_n, a)) : (av_cover > 0.0 ? n_raw : n);
         out_n = normalize(mix(out_n, sn, shown));
+        out_n = normalize(mix(out_n, av_sn, av_cover));
         out_norm.xy = octEncode(transpose(mat3(id_wet_view_to_agent)) * out_n);
     }
 
@@ -757,9 +860,10 @@ void main()
     }
     else
     {
-        frag_data[0] = vec4(linear_to_srgb(out_base), albedo.a);
-        frag_data[1] = vec4(linear_to_srgb(mix(mix(mix(spec_lin, wet_spec, a), vec3(0.0), shown), vec3(0.0), wisps)), 1.0 - out_rough);
-        out_norm.b = mix(mix(mix(env, wet_env, a), 0.0, shown), 0.0, wisps);
+        vec3 out_spec = mix(mix(mix(mix(spec_lin, wet_spec, a), vec3(0.0), shown), vec3(0.0), wisps), vec3(0.04, 0.04, 0.045), av_cover);
+        frag_data[0] = vec4(linear_to_srgb(out_base), albedo.a * (1.0 - av_cover));
+        frag_data[1] = vec4(linear_to_srgb(out_spec), 1.0 - out_rough);
+        out_norm.b = mix(mix(mix(env, wet_env, a), 0.0, shown), 0.0, wisps) * (1.0 - av_cover);
     }
     frag_data[2] = out_norm;
 }
