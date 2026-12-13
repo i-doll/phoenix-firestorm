@@ -228,3 +228,171 @@ vec2 idRainTerrainShape(vec2 agent_xy, float h)
     float gy = idRainTerrain(agent_xy + vec2(0.0, 0.5)) - idRainTerrain(agent_xy - vec2(0.0, 0.5));
     return vec2(around / 8.0 - h, length(vec2(gx, gy)));
 }
+
+uniform vec4 id_wet_time;   // x rain clock (s, wrapped), y rain liquid (0 when snowing), z quality 0..2, w 0
+
+const float ID_RAIN_RING_LEAD = 0.027;
+
+int idRainQuality()
+{
+    return int(id_wet_time.z + 0.5);
+}
+
+float idWaterHashU32(uint value)
+{
+    uint h = value;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
+
+vec2 idWaterFxHash(vec2 p)
+{
+    uvec2 bits = floatBitsToUint(p);
+    return vec2(idWaterHashU32(bits.x ^ (bits.y * 0x9e3779b9u)),
+                idWaterHashU32(bits.y ^ (bits.x * 0x85ebca6bu) ^ 0x68bc21ebu));
+}
+
+float idWaterFxNoise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 w = f * f * (3.0 - 2.0 * f);
+    return mix(mix(idWaterFxHash(i).x, idWaterFxHash(i + vec2(1.0, 0.0)).x, w.x),
+               mix(idWaterFxHash(i + vec2(0.0, 1.0)).x, idWaterFxHash(i + vec2(1.0, 1.0)).x, w.x), w.y);
+}
+
+float idSnowNoise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    uint x0 = uint(int(i.x)) * 73856093u;
+    uint x1 = uint(int(i.x + 1.0)) * 73856093u;
+    uint y0 = uint(int(i.y)) * 19349663u;
+    uint y1 = uint(int(i.y + 1.0)) * 19349663u;
+    float a = idRainRand(idRainHash(x0 ^ y0));
+    float b = idRainRand(idRainHash(x1 ^ y0));
+    float c = idRainRand(idRainHash(x0 ^ y1));
+    float d = idRainRand(idRainHash(x1 ^ y1));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float idRainRingDetail(float footprint)
+{
+    return 1.0 - smoothstep(0.015, 0.045, footprint);
+}
+
+float idRainRingSpacing(float footprint, float fine)
+{
+    return clamp(footprint * 5.0, fine, 0.105);
+}
+
+vec2 idRainRippleBend(vec2 xy)
+{
+    return vec2(idWaterFxNoise(xy * 0.35 + vec2(3.7, 9.1)), idWaterFxNoise(xy * 0.35 + vec2(11.3, 1.9))) - 0.5;
+}
+
+vec2 idRainRipplesLayer(vec2 world_xy, float time, float cell, float period, uint salt, vec2 bend, float fine, float spacing)
+{
+    float k = 6.2831853 / spacing;
+    float lead = ID_RAIN_RING_LEAD;
+    float angle = 0.43 + float(salt % 1009u) * 0.0061;
+    float ca = cos(angle);
+    float sa = sin(angle);
+    vec2 xy = vec2(ca * world_xy.x + sa * world_xy.y, ca * world_xy.y - sa * world_xy.x) + bend * cell;
+    vec2 base = floor(xy / cell);
+    vec2 slope = vec2(0.0);
+    for (int j = -1; j <= 1; ++j)
+    {
+        for (int i = -1; i <= 1; ++i)
+        {
+            vec2 c = base + vec2(float(i), float(j));
+            uint cell_seed = (uint(int(c.x)) * 73856093u) ^ (uint(int(c.y)) * 19349663u) ^ salt;
+            float own = period * (0.7 + 0.6 * idRainRand(cell_seed + 7u));
+            float phase = time / own + idRainRand(cell_seed + 2u);
+            float age = fract(phase);
+            uint seed = cell_seed ^ (uint(int(floor(phase))) * 2654435761u);
+            if (idRainRand(seed + 5u) < 0.15)
+            {
+                continue;
+            }
+            vec2 offset = vec2(idRainRand(seed), idRainRand(seed + 1u));
+            float size = 0.5 + idRainRand(seed + 3u);
+            vec2 centre = (c + offset) * cell;
+            vec2 d = xy - centre;
+            float dist = length(d);
+            float radius = age * (cell - 2.2 * lead) * (0.35 + 0.65 * smoothstep(0.5, 1.4, size));
+            float x = dist - radius;
+            float train = min(radius * 0.45 + lead, spacing * (0.6 + 1.2 * smoothstep(0.6, 1.3, size)));
+            float edge = x / (x > 0.0 ? lead : train);
+            float fade = smoothstep(0.0, 0.04, age) * (1.0 - smoothstep(0.5, 1.0, age)) / sqrt(1.0 + radius * 3.0 / cell);
+            float ring = exp(-edge * edge) * fade * min(size, 1.0) * smoothstep(0.0, lead, dist);
+            slope += d / max(dist, 1e-4) * ring * sin(k * x - 6.2831853 * 0.25 * radius / fine);
+        }
+    }
+    return vec2(ca * slope.x - sa * slope.y, sa * slope.x + ca * slope.y);
+}
+
+vec2 idRainChopLayer(vec2 xy, float angle, float scale, vec2 drift)
+{
+    float ca = cos(angle);
+    float sa = sin(angle);
+    vec2 p = vec2(ca * xy.x + sa * xy.y, ca * xy.y - sa * xy.x) * scale + drift;
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 w = f * f * (3.0 - 2.0 * f);
+    vec2 dw = 6.0 * f * (1.0 - f);
+    float a = idWaterFxHash(i).x;
+    float b = idWaterFxHash(i + vec2(1.0, 0.0)).x;
+    float c = idWaterFxHash(i + vec2(0.0, 1.0)).x;
+    float d = idWaterFxHash(i + vec2(1.0, 1.0)).x;
+    float k = a - b - c + d;
+    vec2 g = vec2(dw.x * (b - a + k * w.y), dw.y * (c - a + k * w.x));
+    return vec2(ca * g.x - sa * g.y, sa * g.x + ca * g.y);
+}
+
+vec2 idRainChop(vec2 xy, float time)
+{
+    return (idRainChopLayer(xy, 0.61, 6.0, vec2(time * 1.7, -time * 1.1))
+        + idRainChopLayer(xy, 2.13, 10.0, vec2(-time * 2.3, time * 1.9) + 17.0) * 0.7) * 1.1;
+}
+
+vec2 idRainWaterChurn(vec2 xy, float time, float heavy, float footprint)
+{
+    float detail = idRainRingDetail(footprint);
+    if (detail <= 0.0)
+    {
+        return vec2(0.0);
+    }
+    int quality = idRainQuality();
+    vec2 bend = idRainRippleBend(xy);
+    vec2 slope = idRainRipplesLayer(xy, time, 0.6, 1.7, 0u, bend, 0.06, idRainRingSpacing(footprint, 0.06));
+    if (quality >= 1 && heavy > 0.1)
+    {
+        slope += idRainRipplesLayer(xy + vec2(0.21, 0.37), time, 0.37, 1.1, 0x165667b1u, bend, 0.045, idRainRingSpacing(footprint, 0.045)) * smoothstep(0.1, 0.5, heavy);
+    }
+    if (quality >= 2 && heavy > 0.4)
+    {
+        slope += idRainRipplesLayer(xy + vec2(0.53, 0.11), time, 0.23, 0.7, 0x85ebca6bu, bend, 0.035, idRainRingSpacing(footprint, 0.035)) * smoothstep(0.4, 0.85, heavy);
+    }
+    slope *= 1.0 - 0.5 * smoothstep(0.6, 1.0, heavy);
+    slope += idRainChop(xy, time) * 0.2 * heavy * heavy;
+    return slope * detail;
+}
+
+float idRainSplashMist(float heavy, float view_up)
+{
+    float h = smoothstep(0.35, 1.0, heavy);
+    float path = 0.1 / max(abs(view_up), 0.05);
+    return (1.0 - exp(-path * 2.0 * h)) * 0.25;
+}
+
+vec3 idRainDull(vec3 c, float amount)
+{
+    if (amount <= 0.0)
+    {
+        return c;
+    }
+    return mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), amount);
+}
