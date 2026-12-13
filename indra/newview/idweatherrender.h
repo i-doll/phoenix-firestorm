@@ -124,6 +124,13 @@ public:
     U32 debrisPool() const { return mDebrisPool; }
     LLVector4 debrisLook() const;
 
+    // The tumbleweeds (IDWeatherTumbleweeds): drawn into the G-buffer once it is drawn, with their own motion, and into the sun's
+    // two nearest shadow cascades. Their three meshes are built on first use and freed by releaseTumbleweeds() when they stop.
+    bool tumbleweedsWanted() const;
+    void renderTumbleweeds(LLPipeline& pipe);
+    void renderTumbleweedShadows(LLPipeline& pipe);
+    void releaseTumbleweeds();
+
 private:
     void releaseSnowTextures();
     // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
@@ -153,6 +160,7 @@ private:
     bool allocateDebrisProgram();
     bool allocateDebrisPool(U32 pool);
     U32 debrisFlags() const;
+    bool allocateTumbleweeds();
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -283,6 +291,19 @@ private:
     U64 mDebrisRegion = 0;
     F64 mDebrisSteppedAt = -1.0;
     F64 mDebrisFailedAt = -1.0;
+
+    static constexpr U32 TUMBLEWEED_VARIANTS = 3;
+    struct TumbleweedSeen
+    {
+        U32 mId = 0;
+        LLVector3d mPos;            // global
+        glm::mat4 mTurn{ 1.f };     // its rotation and size
+    };
+    LLPointer<LLVertexBuffer> mTumbleweedVB[TUMBLEWEED_VARIANTS];
+    std::vector<TumbleweedSeen> mTumbleweedSeen;   // as the main view drew them in mTumbleweedSeenFrame
+    U32 mTumbleweedSeenFrame = 0;
+    U32 mTumbleweedShadowFrame = 0; // LLPipeline::mShadowFrame they were last drawn into
+    F64 mTumbleweedFailedAt = -1.0;
 };
 
 #endif // ID_WEATHERRENDER_H

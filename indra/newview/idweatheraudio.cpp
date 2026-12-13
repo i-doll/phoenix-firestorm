@@ -170,23 +170,36 @@ namespace
         return water_hit ? water_hit : terrain_hit;
     }
 
+    // What a ray also passes through: objects under mMinRadius, rigged meshes, physical objects
+    struct RaySkip
+    {
+        F32 mMinRadius = 0.f;
+        bool mRigged = false;
+        bool mPhysical = false;
+    };
+
     // Static objects that stop sound (Aurora Scene::sound_surface): no avatars, nothing worn, no rigged
     // meshes (pick_rigged off), no HUDs, no Linden trees or grass (their own partitions), nothing moving
-    // (bridges), nothing under MIN_RADIUS, and no transparent texels (pick_transparent off).
-    bool castNode(const OctreeNode* node, const LLVector4a& start, LLVector4a& end)
+    // (bridges), nothing under skip.mMinRadius, and no transparent texels (pick_transparent off).
+    bool castNode(const OctreeNode* node, const LLVector4a& start, LLVector4a& end, const RaySkip& skip)
     {
         bool hit = false;
         for (OctreeNode::const_element_iter it = node->getDataBegin(); it != node->getDataEnd(); ++it)
         {
             LLViewerOctreeEntry* entry = it->get();
             LLDrawable* drawable = entry ? static_cast<LLDrawable*>(entry->getDrawable()) : nullptr;
-            if (!drawable || drawable->isDead() || drawable->isSpatialBridge() || drawable->getRadius() < MIN_RADIUS ||
+            if (!drawable || drawable->isDead() || drawable->isSpatialBridge() || drawable->getRadius() < skip.mMinRadius ||
                 !gPipeline.hasRenderType(drawable->getRenderType()))
             {
                 continue;
             }
             LLViewerObject* vobj = drawable->getVObj().get();
             if (!vobj || vobj->isAvatar() || vobj->isAttachment() || vobj->isHUDAttachment() || vobj->isReflectionProbe())
+            {
+                continue;
+            }
+            if ((skip.mRigged && vobj->isRiggedMesh()) ||
+                (skip.mPhysical && (vobj->flagUsePhysics() || (vobj->getRootEdit() && vobj->getRootEdit()->flagUsePhysics()))))
             {
                 continue;
             }
@@ -203,7 +216,7 @@ namespace
             const OctreeNode* child = node->getChild(i);
             const LLViewerOctreeGroup* group = static_cast<const LLViewerOctreeGroup*>(child->getListener(0));
             const LLVector4a* bounds = group ? group->getBounds() : nullptr;
-            if (bounds && LLLineSegmentBoxIntersect(start, end, bounds[0], bounds[1]) && castNode(child, start, end))
+            if (bounds && LLLineSegmentBoxIntersect(start, end, bounds[0], bounds[1]) && castNode(child, start, end, skip))
             {
                 hit = true;
             }
@@ -213,7 +226,7 @@ namespace
 
     // Unlike LLSpatialPartition::lineSegmentIntersect this also meets objects outside the view.
     // The distance from `from` along `dir` to the nearest object within `best`, else `best`.
-    F32 castObjects(const LLVector3& from, const LLVector3& dir, F32 best)
+    F32 castAll(const LLVector3& from, const LLVector3& dir, F32 best, const RaySkip& skip)
     {
         LLVector4a start;
         start.load3(from.mV);
@@ -235,7 +248,7 @@ namespace
             }
             root->rebound();
             const LLVector4a* bounds = root->getBounds();
-            if (LLLineSegmentBoxIntersect(start, end, bounds[0], bounds[1]) && castNode(part->mOctree, start, end))
+            if (LLLineSegmentBoxIntersect(start, end, bounds[0], bounds[1]) && castNode(part->mOctree, start, end, skip))
             {
                 hit = true;
             }
@@ -247,6 +260,13 @@ namespace
         LLVector4a d;
         d.setSub(end, start);
         return std::min(d.getLength3().getF32(), best);
+    }
+
+    F32 castObjects(const LLVector3& from, const LLVector3& dir, F32 best)
+    {
+        RaySkip skip;
+        skip.mMinRadius = MIN_RADIUS;
+        return castAll(from, dir, best, skip);
     }
 
     // Aurora open_above: nothing above p within RANGE, so rain falls there.
@@ -969,4 +989,45 @@ void IDWeatherAudio::updateThunder()
         mThunderVoices.push_back(v);
     }
     mThunderDue.clear();
+}
+
+namespace IDWeatherRays
+{
+    bool coveredAbove(const LLVector3& from, F32 far)
+    {
+        RaySkip skip;
+        skip.mRigged = true;
+        return castAll(from, LLVector3(0.f, 0.f, 1.f), far, skip) < far;
+    }
+
+    bool obstacleAhead(const LLVector3& from, const LLVector3& dir, F32 far)
+    {
+        RaySkip skip;
+        skip.mRigged = true;
+        skip.mPhysical = true;
+        return castAll(from, dir, far, skip) < far;
+    }
+
+    std::optional<F32> groundBelow(const LLVector3& from, F32 far)
+    {
+        std::optional<F32> best;
+        if (LLWorld::getInstance()->getRegionFromPosAgent(from))
+        {
+            const F32 land = LLWorld::getInstance()->resolveLandHeightAgent(from);
+            if (land <= from.mV[VZ] && from.mV[VZ] - land <= far)
+            {
+                best = land;
+            }
+        }
+        RaySkip skip;
+        skip.mRigged = true;
+        skip.mPhysical = true;
+        const F32 hit = castAll(from, LLVector3(0.f, 0.f, -1.f), far, skip);
+        if (hit < far)
+        {
+            const F32 z = from.mV[VZ] - hit;
+            best = best ? std::max(*best, z) : z;
+        }
+        return best;
+    }
 }

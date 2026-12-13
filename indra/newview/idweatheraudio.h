@@ -15,6 +15,7 @@
 #include "v3math.h"
 
 #include <array>
+#include <optional>
 #include <vector>
 
 // The sky around the listener (Aurora sound_reverb.rs Sky): how open it is toward the east, north,
@@ -28,6 +29,16 @@ struct IDWeatherSky
     F32 mExposure = 1.f;
     F32 mSurface = 0.f;
 };
+
+// Rays through the static objects around the camera, in agent coordinates (Aurora picking.rs): no avatars, nothing worn or
+// rigged, no HUDs, nothing moving, no transparent texels; obstacleAhead and groundBelow also pass through physical objects.
+namespace IDWeatherRays
+{
+    bool coveredAbove(const LLVector3& from, F32 far);
+    bool obstacleAhead(const LLVector3& from, const LLVector3& dir, F32 far);
+    // The terrain or the top of an object, whichever is higher, within far straight below
+    std::optional<F32> groundBelow(const LLVector3& from, F32 far);
+}
 
 class IDWeatherAudio : public LLSingleton<IDWeatherAudio>
 {

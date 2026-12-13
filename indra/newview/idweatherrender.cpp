@@ -14,6 +14,7 @@
 #include "fsrender/core/fsshaderutil.h"
 #include "fsrender/environment/fsaerialperspective.h"
 #include "fsrender/environment/fsfoginterior.h"
+#include "fsrender/gbuffer/fsmotionvectors.h"
 #include "fsrender/post/fsfsr.h"
 #include "fsblocktimer.h"
 #include "fsglstream.h"
@@ -1179,6 +1180,7 @@ void IDWeatherRender::release()
     releaseAurora();
     releaseFogGround();
     releaseDebris();
+    releaseTumbleweeds();
 }
 
 bool IDWeatherRender::canopyWanted() const
@@ -3413,6 +3415,398 @@ void IDWeatherRender::releaseDebris()
     mDebrisStepped = false;
     mDebrisRegion = 0;
     mDebrisSteppedAt = -1.0;
+}
+
+namespace
+{
+    static_assert(IDWeatherTumbleweeds::VARIANTS == 3, "one vertex buffer a variant");
+
+    // AV tumbleweeds.rs: dry stems, a straw brown
+    const LLColor3 TUMBLEWEED_STRAW(0.5f, 0.4f, 0.27f);
+
+    LLVector3 normalizeOr(const LLVector3& v, const LLVector3& fallback)
+    {
+        const F32 rcp = 1.f / v.length();
+        return std::isfinite(rcp) && rcp > 0.f ? v * rcp : fallback;
+    }
+
+    // glam Vec3::any_orthonormal_vector (Pixar's orthonormal basis)
+    LLVector3 anyOrthonormal(const LLVector3& v)
+    {
+        const F32 sign = std::copysign(1.f, v.mV[VZ]);
+        const F32 a = -1.f / (sign + v.mV[VZ]);
+        const F32 b = v.mV[VX] * v.mV[VY] * a;
+        return LLVector3(b, sign + v.mV[VY] * v.mV[VY] * a, -v.mV[VY]);
+    }
+
+    struct TumbleweedMesh
+    {
+        std::vector<LLVector3> mPos;
+        std::vector<LLVector3> mNormals;
+        std::vector<U16> mIndices;
+
+        // AV tumbleweeds.rs twig: a thin square stem from a to b, width across, four flat sides
+        void twig(const LLVector3& a, const LLVector3& b, F32 width)
+        {
+            const LLVector3 z(0.f, 0.f, 1.f);
+            const LLVector3 along = normalizeOr(b - a, z);
+            const LLVector3 side = anyOrthonormal(along) * width;
+            const LLVector3 up = normalizeOr(along % side, z) * width;
+            const LLVector3 corners[4] = { side, up, -side, -up };
+            for (S32 k = 0; k < 4; ++k)
+            {
+                const LLVector3& c0 = corners[k];
+                const LLVector3& c1 = corners[(k + 1) % 4];
+                const LLVector3 n = normalizeOr(c0 + c1, z);
+                const U16 base = (U16)mPos.size();
+                for (const LLVector3& p : { a + c0, b + c0, b + c1, a + c1 })
+                {
+                    mPos.push_back(p);
+                    mNormals.push_back(n);
+                }
+                for (U16 i : { 0, 1, 2, 0, 2, 3 })
+                {
+                    mIndices.push_back(base + i);
+                }
+            }
+        }
+    };
+
+    // AV tumbleweeds.rs weed_mesh: a rough ball of crooked twigs, radius about 1, thin square stems between points inside its
+    // shell, each bent once
+    TumbleweedMesh tumbleweedMesh(U32 variant)
+    {
+        U32 seed = 0x5bd1e995u ^ (variant * 0x9e3779b9u);
+        auto rand = [&seed]()
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            return (F32)seed / (F32)U32_MAX;
+        };
+        auto point = [&](F32 inside)
+        {
+            const F32 z = rand() * 2.f - 1.f;
+            const F32 a = rand() * F_TWO_PI;
+            const F32 s = std::sqrt(llmax(1.f - z * z, 0.f));
+            const F32 squash = 0.85f + 0.15f * ((F32)variant / 2.f);
+            const LLVector3 shell(s * std::cos(a), s * std::sin(a), z * squash);
+            return shell * (inside + (1.f - inside) * rand());
+        };
+        TumbleweedMesh mesh;
+        const U32 twigs = 70 + variant * 15;
+        for (U32 i = 0; i < twigs; ++i)
+        {
+            const LLVector3 a = point(0.55f);
+            const LLVector3 b = point(0.55f);
+            const LLVector3 mid = (a + b) * 0.5f;
+            const LLVector3 bend = mid + normalizeOr(mid, LLVector3(0.f, 0.f, 1.f)) * (0.1f + 0.15f * rand());
+            const F32 width = 0.012f + 0.01f * rand();
+            mesh.twig(a, bend, width);
+            mesh.twig(bend, b, width);
+        }
+        return mesh;
+    }
+
+    // Agent space: the weed's place, turn and size (from_scale_rotation_translation)
+    glm::mat4 tumbleweedTurn(const glm::quat& rot, F32 radius)
+    {
+        glm::mat4 m = glm::mat4_cast(rot);
+        m[0] *= radius;
+        m[1] *= radius;
+        m[2] *= radius;
+        return m;
+    }
+
+    glm::mat4 tumbleweedModel(const LLVector3d& pos, const glm::mat4& turn)
+    {
+        const LLVector3 at = gAgent.getPosAgentFromGlobal(pos);
+        glm::mat4 m = turn;
+        m[3] = glm::vec4(at.mV[VX], at.mV[VY], at.mV[VZ], 1.f);
+        return m;
+    }
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_TUMBLEWEEDS("ID Weather Tumbleweeds");
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_TUMBLEWEED_SHADOWS("ID Weather Tumbleweed Shadows");
+
+    bool tumbleweeds_active()
+    {
+        IDWeatherRender& render = IDWeatherRender::instance();
+        if (render.tumbleweedsWanted())
+        {
+            return true;
+        }
+        render.releaseTumbleweeds();
+        return false;
+    }
+
+    bool tumbleweed_shadows_active()
+    {
+        return IDWeatherRender::instance().tumbleweedsWanted();
+    }
+
+    // After the motion vectors (0 and 10), whose pass they write their own motion into, before the wet ground (20), which
+    // wets them too
+    FSFrameHooks::Registration sTumbleweeds(FSFramePoint::AfterGBuffer, 15, "ID Weather Tumbleweeds", FTM_ID_WEATHER_TUMBLEWEEDS,
+                                            [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderTumbleweeds(ctx.mPipe); },
+                                            &tumbleweeds_active, true);
+
+    FSFrameHooks::Registration sTumbleweedShadows(FSFramePoint::AfterShadows, 20, "ID Weather Tumbleweed Shadows",
+                                                  FTM_ID_WEATHER_TUMBLEWEED_SHADOWS,
+                                                  [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderTumbleweedShadows(ctx.mPipe); },
+                                                  &tumbleweed_shadows_active);
+}
+
+bool IDWeatherRender::tumbleweedsWanted() const
+{
+    if (gIDHeadless || !gIDWeatherTumbleweedProgram.isComplete())
+    {
+        return false;
+    }
+    const IDWeatherSettings& s = IDWeather::instance().inEffect();
+    return s.mEnabled && s.mTumbleweeds;
+}
+
+bool IDWeatherRender::allocateTumbleweeds()
+{
+    if (mTumbleweedVB[0].notNull())
+    {
+        return true;
+    }
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    if (mTumbleweedFailedAt >= 0.0 && now >= mTumbleweedFailedAt && now - mTumbleweedFailedAt < FAILED_RETRY_SECONDS)
+    {
+        return false;
+    }
+    for (U32 v = 0; v < TUMBLEWEED_VARIANTS; ++v)
+    {
+        const TumbleweedMesh mesh = tumbleweedMesh(v);
+        LLPointer<LLVertexBuffer> vb = new LLVertexBuffer(LLVertexBuffer::MAP_VERTEX | LLVertexBuffer::MAP_NORMAL);
+        LLStrider<LLVector3> pos;
+        LLStrider<LLVector3> normals;
+        LLStrider<U16> indices;
+        if (!vb->allocateBuffer((U32)mesh.mPos.size(), (U32)mesh.mIndices.size()) || !vb->getVertexStrider(pos) ||
+            !vb->getNormalStrider(normals) || !vb->getIndexStrider(indices))
+        {
+            LL_WARNS("IDWeather") << "Tumbleweeds: their meshes could not be allocated, none roll" << LL_ENDL;
+            releaseTumbleweeds();
+            mTumbleweedFailedAt = now;
+            return false;
+        }
+        for (size_t i = 0; i < mesh.mPos.size(); ++i)
+        {
+            *pos++ = mesh.mPos[i];
+            *normals++ = mesh.mNormals[i];
+        }
+        for (U16 i : mesh.mIndices)
+        {
+            *indices++ = i;
+        }
+        vb->unmapBuffer();
+        mTumbleweedVB[v] = vb;
+    }
+    mTumbleweedFailedAt = -1.0;
+    return true;
+}
+
+void IDWeatherRender::renderTumbleweeds(LLPipeline& pipe)
+{
+    static LLStaticHashedString s_modelview("id_tw_modelview");
+    static LLStaticHashedString s_proj("id_tw_proj");
+    static LLStaticHashedString s_colour("id_tw_colour");
+    static LLStaticHashedString s_prev_modelview("id_tw_prev_modelview");
+    static LLStaticHashedString s_unjittered("id_tw_unjittered");
+    static LLStaticHashedString s_eye_to_prev_clip("id_tw_eye_to_prev_clip");
+    static LLStaticHashedString s_size("id_tw_size");
+    static LLStaticHashedString s_inv_depth_proj("id_tw_inv_depth_proj");
+
+    const std::vector<IDWeatherTumbleweeds::Weed>& weeds = IDWeather::instance().tumbleweeds().weeds();
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    LLRenderTarget& gbuffer = pipe.mRT->deferredScreen;
+    const FSFrameData& frame = FSFrameData::get();
+    if (weeds.empty() || !camera || !gbuffer.isComplete() || !gbuffer.getDepth() || LLRenderTarget::getCurrentBoundTarget() != &gbuffer ||
+        !allocateTumbleweeds())
+    {
+        if (frame.mActive)
+        {
+            mTumbleweedSeen.clear();
+        }
+        return;
+    }
+
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    FSFrameData::viewJitter(jitter_x, jitter_y);
+    const glm::mat4 proj(FSFrameData::jittered(glm::dmat4(FSReverseZ::rasterProjection(camera->mProj)), jitter_x, jitter_y));
+    const glm::mat4& view = camera->mView;
+
+    std::vector<TumbleweedSeen> seen;
+    seen.reserve(weeds.size());
+    for (const IDWeatherTumbleweeds::Weed& w : weeds)
+    {
+        TumbleweedSeen s;
+        s.mId = w.mId;
+        s.mPos = w.mPos;
+        s.mTurn = tumbleweedTurn(w.mRot, w.mRadius);
+        seen.push_back(s);
+    }
+
+    LLGLSLShader* const outer = LLGLSLShader::sCurBoundShaderPtr;
+    gGL.flush();
+    {
+        LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_LEQUAL);
+        LLGLDisable cull(GL_CULL_FACE);
+        LLGLDisable blend(GL_BLEND);
+        gGL.setColorMask(true, true);
+
+        LLGLSLShader& shader = gIDWeatherTumbleweedProgram;
+        shader.bind();
+        shader.uniformMatrix4fv(s_proj, 1, GL_FALSE, glm::value_ptr(proj));
+        shader.uniform3fv(s_colour, 1, TUMBLEWEED_STRAW.mV);
+        for (size_t i = 0; i < weeds.size(); ++i)
+        {
+            LLVertexBuffer* vb = mTumbleweedVB[weeds[i].mVariant % TUMBLEWEED_VARIANTS];
+            const glm::mat4 modelview = view * tumbleweedModel(seen[i].mPos, seen[i].mTurn);
+            shader.uniformMatrix4fv(s_modelview, 1, GL_FALSE, glm::value_ptr(modelview));
+            vb->setBuffer();
+            vb->drawRange(LLRender::TRIANGLES, 0, vb->getNumVerts() - 1, vb->getNumIndices(), 0);
+        }
+        shader.unbind();
+    }
+
+    LLRenderTarget* motion = frame.mActive ? FSMotionVectors::current() : nullptr;
+    const FSMotionVectors::Matrices& mx = FSMotionVectors::matrices();
+    if (motion && mx.mValid && gIDWeatherTumbleweedMotionProgram.isComplete() && motion->getWidth() == gbuffer.getWidth() &&
+        motion->getHeight() == gbuffer.getHeight())
+    {
+        const bool history = mTumbleweedSeenFrame != 0 && mTumbleweedSeenFrame + 1 == frame.mFrame;
+        motion->bindTarget();
+        {
+            LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+            LLGLDisable cull(GL_CULL_FACE);
+            LLGLDisable blend(GL_BLEND);
+
+            LLGLSLShader& shader = gIDWeatherTumbleweedMotionProgram;
+            shader.bind();
+            shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, &gbuffer, true, LLTexUnit::TFO_POINT);
+            shader.uniformMatrix4fv(s_proj, 1, GL_FALSE, glm::value_ptr(mx.mDepthProj));
+            shader.uniformMatrix4fv(s_unjittered, 1, GL_FALSE, glm::value_ptr(mx.mProj));
+            shader.uniformMatrix4fv(s_eye_to_prev_clip, 1, GL_FALSE, glm::value_ptr(mx.mEyeToPrevClip));
+            shader.uniformMatrix4fv(s_inv_depth_proj, 1, GL_FALSE, glm::value_ptr(mx.mInvDepthProj));
+            shader.uniform2f(s_size, (F32)gbuffer.getWidth(), (F32)gbuffer.getHeight());
+            for (size_t i = 0; i < weeds.size(); ++i)
+            {
+                const TumbleweedSeen& now_seen = seen[i];
+                const TumbleweedSeen* last = nullptr;
+                if (history)
+                {
+                    for (const TumbleweedSeen& s : mTumbleweedSeen)
+                    {
+                        if (s.mId == now_seen.mId)
+                        {
+                            last = &s;
+                            break;
+                        }
+                    }
+                }
+                const TumbleweedSeen& prev = last ? *last : now_seen;
+                LLVertexBuffer* vb = mTumbleweedVB[weeds[i].mVariant % TUMBLEWEED_VARIANTS];
+                const glm::mat4 modelview = mx.mView * tumbleweedModel(now_seen.mPos, now_seen.mTurn);
+                const glm::mat4 prev_modelview = mx.mView * tumbleweedModel(prev.mPos, prev.mTurn);
+                shader.uniformMatrix4fv(s_modelview, 1, GL_FALSE, glm::value_ptr(modelview));
+                shader.uniformMatrix4fv(s_prev_modelview, 1, GL_FALSE, glm::value_ptr(prev_modelview));
+                vb->setBuffer();
+                vb->drawRange(LLRender::TRIANGLES, 0, vb->getNumVerts() - 1, vb->getNumIndices(), 0);
+            }
+            shader.unbindTexture(LLShaderMgr::DEFERRED_DEPTH);
+            shader.unbind();
+        }
+        motion->flush();
+    }
+
+    if (frame.mActive)
+    {
+        mTumbleweedSeen.swap(seen);
+        mTumbleweedSeenFrame = frame.mFrame;
+    }
+    if (outer)
+    {
+        outer->bind();
+    }
+}
+
+void IDWeatherRender::renderTumbleweedShadows(LLPipeline& pipe)
+{
+    const std::vector<IDWeatherTumbleweeds::Weed>& weeds = IDWeather::instance().tumbleweeds().weeds();
+    if (weeds.empty() || !LLPipeline::sRenderDeferred || LLPipeline::RenderShadowDetail <= 0 || pipe.mShadowFrame == mTumbleweedShadowFrame ||
+        !gDeferredShadowProgram.isComplete() || !allocateTumbleweeds())
+    {
+        return;
+    }
+    mTumbleweedShadowFrame = pipe.mShadowFrame;
+
+    LLGLSLShader* const outer = LLGLSLShader::sCurBoundShaderPtr;
+    gGL.flush();
+    {
+        // As LLPipeline::renderShadow draws its opaque casters. Only the two nearest cascades: the far ones may be kept from
+        // earlier frames, and a weed drawn into them would stay where it was.
+        FSReverseZ::StandardScope standard_depth;
+        LLGLEnable cull(GL_CULL_FACE);
+        LLGLEnable clamp_depth(GL_DEPTH_CLAMP);
+        LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_LESS);
+        if (LLPipeline::RenderShadowDetail <= 2)
+        {
+            gGL.setColorMask(false, false);
+        }
+        gGL.matrixMode(LLRender::MM_PROJECTION);
+        gGL.pushMatrix();
+        gGL.matrixMode(LLRender::MM_MODELVIEW);
+        gGL.pushMatrix();
+        gDeferredShadowProgram.bind();
+        gGL.diffuseColor4f(1.f, 1.f, 1.f, 1.f);
+        for (S32 j = 0; j < 2; ++j)
+        {
+            LLRenderTarget& map = pipe.mRT->shadow[j];
+            if (!map.getDepth())
+            {
+                continue;
+            }
+            map.bindTarget();
+            gGL.matrixMode(LLRender::MM_PROJECTION);
+            gGL.loadMatrix(glm::value_ptr(pipe.mShadowProjection[j]));
+            gGL.matrixMode(LLRender::MM_MODELVIEW);
+            for (const IDWeatherTumbleweeds::Weed& w : weeds)
+            {
+                LLVertexBuffer* vb = mTumbleweedVB[w.mVariant % TUMBLEWEED_VARIANTS];
+                const glm::mat4 modelview = pipe.mShadowModelview[j] * tumbleweedModel(w.mPos, tumbleweedTurn(w.mRot, w.mRadius));
+                gGL.loadMatrix(glm::value_ptr(modelview));
+                vb->setBuffer();
+                vb->drawRange(LLRender::TRIANGLES, 0, vb->getNumVerts() - 1, vb->getNumIndices(), 0);
+            }
+            map.flush();
+        }
+        gDeferredShadowProgram.unbind();
+        gGL.matrixMode(LLRender::MM_PROJECTION);
+        gGL.popMatrix();
+        gGL.matrixMode(LLRender::MM_MODELVIEW);
+        gGL.popMatrix();
+        gGL.setColorMask(true, true);
+    }
+    gGLLastMatrix = nullptr;
+    if (outer)
+    {
+        outer->bind();
+    }
+}
+
+void IDWeatherRender::releaseTumbleweeds()
+{
+    for (LLPointer<LLVertexBuffer>& vb : mTumbleweedVB)
+    {
+        vb = nullptr;
+    }
+    mTumbleweedSeen.clear();
+    mTumbleweedSeenFrame = 0;
 }
 
 bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)

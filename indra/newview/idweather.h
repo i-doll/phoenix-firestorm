@@ -13,9 +13,12 @@
 #include "llsingleton.h"
 #include "v2math.h"
 #include "v3color.h"
+#include "v3dmath.h"
 #include "v3math.h"
 #include "v4color.h"
 #include "v4math.h"
+
+#include "glm/gtc/quaternion.hpp"
 
 #include <boost/signals2.hpp>
 
@@ -252,6 +255,41 @@ private:
     LLVector3 mFlashAt{ 1.f, 0.f, 0.3f };
 };
 
+// Up to five tumbleweeds rolling across open ground with the wind (Aurora tumbleweeds.rs), in global coordinates. They start
+// upwind and go far downwind or stuck against a wall, both only out of view.
+class IDWeatherTumbleweeds
+{
+public:
+    static constexpr U32 MAX = 5;
+    static constexpr U32 VARIANTS = 3;
+
+    struct Weed
+    {
+        U32 mId = 0;
+        LLVector3d mPos;
+        LLVector3 mVel;
+        glm::quat mRot{ 1.f, 0.f, 0.f, 0.f };
+        F32 mRadius = 0.f;
+        U32 mVariant = 0;
+        F32 mStuck = 0.f;
+    };
+
+    // wind (m/s) and gust (0..1) as the debris takes them; on false they all go at once
+    void update(F64 now, bool on, const LLVector2& wind, F32 gust);
+    void clear();
+    const std::vector<Weed>& weeds() const { return mWeeds; }
+
+private:
+    F32 rand();
+    void step(Weed& w, F32 dt, const LLVector2& wind, F32 gust, const F32* bounce, F32 nudge);
+
+    std::vector<Weed> mWeeds;
+    F64 mLast = -1.0;
+    F32 mNextSpawn = 0.f;
+    U64 mRng = 0;
+    U32 mNextId = 1;
+};
+
 class IDWeather : public LLSingleton<IDWeather>
 {
     LLSINGLETON(IDWeather);
@@ -289,6 +327,7 @@ public:
     F32 auroraNight() const;
     const IDFogLook& fogLook() const { return mFogLook; }
     const IDDebrisLook& debrisLook() const { return mDebrisLook; }
+    const IDWeatherTumbleweeds& tumbleweeds() const { return mTumbleweeds; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -322,6 +361,7 @@ private:
     LLVector4 mLightningLight{ 0.f, 0.f, 0.f, 0.f };
     IDFogLook mFogLook;
     IDDebrisLook mDebrisLook;
+    IDWeatherTumbleweeds mTumbleweeds;
     F64 mFogDrift[2] = { 0.0, 0.0 };
     U8 mFogDefinesAsked = 0xff;
 };

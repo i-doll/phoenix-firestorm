@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 
 extern bool gCubeSnapshot;
 
@@ -1186,6 +1187,187 @@ namespace
     }
 }
 
+namespace
+{
+    // AV tumbleweeds.rs
+    constexpr F32 TUMBLEWEED_SPAWN_AT = 36.f;
+    constexpr F32 TUMBLEWEED_GONE_AT = 46.f;
+    constexpr F32 TUMBLEWEED_STUCK_MAX = 25.f;
+    constexpr F32 TUMBLEWEED_CALM = 2.f;
+    constexpr F32 TUMBLEWEED_MAX_STEP = 0.1f;
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_TUMBLEWEEDS_STEP("ID Weather Tumbleweeds Step");
+}
+
+F32 IDWeatherTumbleweeds::rand()
+{
+    U64 x = llmax(mRng, (U64)1);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    mRng = x;
+    return (F32)((x * 0x2545f4914f6cdd1dull) >> 40) / (F32)(1u << 24);
+}
+
+void IDWeatherTumbleweeds::clear()
+{
+    mWeeds.clear();
+    mLast = -1.0;
+}
+
+void IDWeatherTumbleweeds::update(F64 now, bool on, const LLVector2& wind, F32 gust)
+{
+    if (!on || !gAgent.getRegion())
+    {
+        clear();
+        return;
+    }
+    LL_RECORD_BLOCK_TIME(FTM_ID_WEATHER_TUMBLEWEEDS_STEP);
+    if (mLast < 0.0)
+    {
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        mRng = 0x9e3779b97f4a7c15ull ^ (ns > 0 ? static_cast<U64>(ns) : 1ull);
+    }
+    const F32 dt = mLast >= 0.0 ? llclamp((F32)(now - mLast), 0.f, TUMBLEWEED_MAX_STEP) : 0.f;
+    mLast = now;
+
+    const LLViewerCamera& camera = *LLViewerCamera::getInstance();
+    const LLVector3d eye = gAgent.getPosGlobalFromAgent(camera.getOrigin());
+    const LLVector3 forward = camera.getAtAxis();
+    const F32 cos_view = std::cos(camera.getView() * 0.95f);
+    auto in_view = [&](const LLVector3d& p)
+    {
+        const LLVector3 to(p - eye);
+        const F32 d = to.length();
+        return d < 60.f && to * forward > d * cos_view;
+    };
+
+    mNextSpawn -= dt;
+    const F32 wind_speed = wind.length();
+    if (mWeeds.size() < MAX && wind_speed > TUMBLEWEED_CALM && mNextSpawn <= 0.f)
+    {
+        mNextSpawn = 2.f + 6.f * rand();
+        const LLVector2 dir = wind / wind_speed;
+        const F32 across = (rand() - 0.5f) * 30.f;
+        const F32 back = TUMBLEWEED_SPAWN_AT * (0.85f + 0.15f * rand());
+        const LLVector3d at(eye.mdV[VX] - dir.mV[VX] * back - dir.mV[VY] * across,
+                            eye.mdV[VY] - dir.mV[VY] * back + dir.mV[VX] * across, eye.mdV[VZ] + 30.0);
+        const F32 radius = 0.25f + 0.25f * rand();
+        const LLVector3 at_agent = gAgent.getPosAgentFromGlobal(at);
+        if (const std::optional<F32> ground = IDWeatherRays::groundBelow(at_agent, 80.f))
+        {
+            const LLVector3 pos_agent(at_agent.mV[VX], at_agent.mV[VY], *ground + radius);
+            const LLVector3d pos = gAgent.getPosGlobalFromAgent(pos_agent);
+            if (!in_view(pos) && !IDWeatherRays::coveredAbove(pos_agent + LLVector3(0.f, 0.f, radius), 60.f))
+            {
+                Weed w;
+                w.mId = mNextId++;
+                w.mVariant = (U32)(rand() * (F32)VARIANTS) % VARIANTS;
+                w.mRot = glm::angleAxis(rand() * F_TWO_PI, glm::vec3(0.f, 0.f, 1.f));
+                w.mPos = pos;
+                w.mVel.set(wind.mV[VX] * 0.4f, wind.mV[VY] * 0.4f, 0.f);
+                w.mRadius = radius;
+                LL_DEBUGS("IDWeather") << "Tumbleweeds: one starts " << LLVector3(pos - eye).length() << " m upwind ("
+                                       << pos_agent.mV[VX] << ", " << pos_agent.mV[VY] << "), radius " << radius << " m" << LL_ENDL;
+                mWeeds.push_back(w);
+            }
+        }
+    }
+
+    size_t i = 0;
+    while (i < mWeeds.size())
+    {
+        const bool big_bounce = gust > 0.8f && rand() < dt * 0.4f;
+        const F32 bounce_up = 2.f + 2.5f * rand();
+        const F32 nudge = (rand() - 0.5f) * 2.f;
+        Weed& w = mWeeds[i];
+        step(w, dt, wind, gust, big_bounce ? &bounce_up : nullptr, nudge);
+        const LLVector3d to = w.mPos - eye;
+        const F32 off = (F32)std::sqrt(to.mdV[VX] * to.mdV[VX] + to.mdV[VY] * to.mdV[VY]);
+        const bool downwind = to.mdV[VX] * wind.mV[VX] + to.mdV[VY] * wind.mV[VY] > 0.0;
+        const bool stuck = w.mStuck > TUMBLEWEED_STUCK_MAX;
+        if (((off > TUMBLEWEED_GONE_AT && downwind) || off > TUMBLEWEED_GONE_AT * 1.5f || stuck) && !in_view(w.mPos))
+        {
+            LL_DEBUGS("IDWeather") << "Tumbleweeds: one goes " << off << " m away" << (stuck ? ", stuck against a wall" : "") << LL_ENDL;
+            w = mWeeds.back();
+            mWeeds.pop_back();
+            continue;
+        }
+        ++i;
+    }
+}
+
+void IDWeatherTumbleweeds::step(Weed& w, F32 dt, const LLVector2& wind, F32 gust, const F32* bounce, F32 nudge)
+{
+    if (dt <= 0.f)
+    {
+        return;
+    }
+    const F32 r = w.mRadius;
+    const LLVector3 from = gAgent.getPosAgentFromGlobal(w.mPos);
+    const std::optional<F32> ground = IDWeatherRays::groundBelow(from + LLVector3(0.f, 0.f, r + 1.f), r + 6.f);
+    const bool on_ground = ground && from.mV[VZ] - r <= *ground + 0.03f;
+    const LLVector2 target = wind * (0.45f + 0.45f * gust);
+    const F32 k = on_ground ? 1.2f : 0.4f;
+    const F32 ease = 1.f - std::exp(-k * dt);
+    LLVector3 v = w.mVel;
+    v.mV[VX] += (target.mV[VX] - v.mV[VX]) * ease;
+    v.mV[VY] += (target.mV[VY] - v.mV[VY]) * ease;
+    v.mV[VZ] -= 9.81f * dt;
+    if (on_ground && bounce)
+    {
+        v.mV[VZ] = *bounce;
+    }
+    const F32 ahead = std::sqrt(v.mV[VX] * v.mV[VX] + v.mV[VY] * v.mV[VY]);
+    if (ahead > 0.05f)
+    {
+        const LLVector3 dir(v.mV[VX] / ahead, v.mV[VY] / ahead, 0.f);
+        if (IDWeatherRays::obstacleAhead(from, dir, r + ahead * dt + 0.05f))
+        {
+            if (gust > 0.7f)
+            {
+                const F32 along = std::copysign(1.f, nudge) * ahead * 0.5f;
+                v.mV[VX] = -dir.mV[VY] * along;
+                v.mV[VY] = dir.mV[VX] * along;
+            }
+            else
+            {
+                v.mV[VX] = 0.f;
+                v.mV[VY] = 0.f;
+            }
+            w.mStuck += dt;
+        }
+        else
+        {
+            w.mStuck = 0.f;
+        }
+    }
+    LLVector3 pos = from + v * dt;
+    const std::optional<F32> below = IDWeatherRays::groundBelow(pos + LLVector3(0.f, 0.f, r + 1.f), r + 6.f);
+    if (below && pos.mV[VZ] - r < *below)
+    {
+        const F32 rise = *below + r - pos.mV[VZ];
+        pos.mV[VZ] = *below + r;
+        if (v.mV[VZ] < -1.f)
+        {
+            v.mV[VZ] = -v.mV[VZ] * 0.35f;
+        }
+        else
+        {
+            v.mV[VZ] = llmin(rise / dt, 3.f) * 0.5f;
+        }
+    }
+    const F32 speed = std::sqrt(v.mV[VX] * v.mV[VX] + v.mV[VY] * v.mV[VY]);
+    if (speed > 1e-3f)
+    {
+        const glm::vec3 axis(-v.mV[VY] / speed, v.mV[VX] / speed, 0.f);
+        w.mRot = glm::normalize(glm::angleAxis(speed * dt / r, axis) * w.mRot);
+    }
+    w.mPos += LLVector3d(pos - from);
+    w.mVel = v;
+}
+
 void IDWeather::cleanGround()
 {
     const U32 start = mRainWet.mStart;
@@ -1423,6 +1605,15 @@ void IDWeather::update()
     }
 
     updateDebrisLook();
+    {
+        const IDWeatherSettings& s = inEffect();
+        LLVector2 wind = windInEffect() ? mWind.mNow : LLVector2(gWindVec.mV[VX], gWindVec.mV[VY]);
+        if (!std::isfinite(wind.mV[VX]) || !std::isfinite(wind.mV[VY]))
+        {
+            wind.setZero();
+        }
+        mTumbleweeds.update(now, s.mEnabled && s.mTumbleweeds, wind, llclamp(weatherGust(), 0.f, 1.f));
+    }
     updateFog(dt);
     checkFogDefines();
 }

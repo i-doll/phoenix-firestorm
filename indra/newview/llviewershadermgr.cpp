@@ -289,6 +289,8 @@ LLGLSLShader            gIDRainFarProgram;
 LLGLSLShader            gIDRainWetUpdateProgram;
 LLGLSLShader            gIDRainWetProgram;
 LLGLSLShader            gIDDebrisProgram;
+LLGLSLShader            gIDWeatherTumbleweedProgram;
+LLGLSLShader            gIDWeatherTumbleweedMotionProgram;
 LLGLSLShader            gIDSnowPrintProgram;
 LLGLSLShader            gIDLightningProgram;
 LLGLSLShader            gIDAuroraFieldProgram;
@@ -2428,6 +2430,8 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDRainWetUpdateProgram.unload();
         gIDRainWetProgram.unload();
         gIDDebrisProgram.unload();
+        gIDWeatherTumbleweedProgram.unload();
+        gIDWeatherTumbleweedMotionProgram.unload();
         gIDSnowPrintProgram.unload();
         gIDLightningProgram.unload();
         gIDAuroraFieldProgram.unload();
@@ -4878,6 +4882,33 @@ bool LLViewerShaderMgr::loadShadersDeferred()
                 LL_WARNS("ShaderLoading") << gIDDebrisProgram.mName << " failed to build, no debris shows" << LL_ENDL;
                 gIDDebrisProgram.unload();
             }
+        }
+
+        gIDWeatherTumbleweedProgram.mName = "deferred/idWeatherTumbleweedF.glsl";
+        gIDWeatherTumbleweedProgram.mFeatures.hasSrgb = true;
+        gIDWeatherTumbleweedProgram.mShaderFiles.clear();
+        gIDWeatherTumbleweedProgram.clearPermutations();
+        gIDWeatherTumbleweedProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherTumbleweedV.glsl", GL_VERTEX_SHADER));
+        gIDWeatherTumbleweedProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherTumbleweedF.glsl", GL_FRAGMENT_SHADER));
+        gIDWeatherTumbleweedProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDWeatherTumbleweedProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDWeatherTumbleweedProgram.mName << " failed to build, no tumbleweeds roll" << LL_ENDL;
+            gIDWeatherTumbleweedProgram.unload();
+        }
+
+        gIDWeatherTumbleweedMotionProgram.mName = "deferred/idWeatherTumbleweedF.glsl (motion)";
+        gIDWeatherTumbleweedMotionProgram.mShaderFiles.clear();
+        gIDWeatherTumbleweedMotionProgram.clearPermutations();
+        gIDWeatherTumbleweedMotionProgram.addPermutation("ID_TW_MOTION", "1");
+        gIDWeatherTumbleweedMotionProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherTumbleweedV.glsl", GL_VERTEX_SHADER));
+        gIDWeatherTumbleweedMotionProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherTumbleweedF.glsl", GL_FRAGMENT_SHADER));
+        gIDWeatherTumbleweedMotionProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDWeatherTumbleweedMotionProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDWeatherTumbleweedMotionProgram.mName << " failed to build, tumbleweeds keep the camera motion"
+                                      << LL_ENDL;
+            gIDWeatherTumbleweedMotionProgram.unload();
         }
 
         gIDRainFarProgram.mName = "deferred/idRainFarF.glsl";
