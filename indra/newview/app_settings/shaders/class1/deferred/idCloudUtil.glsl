@@ -396,10 +396,9 @@ float idCloudDensityCheap(vec3 world_pos, int layer, float footprint_m)
     return ch * id_layer_density[layer] * idCloudTypeExtinction(1);
 }
 
-#define ID_CURL_PERIOD_M 3000.0
+#define ID_CURL_PERIOD_M (ID_WEATHER_TILE_M / 14.0)
 #define ID_CURL_WARP_M 120.0
 
-// Swirl offset for the detail lookups, strongest at the cloud base and fading to nothing at the top.
 vec2 idCloudCurlWarp(vec2 xy, float height_fraction)
 {
     vec2 c = textureLod(idCloudNoiseCurl, xy / ID_CURL_PERIOD_M, 0.0).xy * 2.0 - 1.0;
