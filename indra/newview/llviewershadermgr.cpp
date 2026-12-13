@@ -281,6 +281,7 @@ LLGLSLShader            gIDCloudLightCacheProgram;
 // <ID:Weather>
 LLGLSLShader            gIDShelterProgram;
 LLGLSLShader            gIDShelterDebugProgram;
+LLGLSLShader            gIDWeatherFogWallsProgram;
 LLGLSLShader            gIDRainProgram;
 LLGLSLShader            gIDRainSplashProgram;
 LLGLSLShader            gIDRainFarProgram;
@@ -2416,6 +2417,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         // <ID:Weather>
         gIDShelterProgram.unload();
         gIDShelterDebugProgram.unload();
+        gIDWeatherFogWallsProgram.unload();
         gIDRainProgram.unload();
         gIDRainSplashProgram.unload();
         gIDRainFarProgram.unload();
@@ -4790,6 +4792,21 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDShelterDebugProgram.mName << " failed to build, the shelter debug view stays off" << LL_ENDL;
             gIDShelterDebugProgram.unload();
+        }
+
+        if (gGLManager.mGLVersion >= 4.3f)
+        {
+            gIDWeatherFogWallsProgram.mName = "deferred/idWeatherFogWallsF.glsl";
+            gIDWeatherFogWallsProgram.mShaderFiles.clear();
+            gIDWeatherFogWallsProgram.clearPermutations();
+            gIDWeatherFogWallsProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherFogWallsV.glsl", GL_VERTEX_SHADER));
+            gIDWeatherFogWallsProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherFogWallsF.glsl", GL_FRAGMENT_SHADER));
+            gIDWeatherFogWallsProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+            if (!gIDWeatherFogWallsProgram.createShader())
+            {
+                LL_WARNS("ShaderLoading") << gIDWeatherFogWallsProgram.mName << " failed to build, the weather fog ignores walls" << LL_ENDL;
+                gIDWeatherFogWallsProgram.unload();
+            }
         }
 
         LLGLSLShader* rain_programs[] = { &gIDRainProgram, &gIDRainSplashProgram };

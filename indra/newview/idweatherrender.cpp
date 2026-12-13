@@ -15,6 +15,7 @@
 #include "fsrender/environment/fsaerialperspective.h"
 #include "fsrender/environment/fsfoginterior.h"
 #include "fsrender/post/fsfsr.h"
+#include "fsblocktimer.h"
 #include "fsglstream.h"
 #include "fsreversez.h"
 #include "idheadless.h"
@@ -418,31 +419,13 @@ namespace
         }
     }
 
-    // Draws the gathered faces into the map, straight down over the square from corner (agent space) of
-    // size metres, keeping the highest surface per texel. Every texel is cleared first.
-    void drawMap(LLRenderTarget& map, const std::vector<Draw>& draws, const LLVector3& corner, F32 size, F32 centre_z)
+    // Draws the gathered faces with the bound shader, each with its model matrix, texture and alpha test. Leaves the
+    // diffuse map bound.
+    void drawFaces(LLGLSLShader& shader, const std::vector<Draw>& draws)
     {
         static LLStaticHashedString s_model("id_shelter_model");
-        static LLStaticHashedString s_view("id_shelter_view");
         static LLStaticHashedString s_alpha("id_shelter_alpha");
         static LLStaticHashedString s_keep_down("id_shelter_keep_down");
-
-        gGL.flush();
-        LLGLDepthTest depth(GL_FALSE, GL_FALSE);
-        LLGLDisable cull(GL_CULL_FACE);
-        LLGLDisable scissor(GL_SCISSOR_TEST);
-        LLGLEnable blend(GL_BLEND);
-        gGL.setColorMask(true, true);
-
-        map.bindTarget();
-        const GLfloat nothing[4] = { NOTHING, NOTHING, NOTHING, NOTHING };
-        glClearBufferfv(GL_COLOR, 0, nothing);
-        gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
-        glBlendEquationSeparate(GL_MAX, GL_MAX);
-
-        LLGLSLShader& shader = gIDShelterProgram;
-        shader.bind();
-        shader.uniform4f(s_view, corner.mV[VX], corner.mV[VY], 2.f / size, centre_z);
 
         const LLMatrix4* model = nullptr;
         LLViewerTexture* texture = nullptr;
@@ -476,6 +459,31 @@ namespace
                                   face->getIndicesCount(), face->getIndicesStart());
             }
         }
+    }
+
+    // Draws the gathered faces into the map, straight down over the square from corner (agent space) of
+    // size metres, keeping the highest surface per texel. Every texel is cleared first.
+    void drawMap(LLRenderTarget& map, const std::vector<Draw>& draws, const LLVector3& corner, F32 size, F32 centre_z)
+    {
+        static LLStaticHashedString s_view("id_shelter_view");
+
+        gGL.flush();
+        LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+        LLGLDisable cull(GL_CULL_FACE);
+        LLGLDisable scissor(GL_SCISSOR_TEST);
+        LLGLEnable blend(GL_BLEND);
+        gGL.setColorMask(true, true);
+
+        map.bindTarget();
+        const GLfloat nothing[4] = { NOTHING, NOTHING, NOTHING, NOTHING };
+        glClearBufferfv(GL_COLOR, 0, nothing);
+        gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
+        glBlendEquationSeparate(GL_MAX, GL_MAX);
+
+        LLGLSLShader& shader = gIDShelterProgram;
+        shader.bind();
+        shader.uniform4f(s_view, corner.mV[VX], corner.mV[VY], 2.f / size, centre_z);
+        drawFaces(shader, draws);
 
         shader.unbindTexture(LLShaderMgr::DIFFUSE_MAP);
         shader.unbind();
@@ -587,6 +595,24 @@ namespace
     constexpr GLsizei FOG_NOISE_LEVELS = 7;
     constexpr GLuint FOG_NOISE_GROUP = 4;
     constexpr F32 FOG_NOISE_STRENGTH = 0.85f;
+    // The fog's flow grid (AV fog.rs FLOW_*): cells of 0.5 m following the camera in 2 m steps, its bottom 8 m below the
+    // camera, stepped by idWeatherFogFlowC.glsl in groups of 4^3; its walls drawn at 2 texels a cell
+    constexpr S32 FOG_FLOW_DIMS[3] = { 96, 96, 32 };
+    constexpr F64 FOG_FLOW_CELL_M = 0.5;
+    constexpr F64 FOG_FLOW_SNAP_M = 2.0;
+    constexpr F64 FOG_FLOW_BELOW_M = 8.0;
+    constexpr U32 FOG_FLOW_STEPS = 4;
+    static_assert(FOG_FLOW_STEPS % 2 == 0, "the latest flow lands in mFogFlowTex[0]");
+    constexpr GLuint FOG_FLOW_GROUP = 4;
+    constexpr S32 FOG_WALLS_TEXELS = 2;
+    constexpr GLuint FOG_FLOW_UNIT = 56;
+    // idWeatherFogWallsF.glsl's and idWeatherFogFlowC.glsl's layout bindings, during the passes only
+    constexpr GLuint FOG_FLOW_IMAGE_SOLID = 0;
+    constexpr GLuint FOG_FLOW_IMAGE_PREV = 1;
+    constexpr GLuint FOG_FLOW_IMAGE_OUT = 2;
+    enum FogFlowUniform { FLOW_GRID, FLOW_DIMS, FLOW_SHIFT, FLOW_GROUND_RECT, FLOW_SHELTER_RECT, FLOW_UNIFORMS };
+    constexpr const char* FOG_FLOW_UNIFORM_NAMES[FLOW_UNIFORMS] = { "id_fog_flow", "id_fog_flow_dims", "id_fog_flow_shift",
+                                                                    "id_fog_ground_rect", "id_fog_shelter_rect" };
 
     void bindFogUnit(GLuint unit, GLuint name, GLenum target = GL_TEXTURE_2D)
     {
@@ -631,6 +657,18 @@ namespace
                                               IDWeatherRender::instance().updateFogNoise();
                                           }, &fog_ground_active,
                                           true);
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_FOG_FLOW("ID Weather Fog Flow");
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_FOG_WALLS("ID Weather Fog Walls");
+
+    bool fog_flow_active()
+    {
+        return IDWeatherRender::instance().fogFlowActive();
+    }
+
+    // After the shelter map, whose faces and cover it reads, before the volume draws the fog
+    FSFrameHooks::Registration sFogFlow(FSFramePoint::AfterShadows, 5, "ID Weather Fog Flow", FTM_ID_WEATHER_FOG_FLOW,
+                                        [](FSFrameHookContext&) { IDWeatherRender::instance().updateFogFlow(); }, &fog_flow_active);
 
     // The trail map: 2048 texels over the footprints' reach, its corner snapped to 32 texels
     constexpr U32 TRAIL_SIZE = 2048;
@@ -2600,8 +2638,278 @@ void IDWeatherRender::fogRects(LLVector4& ground, LLVector4& shelter) const
     }
 }
 
+bool IDWeatherRender::fogFlowWanted() const
+{
+    return !gIDHeadless && !mFogFlowFailed && idWeatherFogWantsVolume() && mValid && mMap.isComplete() &&
+           gIDWeatherFogWallsProgram.isComplete() && glDispatchCompute;
+}
+
+bool IDWeatherRender::fogFlowActive()
+{
+    if (fogFlowWanted())
+    {
+        return true;
+    }
+    if (mFogFlowProgram || mFogFlowTex[0] || mFogFlowPlaced)
+    {
+        releaseFogFlow();
+    }
+    return false;
+}
+
+bool IDWeatherRender::allocateFogFlow()
+{
+    mFogFlowFailed = true;
+    const std::string body = FSShaderUtil::readShaderFile("deferred", "idWeatherFogFlowC.glsl", "Weather fog");
+    if (body.empty())
+    {
+        return false;
+    }
+    FSGLStream::DirectScope direct;
+    mFogFlowProgram = FSShaderUtil::buildComputeProgram("#version 430 core\n" + body, "Weather fog", "the flow",
+                                                        "the fog ignores walls");
+    if (!mFogFlowProgram)
+    {
+        return false;
+    }
+    for (S32 i = 0; i < FLOW_UNIFORMS; ++i)
+    {
+        mFogFlowUniforms[i] = glGetUniformLocation(mFogFlowProgram, FOG_FLOW_UNIFORM_NAMES[i]);
+    }
+
+    glGetError();
+    glGenTextures(2, mFogFlowTex);
+    glGenTextures(1, &mFogSolidTex);
+    glActiveTexture(GL_TEXTURE0 + FOG_FLOW_UNIT);
+    for (U32 i = 0; i < 3; ++i)
+    {
+        const GLuint name = i < 2 ? mFogFlowTex[i] : mFogSolidTex;
+        if (!name)
+        {
+            continue;
+        }
+        const GLint filter = i < 2 ? GL_LINEAR : GL_NEAREST;
+        glBindTexture(GL_TEXTURE_3D, name);
+        glTexStorage3D(GL_TEXTURE_3D, 1, i < 2 ? GL_R16F : GL_R32UI, FOG_FLOW_DIMS[0], FOG_FLOW_DIMS[1], FOG_FLOW_DIMS[2]);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, filter);
+    }
+    if (mFogSolidTex)
+    {
+        const std::vector<U32> zeros((size_t)FOG_FLOW_DIMS[0] * FOG_FLOW_DIMS[1] * FOG_FLOW_DIMS[2], 0u);
+        glBindTexture(GL_TEXTURE_3D, mFogSolidTex);
+        glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, FOG_FLOW_DIMS[0], FOG_FLOW_DIMS[1], FOG_FLOW_DIMS[2], GL_RED_INTEGER,
+                        GL_UNSIGNED_INT, zeros.data());
+    }
+    glBindTexture(GL_TEXTURE_3D, 0);
+    glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
+    const bool allocated = glGetError() == GL_NO_ERROR && mFogFlowTex[0] && mFogFlowTex[1] && mFogSolidTex &&
+                           mFogWallsTarget.allocate(FOG_FLOW_DIMS[0] * FOG_WALLS_TEXELS, FOG_FLOW_DIMS[1] * FOG_WALLS_TEXELS,
+                                                    GL_R8, false);
+    if (!allocated)
+    {
+        LL_WARNS_ONCE("IDWeather") << "Weather fog: its flow grid could not be allocated, the fog ignores walls" << LL_ENDL;
+        releaseFogFlow();
+        return false;
+    }
+    mFogFlowFailed = false;
+    return true;
+}
+
+void IDWeatherRender::drawFogWalls(const LLVector3& corner)
+{
+    FS_RECORD_BLOCK_TIME(FTM_ID_WEATHER_FOG_WALLS);
+    static LLStaticHashedString s_grid("id_fog_walls_grid");
+    static LLStaticHashedString s_dims("id_fog_walls_dims");
+    static LLStaticHashedString s_view("id_fog_walls_view");
+    static LLStaticHashedString s_stamp("id_fog_walls_stamp");
+
+    const F32 cell = (F32)FOG_FLOW_CELL_M;
+    const LLVector3 extent(FOG_FLOW_DIMS[0] * cell, FOG_FLOW_DIMS[1] * cell, FOG_FLOW_DIMS[2] * cell);
+    static std::vector<Draw> draws;
+    GatherCounts counts;
+    gather(draws, corner, corner + extent, counts);
+    if (counts.mCapped)
+    {
+        LL_WARNS_ONCE("IDWeather") << "Weather fog walls: more than " << MAX_FACES << " faces around the camera, the rest left out" << LL_ENDL;
+    }
+
+    mFogWallsStamp = (mFogWallsStamp + 1) & 0x7fffffffu;
+    if (!mFogWallsStamp)
+    {
+        mFogWallsStamp = 1;
+    }
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLDisable scissor(GL_SCISSOR_TEST);
+    LLGLDisable blend(GL_BLEND);
+    gGL.setColorMask(true, true);
+
+    mFogWallsTarget.bindTarget();
+    LLGLSLShader& shader = gIDWeatherFogWallsProgram;
+    shader.bind();
+    shader.uniform4f(s_grid, corner.mV[VX], corner.mV[VY], corner.mV[VZ], cell);
+    shader.uniform3f(s_dims, (F32)FOG_FLOW_DIMS[0], (F32)FOG_FLOW_DIMS[1], (F32)FOG_FLOW_DIMS[2]);
+    shader.uniform1i(s_stamp, (GLint)mFogWallsStamp);
+    glBindImageTexture(FOG_FLOW_IMAGE_SOLID, mFogSolidTex, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
+    const S32 across[3] = { FOG_FLOW_DIMS[0], FOG_FLOW_DIMS[1], FOG_FLOW_DIMS[0] };
+    const S32 up[3] = { FOG_FLOW_DIMS[1], FOG_FLOW_DIMS[2], FOG_FLOW_DIMS[2] };
+    for (S32 view = 0; view < 3; ++view)
+    {
+        glViewport(0, 0, across[view] * FOG_WALLS_TEXELS, up[view] * FOG_WALLS_TEXELS);
+        shader.uniform1i(s_view, view);
+        drawFaces(shader, draws);
+    }
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    glBindImageTexture(FOG_FLOW_IMAGE_SOLID, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
+    shader.unbindTexture(LLShaderMgr::DIFFUSE_MAP);
+    shader.unbind();
+    mFogWallsTarget.flush();
+
+    LL_DEBUGS("IDWeather") << "Weather fog walls drawn: " << draws.size() << " faces, stamp " << mFogWallsStamp << LL_ENDL;
+    draws.clear();
+}
+
+void IDWeatherRender::updateFogFlow()
+{
+    LLViewerRegion* region = gAgent.getRegion();
+    if (!region || (!mFogFlowProgram && !allocateFogFlow()))
+    {
+        return;
+    }
+    if (region->getHandle() != mFogFlowRegion)
+    {
+        mFogFlowRegion = region->getHandle();
+        mFogFlowPlaced = false;
+    }
+
+    const LLVector3d eye = gAgent.getPosGlobalFromAgent(LLViewerCamera::getInstance()->getOrigin());
+    const LLVector3d origin(floor(eye.mdV[VX] / FOG_FLOW_SNAP_M) * FOG_FLOW_SNAP_M - FOG_FLOW_DIMS[0] * FOG_FLOW_CELL_M * 0.5,
+                            floor(eye.mdV[VY] / FOG_FLOW_SNAP_M) * FOG_FLOW_SNAP_M - FOG_FLOW_DIMS[1] * FOG_FLOW_CELL_M * 0.5,
+                            floor(eye.mdV[VZ] / FOG_FLOW_SNAP_M) * FOG_FLOW_SNAP_M - FOG_FLOW_BELOW_M);
+    if (!mFogFlowPlaced)
+    {
+        mFogFlowPlaced = true;
+        mFogFlowFresh = true;
+        mFogFlowStepped = false;
+        mFogWallsDue = true;
+        mFogFlowShift[0] = mFogFlowShift[1] = mFogFlowShift[2] = 0;
+    }
+    else if (origin != mFogFlowOrigin)
+    {
+        for (S32 k = 0; k < 3; ++k)
+        {
+            mFogFlowShift[k] += (S32)std::lround((origin.mdV[k] - mFogFlowOrigin.mdV[k]) / FOG_FLOW_CELL_M);
+        }
+        mFogWallsDue = true;
+    }
+    mFogFlowOrigin = origin;
+    if (mHash != mFogWallsHash)
+    {
+        mFogWallsDue = true;
+    }
+
+    const LLVector3 corner = gAgent.getPosAgentFromGlobal(origin);
+    if (mFogWallsDue)
+    {
+        drawFogWalls(corner);
+        mFogWallsHash = mHash;
+        mFogWallsDue = false;
+    }
+
+    LLVector4 ground;
+    LLVector4 shelter;
+    fogRects(ground, shelter);
+    const S32* uniforms = mFogFlowUniforms;
+    glUseProgram(mFogFlowProgram);
+    glUniform4f(uniforms[FLOW_GRID], corner.mV[VX], corner.mV[VY], corner.mV[VZ], (F32)FOG_FLOW_CELL_M);
+    glUniform4i(uniforms[FLOW_DIMS], FOG_FLOW_DIMS[0], FOG_FLOW_DIMS[1], FOG_FLOW_DIMS[2], (GLint)mFogWallsStamp);
+    glUniform4f(uniforms[FLOW_GROUND_RECT], ground.mV[VX], ground.mV[VY], ground.mV[VZ], 0.f);
+    glUniform4f(uniforms[FLOW_SHELTER_RECT], shelter.mV[VX], shelter.mV[VY], shelter.mV[VZ], 0.f);
+    glBindImageTexture(FOG_FLOW_IMAGE_SOLID, mFogSolidTex, 0, GL_TRUE, 0, GL_READ_ONLY, GL_R32UI);
+    for (U32 step = 0; step < FOG_FLOW_STEPS; ++step)
+    {
+        if (step == 0)
+        {
+            glUniform4i(uniforms[FLOW_SHIFT], mFogFlowShift[0], mFogFlowShift[1], mFogFlowShift[2], mFogFlowFresh ? 1 : 0);
+        }
+        else if (step == 1)
+        {
+            glUniform4i(uniforms[FLOW_SHIFT], 0, 0, 0, 0);
+        }
+        glBindImageTexture(FOG_FLOW_IMAGE_PREV, mFogFlowTex[step % 2], 0, GL_TRUE, 0, GL_READ_ONLY, GL_R16F);
+        glBindImageTexture(FOG_FLOW_IMAGE_OUT, mFogFlowTex[(step + 1) % 2], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R16F);
+        glDispatchCompute(FOG_FLOW_DIMS[0] / FOG_FLOW_GROUP, FOG_FLOW_DIMS[1] / FOG_FLOW_GROUP, FOG_FLOW_DIMS[2] / FOG_FLOW_GROUP);
+        glMemoryBarrier(step + 1 < FOG_FLOW_STEPS ? GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+                                                  : GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
+    glBindImageTexture(FOG_FLOW_IMAGE_SOLID, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32UI);
+    glBindImageTexture(FOG_FLOW_IMAGE_PREV, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R16F);
+    glBindImageTexture(FOG_FLOW_IMAGE_OUT, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+    glUseProgram(LLGLSLShader::sCurBoundShader);
+
+    mFogFlowShift[0] = mFogFlowShift[1] = mFogFlowShift[2] = 0;
+    mFogFlowFresh = false;
+    mFogFlowStepped = true;
+    bindFogUnit(FOG_FLOW_UNIT, mFogFlowTex[0], GL_TEXTURE_3D);
+}
+
+bool IDWeatherRender::fogFlowValid() const
+{
+    return mFogFlowStepped && mFogFlowTex[0] && mValid && mMap.isComplete();
+}
+
+void IDWeatherRender::fogFlowRect(LLVector4& origin_cell, LLVector4& dims) const
+{
+    origin_cell.set(0.f, 0.f, 0.f, 0.f);
+    dims.set(0.f, 0.f, 0.f, 0.f);
+    if (fogFlowValid())
+    {
+        const LLVector3 corner = gAgent.getPosAgentFromGlobal(mFogFlowOrigin);
+        origin_cell.set(corner.mV[VX], corner.mV[VY], corner.mV[VZ], (F32)FOG_FLOW_CELL_M);
+        dims.set((F32)FOG_FLOW_DIMS[0], (F32)FOG_FLOW_DIMS[1], (F32)FOG_FLOW_DIMS[2], 0.f);
+    }
+}
+
+void IDWeatherRender::releaseFogFlow()
+{
+    bindFogUnit(FOG_FLOW_UNIT, 0, GL_TEXTURE_3D);
+    for (U32& name : mFogFlowTex)
+    {
+        if (name)
+        {
+            LLImageGL::deleteTextures(1, &name);
+            name = 0;
+        }
+    }
+    if (mFogSolidTex)
+    {
+        LLImageGL::deleteTextures(1, &mFogSolidTex);
+        mFogSolidTex = 0;
+    }
+    if (mFogFlowProgram)
+    {
+        glDeleteProgram(mFogFlowProgram);
+        mFogFlowProgram = 0;
+    }
+    mFogWallsTarget.release();
+    mFogFlowPlaced = false;
+    mFogFlowFresh = false;
+    mFogFlowStepped = false;
+    mFogWallsDue = false;
+    mFogFlowShift[0] = mFogFlowShift[1] = mFogFlowShift[2] = 0;
+    mFogWallsHash = 0;
+    mFogFlowRegion = 0;
+}
+
 void IDWeatherRender::releaseFogGround()
 {
+    releaseFogFlow();
     bindFogUnit(FOG_GROUND_UNIT, 0);
     bindFogUnit(FOG_SHELTER_UNIT, 0);
     bindFogUnit(FOG_NOISE_UNIT, 0, GL_TEXTURE_3D);

@@ -102,6 +102,14 @@ public:
     F32 fogGroundAt(const LLVector3& agent, F32 water) const;
     void fogRects(LLVector4& ground, LLVector4& shelter) const;
 
+    // How far the weather fog reaches from the open sky into rooms and under porches, while it wants the volume and the
+    // shelter map is drawn: a grid of cells around the camera, walls drawn from the shelter map's faces, stepped a few
+    // times each frame and kept on its own texture unit. fogFlowRect() gives its agent corner and cell side, and its cells.
+    bool fogFlowActive();
+    void updateFogFlow();
+    bool fogFlowValid() const;
+    void fogFlowRect(LLVector4& origin_cell, LLVector4& dims) const;
+
 private:
     void releaseSnowTextures();
     // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
@@ -119,6 +127,10 @@ private:
     bool auroraWanted() const;
     void releaseAurora();
     void releaseFogGround();
+    bool fogFlowWanted() const;
+    bool allocateFogFlow();
+    void drawFogWalls(const LLVector3& corner);
+    void releaseFogFlow();
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -214,6 +226,22 @@ private:
     U32 mFogGroundGeneration = 0;
     U32 mFogNoiseTex = 0;       // R8 3D, mipmapped
     bool mFogNoiseFailed = false;
+
+    U32 mFogFlowTex[2] = {};    // R16F 3D, stepped from one into the other, the latest in [0]
+    U32 mFogSolidTex = 0;       // R32UI 3D, the walls' stamps
+    U32 mFogFlowProgram = 0;
+    S32 mFogFlowUniforms[5] = {};
+    LLRenderTarget mFogWallsTarget;
+    bool mFogFlowFailed = false;
+    bool mFogFlowPlaced = false;
+    bool mFogFlowFresh = false;
+    bool mFogFlowStepped = false;
+    bool mFogWallsDue = false;
+    LLVector3d mFogFlowOrigin;  // global corner
+    S32 mFogFlowShift[3] = {};  // cells the grid moved since its last step
+    U32 mFogWallsStamp = 0;
+    U64 mFogWallsHash = 0;      // the shelter map's hash the walls were drawn at
+    U64 mFogFlowRegion = 0;
 };
 
 #endif // ID_WEATHERRENDER_H
