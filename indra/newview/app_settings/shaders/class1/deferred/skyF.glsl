@@ -29,9 +29,10 @@ out vec4 frag_data[4];
 // Inputs
 in vec3 pos;
 
+uniform float sky_hdr_scale; // <ID:Weather/> moved out of HAS_HDRI for the lightning glow
+
 #ifdef HAS_HDRI
 in vec4 vary_position;
-uniform float sky_hdr_scale;
 uniform float hdri_split_screen;
 uniform mat3 env_mat;
 uniform sampler2D environmentMap;
@@ -159,6 +160,11 @@ vec3 idLightningGlow(vec3 dir)
     float height = exp(-dz * dz);
     float above = smoothstep(-0.05, 0.08, dir.z);
     return vec3(0.78, 0.82, 1.0) * id_lightning.w * above * (around * height * 1.6 + 0.15);
+}
+
+vec3 idLinearToSrgb(vec3 lin)
+{
+    return mix(1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, lin * 12.92, lessThan(lin, vec3(0.0031308)));
 }
 // </ID:Weather>
 
@@ -303,7 +309,13 @@ void main()
             color.rgb = mix(body, color.rgb, sea_reflect);
         }
         color.rgb = clamp(color.rgb, vec3(0), vec3(5));
-        color.rgb += idLightningGlow(rel_pos_norm.zxy) * sea_reflect; // <ID:Weather/>
+        // <ID:Weather> Added in linear light, unscaled after soften's sky_hdr_scale, as in the HDRI sky and the clouds
+        if (id_lightning.w > 0.001)
+        {
+            vec3 glow = idLightningGlow(rel_pos_norm.zxy) * sea_reflect / max(sky_hdr_scale, 1e-3);
+            color.rgb = idLinearToSrgb(srgb_to_linear(color.rgb) + glow);
+        }
+        // </ID:Weather>
 
         frag_data[2] = vec4(0.0,0.0,0.0,GBUFFER_FLAG_SKIP_ATMOS);
     }
