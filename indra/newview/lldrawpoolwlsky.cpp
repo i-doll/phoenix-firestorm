@@ -48,6 +48,7 @@
 #include "llviewercontrol.h"
 #include "llagent.h" // <FS:Trish/> FSRenderSeaHorizon
 #include "idweather.h" // <ID:Weather/>
+#include "idweatherrender.h" // <ID:Weather/>
 
 extern bool gCubeSnapshot;
 
@@ -267,10 +268,39 @@ void LLDrawPoolWLSky::renderSkyHazeDeferred(const LLVector3& camPosLocal, F32 ca
         // <ID:Weather>
         static LLStaticHashedString s_id_lightning("id_lightning");
         sky_shader->uniform4fv(s_id_lightning, 1, IDWeather::instance().lightningGlow().mV);
+        static LLStaticHashedString s_id_aurora("id_aurora");
+        F32 aurora = IDWeather::instance().auroraLook().mV[VX];
+        LLRenderTarget* aurora_map = nullptr;
+        if (aurora > 0.f && !(gCubeSnapshot && !gPipeline.mHeroProbeManager.isMirrorPass() && !gPipeline.mReflectionMapManager.isRadiancePass()))
+        {
+            aurora *= IDWeather::instance().auroraNight();
+            aurora_map = aurora > 0.f ? IDWeatherRender::instance().auroraMap() : nullptr;
+        }
+        S32 aurora_channel = -1;
+        if (aurora_map)
+        {
+            aurora_channel = sky_shader->bindTexture(LLShaderMgr::ID_AURORA_MAP, aurora_map, false, LLTexUnit::TFO_BILINEAR);
+            if (aurora_channel > -1)
+            {
+                gGL.getTexUnit(aurora_channel)->setTextureAddressMode(LLTexUnit::TAM_CLAMP);
+            }
+        }
+        if (aurora_channel < 0)
+        {
+            aurora = 0.f;
+        }
+        sky_shader->uniform4f(s_id_aurora, aurora, 0.f, 0.f, aurora > 0.f ? 1.f : 0.f);
         // </ID:Weather>
 
         /// Render the skydome
         renderDome(origin, camHeightLocal, sky_shader);
+
+        // <ID:Weather>
+        if (aurora_channel > -1)
+        {
+            sky_shader->unbindTexture(LLShaderMgr::ID_AURORA_MAP);
+        }
+        // </ID:Weather>
 
         sky_shader->unbind();
     }

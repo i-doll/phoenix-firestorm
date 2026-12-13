@@ -71,6 +71,8 @@ uniform float fs_moon_corona;   // strength, 0 when off or while the moon isn't 
 uniform vec4 fs_twilight;       // xyz the sun's direction (sky space, y up), w strength through twilight, 0 otherwise
 uniform vec4 fs_sea_horizon;    // rgb the water fog colour, w 1 to draw the sea below the horizon, 0 otherwise
 uniform vec4 id_lightning;      // <ID:Weather/> xy toward the flash (agent axes), z its elevation sine, w strength
+uniform vec4 id_aurora;         // <ID:Weather/> x strength, w 1 when on
+uniform sampler2D id_aurora_map; // <ID:Weather/>
 
 vec3 srgb_to_linear(vec3 c);
 vec3 linear_to_srgb(vec3 c);
@@ -162,6 +164,21 @@ vec3 idLightningGlow(vec3 dir)
     return vec3(0.78, 0.82, 1.0) * id_lightning.w * above * (around * height * 1.6 + 0.15);
 }
 
+const float AURORA_MAP_WIDTH = 2050.0;
+
+vec3 idAuroraSky(vec3 d)
+{
+    if (id_aurora.x <= 0.0 || d.z <= 0.0)
+    {
+        return vec3(0.0);
+    }
+    float az = atan(d.x, all(lessThan(abs(d.xy), vec2(1e-6))) ? 1.0 : d.y);
+    float col = fract(az / (2.0 * PI)) * (AURORA_MAP_WIDTH - 2.0) + 1.0;
+    float row = sqrt(asin(min(d.z, 1.0)) / (0.5 * PI));
+    vec3 light = textureLod(id_aurora_map, vec2(col / AURORA_MAP_WIDTH, row), 0.0).rgb;
+    return light * id_aurora.x * smoothstep(0.0, 0.03, d.z);
+}
+
 vec3 idLinearToSrgb(vec3 lin)
 {
     return mix(1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, lin * 12.92, lessThan(lin, vec3(0.0031308)));
@@ -205,7 +222,10 @@ void main()
         vec2 texCoord = vec2(atan(pos.z, pos.x) + PI, acos(pos.y)) / vec2(2.0 * PI, PI);
         color = textureLod(environmentMap, texCoord.xy, 0).rgb * sky_hdr_scale;
         color = min(color, vec3(8192*8192*16)); // stupidly large value arrived at by binary search -- avoids framebuffer corruption from some HDRIs
-        color += idLightningGlow(normalize(rel_pos).zxy); // <ID:Weather/>
+        // <ID:Weather>
+        color += idLightningGlow(normalize(rel_pos).zxy);
+        color += idAuroraSky(normalize(rel_pos).zxy);
+        // </ID:Weather>
 
         frag_data[2] = vec4(0.0,0.0,0.0,GBUFFER_FLAG_HAS_HDRI);
     }
@@ -310,9 +330,9 @@ void main()
         }
         color.rgb = clamp(color.rgb, vec3(0), vec3(5));
         // <ID:Weather> Added in linear light, unscaled after soften's sky_hdr_scale, as in the HDRI sky and the clouds
-        if (id_lightning.w > 0.001)
+        if (id_lightning.w > 0.001 || id_aurora.x > 0.0)
         {
-            vec3 glow = idLightningGlow(rel_pos_norm.zxy) * sea_reflect / max(sky_hdr_scale, 1e-3);
+            vec3 glow = (idLightningGlow(rel_pos_norm.zxy) + idAuroraSky(rel_pos_norm.zxy)) * sea_reflect / max(sky_hdr_scale, 1e-3);
             color.rgb = idLinearToSrgb(srgb_to_linear(color.rgb) + glow);
         }
         // </ID:Weather>
