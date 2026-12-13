@@ -84,10 +84,10 @@ namespace
     constexpr F32 SOLE_WIDTH = 0.42f;
     constexpr F32 DRAG_JOIN = 0.3f;
     constexpr size_t GROUND_VEHICLES = 32;
+    constexpr F32 MOVER_JUMP = 1.f;
     constexpr F32 MOVING_SPEED = 0.2f;
     constexpr F64 BODY_FORGET_SECONDS = 2.0;
 
-    // A unit sphere scaled into an ellipsoid: its three scaled axes and its centre, agent space
     struct Volume
     {
         LLVector3 mAxis[3];
@@ -120,7 +120,6 @@ namespace
                          v.mAxis[2].mV[VZ] * v.mAxis[2].mV[VZ]);
     }
 
-    // Ties go to the last, as Rust's max_by
     template <typename V>
     S32 longest(const V (&axes)[3])
     {
@@ -278,7 +277,6 @@ namespace
         return true;
     }
 
-    // A foot's step this frame: how hard it presses, or nothing while it is lifted
     std::optional<F32> advance(IDWeatherTrail::Foot& foot, const LLVector3& at, std::optional<F32> ground, F64 time)
     {
         const F32 dt = (F32)(time - foot.mTime);
@@ -449,16 +447,15 @@ void IDWeatherTrail::press(F32 dt, bool on, F32 snowing)
         mGroundEpoch = ground_epoch;
         clear();
     }
-    if (!on)
-    {
-        forget();
-        return;
-    }
-
     mFallen += llclamp(dt, 0.f, 1.f) * llclamp(snowing, 0.f, 1.f);
     while (mHeld > 0 && mFallen - mRing[(mTotal - mHeld) % MAX_PRINTS].mV[5] > BURIED)
     {
         --mHeld;
+    }
+    if (!on)
+    {
+        forget();
+        return;
     }
 
     ++mFrame;
@@ -513,7 +510,7 @@ void IDWeatherTrail::press(F32 dt, bool on, F32 snowing)
         ++it;
     }
 
-    pressObjects(middle, radius);
+    pressObjects(middle, radius, now);
     add();
 }
 
@@ -541,6 +538,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
     };
 
     const F32 fallen = mFallen;
+    const bool standing = !avatar.mInAir || avatar.isSitting();
     bool foot_seen[FEET] = {};
     for (S32 k = 0; k < FEET; ++k)
     {
@@ -562,7 +560,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
             foot.mAt = at;
         }
         const std::optional<F32> step = advance(foot, at, landHeight(at), now);
-        if (!step)
+        if (!step || !standing)
         {
             foot.mDragging = false;
             continue;
@@ -603,7 +601,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
             ground = ground ? llmin(*ground, body.mFeet[k].mLow) : body.mFeet[k].mLow;
         }
     }
-    if (ground && (!avatar.mInAir || avatar.isSitting()))
+    if (ground && standing)
     {
         auto pressPart = [&](S32 k, const Volume& v, F32 press)
         {
@@ -652,7 +650,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
     }
 }
 
-void IDWeatherTrail::pressObjects(const LLVector3& middle, F32 radius)
+void IDWeatherTrail::pressObjects(const LLVector3& middle, F32 radius, F64 now)
 {
     struct Candidate
     {
@@ -701,16 +699,8 @@ void IDWeatherTrail::pressObjects(const LLVector3& middle, F32 radius)
     }
     for (const Candidate& c : candidates)
     {
-        const LLVector3& at = c.mRoot->getPositionAgent();
-        mMovers[c.mRoot->getID()] = { LLVector2(at.mV[VX], at.mV[VY]), c.mRoot->getRotationRegion(), mFrame };
-        pressPrim(*c.mRoot);
-        for (const LLPointer<LLViewerObject>& child : c.mRoot->getChildren())
-        {
-            if (child.notNull() && !child->isAvatar() && !child->isDead())
-            {
-                pressPrim(*child);
-            }
-        }
+        const bool known = mMovers.count(c.mRoot->getID()) > 0;
+        pressMover(mMovers[c.mRoot->getID()], known, *c.mRoot, now);
     }
     for (auto it = mMovers.begin(); it != mMovers.end();)
     {
@@ -718,21 +708,65 @@ void IDWeatherTrail::pressObjects(const LLVector3& middle, F32 radius)
     }
 }
 
-void IDWeatherTrail::pressPrim(LLViewerObject& prim)
+void IDWeatherTrail::pressMover(Mover& mover, bool known, LLViewerObject& root, F64 now)
 {
-    const LLVector3& at = prim.getPositionAgent();
-    LLMatrix4 m;
-    m.initAll(prim.getScale() * 0.5f, prim.getRotationRegion(), at);
-    Volume v;
-    if (!volumeFrom(m, v) || tooWide(v))
+    struct Prim
     {
+        Volume mVolume;
+        F32 mLand;
+        F32 mUnder;
+    };
+    std::vector<Prim> prims;
+    auto collect = [&prims](LLViewerObject& prim)
+    {
+        const LLVector3& at = prim.getPositionAgent();
+        LLMatrix4 m;
+        m.initAll(prim.getScale() * 0.5f, prim.getRotationRegion(), at);
+        Volume v;
+        if (!volumeFrom(m, v) || tooWide(v))
+        {
+            return;
+        }
+        const std::optional<F32> land = landHeight(at);
+        if (land)
+        {
+            prims.push_back({ v, *land, v.mCentre.mV[VZ] - halfHeight(v) });
+        }
+    };
+    collect(root);
+    for (const LLPointer<LLViewerObject>& child : root.getChildren())
+    {
+        if (child.notNull() && !child->isAvatar() && !child->isDead())
+        {
+            collect(*child);
+        }
+    }
+
+    const LLVector3& at = root.getPositionAgent();
+    const LLVector2 at2(at.mV[VX], at.mV[VY]);
+    const F32 dt = known ? (F32)(now - mover.mTime) : 0.f;
+    const bool fresh = !known || !(dt >= 0.f && dt < 0.5f) || dist_vec(mover.mAt, at2) > MOVER_JUMP;
+    mover.mAt = at2;
+    mover.mTurned = root.getRotationRegion();
+    mover.mFrame = mFrame;
+    mover.mTime = now;
+    if (prims.empty())
+    {
+        mover.mGrounded = false;
         return;
     }
-    const std::optional<F32> ground = landHeight(at);
-    IDSnowPrint print;
-    if (ground && ovalPrint(v, *ground, OBJECT_DOWN, 0.f, OBJECT_PRESS, OBJECT_WIDEST, mFallen, print))
+
+    const Prim& lowest = *std::min_element(prims.begin(), prims.end(), [](const Prim& a, const Prim& b) { return a.mUnder < b.mUnder; });
+    const F32 rel = lowest.mUnder - lowest.mLand;
+    mover.mOver = fresh || !mover.mGrounded ? rel : llmin(mover.mOver + dt * 0.25f, rel);
+    mover.mGrounded = true;
+    for (const Prim& prim : prims)
     {
-        mPressed.push_back(print);
+        IDSnowPrint print;
+        if (ovalPrint(prim.mVolume, prim.mLand + mover.mOver, OBJECT_DOWN, 0.f, OBJECT_PRESS, OBJECT_WIDEST, mFallen, print))
+        {
+            mPressed.push_back(print);
+        }
     }
 }
 

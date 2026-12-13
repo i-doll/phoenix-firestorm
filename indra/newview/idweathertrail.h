@@ -28,7 +28,6 @@ struct IDSnowPrint
     F32 mV[8];
 };
 
-// Aurora scene/snow_trail.rs. Main thread only: reading the collision volumes updates them.
 class IDWeatherTrail
 {
 public:
@@ -88,12 +87,15 @@ private:
         LLVector2 mAt;
         LLQuaternion mTurned;
         U32 mFrame = 0;
+        F64 mTime = 0.0;
+        F32 mOver = 0.f;
+        bool mGrounded = false;
     };
 
     void forget();
     void pressAvatar(Body& body, LLVOAvatar& avatar, F64 now);
-    void pressObjects(const LLVector3& middle, F32 radius);
-    void pressPrim(LLViewerObject& prim);
+    void pressObjects(const LLVector3& middle, F32 radius, F64 now);
+    void pressMover(Mover& mover, bool known, LLViewerObject& root, F64 now);
     void add();
 
     std::vector<IDSnowPrint> mRing;
