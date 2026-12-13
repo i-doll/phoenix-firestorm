@@ -2536,7 +2536,7 @@ void IDWeatherRender::updateFogNoise()
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         glUniform1i(pass, 1);
         glDispatchCompute(groups, groups, groups);
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+        glMemoryBarrier(GL_ALL_BARRIER_BITS);
         glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
         glBindImageTexture(1, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
         glUseProgram(LLGLSLShader::sCurBoundShader);

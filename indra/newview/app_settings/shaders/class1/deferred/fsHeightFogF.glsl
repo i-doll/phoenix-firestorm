@@ -435,8 +435,14 @@ vec4 fsHeightFog(vec3 pos, bool sky)
     // Past it the same lookup gives the near colour below.
     vec3 grid_color;
     float grid_depth;
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    bool grid = fsVolumetricFogLookup(view_dir, dist, (id_fog_view.w > 0.5) ? max(opacity, 1e-6) : opacity, grid_color, grid_depth);
+#else
+    // </ID:Weather>
     bool grid = fsVolumetricFogLookup(view_dir, dist, opacity, grid_color, grid_depth);
     // <ID:Weather>
+#endif
 #ifdef ID_WEATHER_FOG
     float grid_near = -1.0;
     if (grid && id_fog_view.w > 0.5)
