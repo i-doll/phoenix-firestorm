@@ -110,6 +110,17 @@ public:
     bool fogFlowValid() const;
     void fogFlowRect(LLVector4& origin_cell, LLVector4& dims) const;
 
+    // Leaves, sand, paper, embers or dust on the wind, while debris is on: a pool of particles in a shader storage buffer,
+    // stepped once a frame on the GPU after the shelter map, which they land on and stop against. Emptied on a kind or region
+    // change. debrisBuffer() is 0 without a pool; debrisLook() gives the kind, the step's frame number, the pool and the flags.
+    bool debrisWanted() const;
+    bool debrisActive() const { return mDebrisBuffer != 0 && mDebrisStepped; }
+    void updateDebris();
+    void releaseDebris();
+    GLuint debrisBuffer() const { return mDebrisBuffer; }
+    U32 debrisPool() const { return mDebrisPool; }
+    LLVector4 debrisLook() const;
+
 private:
     void releaseSnowTextures();
     // The prints in the lying snow, drawn into a map around the avatar while footprints are on: redrawn from the
@@ -131,6 +142,9 @@ private:
     bool allocateFogFlow();
     void drawFogWalls(const LLVector3& corner);
     void releaseFogFlow();
+    bool allocateDebrisProgram();
+    bool allocateDebrisPool(U32 pool);
+    U32 debrisFlags() const;
 
     // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
     // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
@@ -242,6 +256,20 @@ private:
     U32 mFogWallsStamp = 0;
     U64 mFogWallsHash = 0;      // the shelter map's hash the walls were drawn at
     U64 mFogFlowRegion = 0;
+
+    U32 mDebrisBuffer = 0;      // the pool, four vec4 a particle (idWeatherDebrisC.glsl)
+    U32 mDebrisPool = 0;
+    U32 mDebrisProgram = 0;
+    S32 mDebrisUniforms[6] = {};
+    U32 mDebrisKind = 0;        // the kind the pool holds
+    U32 mDebrisFrame = 0;
+    U32 mDebrisStepFrame = 0;   // the viewer frame of the last step
+    bool mDebrisStepped = false;
+    bool mDebrisCanopy = false;
+    bool mDebrisFailed = false;
+    U64 mDebrisRegion = 0;
+    F64 mDebrisSteppedAt = -1.0;
+    F64 mDebrisFailedAt = -1.0;
 };
 
 #endif // ID_WEATHERRENDER_H

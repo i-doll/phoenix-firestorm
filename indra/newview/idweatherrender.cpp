@@ -670,6 +670,56 @@ namespace
     FSFrameHooks::Registration sFogFlow(FSFramePoint::AfterShadows, 5, "ID Weather Fog Flow", FTM_ID_WEATHER_FOG_FLOW,
                                         [](FSFrameHookContext&) { IDWeatherRender::instance().updateFogFlow(); }, &fog_flow_active);
 
+    // The debris pool (AV debris.rs): four vec4 a particle, stepped by idWeatherDebrisC.glsl in groups of 64, its storage
+    // buffer bound during the step only
+    constexpr GLsizeiptr DEBRIS_STRIDE = 64;
+    constexpr U32 DEBRIS_GROUP = 64;
+    constexpr GLuint DEBRIS_POOL_BINDING = 0;
+    constexpr F32 DEBRIS_MAX_STEP = 0.1f;
+    constexpr F32 DEBRIS_MAX_SHARE = 0.95f;
+    constexpr U32 DEBRIS_FLAG_STREAM = 1;
+    constexpr U32 DEBRIS_FLAG_CANOPY = 2;
+    enum DebrisUniform { DEBRIS_CAMERA, DEBRIS_WIND, DEBRIS_LOOK, DEBRIS_RATES, DEBRIS_SHELTER_RECT, DEBRIS_SHELTER_VALID, DEBRIS_UNIFORMS };
+    constexpr const char* DEBRIS_UNIFORM_NAMES[DEBRIS_UNIFORMS] = { "id_debris_camera", "id_debris_wind", "id_debris_look",
+                                                                    "id_debris_rates", "id_shelter_rect", "id_shelter_valid" };
+
+    U32 debrisPoolFor(IDWeatherQuality quality)
+    {
+        switch (quality)
+        {
+        case IDWeatherQuality::Low:
+            return 2048;
+        case IDWeatherQuality::Medium:
+            return 6144;
+        case IDWeatherQuality::High:
+        default:
+            return 16384;
+        }
+    }
+
+    bool debrisCaps()
+    {
+        return gGLManager.mGLVersion >= 4.3f && glDispatchCompute && glMemoryBarrier && glBindBufferBase && glClearBufferData &&
+               glTexBuffer && glUniform4ui;
+    }
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_DEBRIS("ID Weather Debris");
+
+    bool debris_active()
+    {
+        IDWeatherRender& render = IDWeatherRender::instance();
+        if (render.debrisWanted())
+        {
+            return true;
+        }
+        render.releaseDebris();
+        return false;
+    }
+
+    // After the shelter map, which it lands on, the fog flow and the wet memory
+    FSFrameHooks::Registration sDebris(FSFramePoint::AfterShadows, 15, "ID Weather Debris", FTM_ID_WEATHER_DEBRIS,
+                                       [](FSFrameHookContext&) { IDWeatherRender::instance().updateDebris(); }, &debris_active);
+
     // The trail map: 2048 texels over the footprints' reach, its corner snapped to 32 texels
     constexpr U32 TRAIL_SIZE = 2048;
     constexpr F32 TRAIL_SNAP_TEXELS = 32.f;
@@ -1004,6 +1054,7 @@ void IDWeatherRender::release()
     releaseLightning();
     releaseAurora();
     releaseFogGround();
+    releaseDebris();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -2940,6 +2991,183 @@ void IDWeatherRender::releaseFogGround()
     std::vector<F32>().swap(mFogGroundSmooth);
     mFogGroundValid = false;
     mFogGroundBuiltAt = -1.0;
+}
+
+bool IDWeatherRender::debrisWanted() const
+{
+    if (gIDHeadless || mDebrisFailed || !debrisCaps())
+    {
+        return false;
+    }
+    const IDWeatherSettings& e = IDWeather::instance().inEffect();
+    return e.mEnabled && e.mDebrisOn && !LLViewerCamera::getInstance()->cameraUnderWater();
+}
+
+bool IDWeatherRender::allocateDebrisProgram()
+{
+    mDebrisFailed = true;
+    const std::string body = FSShaderUtil::readShaderFile("deferred", "idWeatherDebrisC.glsl", "Weather debris");
+    if (body.empty())
+    {
+        return false;
+    }
+    FSGLStream::DirectScope direct;
+    mDebrisProgram = FSShaderUtil::buildComputeProgram("#version 430 core\n" + body, "Weather debris", "the simulation", "no debris");
+    if (!mDebrisProgram)
+    {
+        return false;
+    }
+    static_assert(sizeof(mDebrisUniforms) / sizeof(mDebrisUniforms[0]) == DEBRIS_UNIFORMS, "one location per debris uniform");
+    for (S32 i = 0; i < DEBRIS_UNIFORMS; ++i)
+    {
+        mDebrisUniforms[i] = glGetUniformLocation(mDebrisProgram, DEBRIS_UNIFORM_NAMES[i]);
+    }
+    mDebrisFailed = false;
+    return true;
+}
+
+bool IDWeatherRender::allocateDebrisPool(U32 pool)
+{
+    FSGLStream::DirectScope direct;
+    glGetError();
+    if (!mDebrisBuffer)
+    {
+        glGenBuffers(1, &mDebrisBuffer);
+    }
+    if (mDebrisBuffer)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, mDebrisBuffer);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)pool * DEBRIS_STRIDE, nullptr, GL_DYNAMIC_COPY);
+        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+    if (!mDebrisBuffer || glGetError() != GL_NO_ERROR)
+    {
+        LL_WARNS_ONCE("IDWeather") << "Weather debris: a pool of " << pool << " particles could not be allocated" << LL_ENDL;
+        if (mDebrisBuffer)
+        {
+            glDeleteBuffers(1, &mDebrisBuffer);
+            mDebrisBuffer = 0;
+        }
+        mDebrisPool = 0;
+        mDebrisStepped = false;
+        return false;
+    }
+    mDebrisPool = pool;
+    return true;
+}
+
+U32 IDWeatherRender::debrisFlags() const
+{
+    return (IDWeather::instance().debrisLook().mStream ? DEBRIS_FLAG_STREAM : 0) | (mDebrisCanopy ? DEBRIS_FLAG_CANOPY : 0);
+}
+
+LLVector4 IDWeatherRender::debrisLook() const
+{
+    return LLVector4((F32)mDebrisKind, (F32)mDebrisFrame, (F32)mDebrisPool, (F32)debrisFlags());
+}
+
+void IDWeatherRender::updateDebris()
+{
+    const U32 frame = LLFrameTimer::getFrameCount();
+    if (mDebrisStepped && frame == mDebrisStepFrame)
+    {
+        return;
+    }
+    LLViewerRegion* region = gAgent.getRegion();
+    const IDWeather& weather = IDWeather::instance();
+    const IDDebrisLook& look = weather.debrisLook();
+    if (!region || !look.mKind || (!mDebrisProgram && !allocateDebrisProgram()))
+    {
+        return;
+    }
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    const U32 pool = debrisPoolFor(weather.inEffect().mQuality);
+    if (!mDebrisBuffer || pool != mDebrisPool)
+    {
+        if (mDebrisFailedAt >= 0.0 && now >= mDebrisFailedAt && now - mDebrisFailedAt < FAILED_RETRY_SECONDS)
+        {
+            return;
+        }
+        if (!allocateDebrisPool(pool))
+        {
+            mDebrisFailedAt = now;
+            return;
+        }
+        mDebrisFailedAt = -1.0;
+        mDebrisKind = look.mKind;
+        mDebrisRegion = region->getHandle();
+        mDebrisCanopy = false;
+        mDebrisSteppedAt = -1.0;
+    }
+    else if (look.mKind != mDebrisKind || region->getHandle() != mDebrisRegion)
+    {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, mDebrisBuffer);
+        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, nullptr);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        mDebrisKind = look.mKind;
+        mDebrisRegion = region->getHandle();
+        mDebrisCanopy = false;
+    }
+
+    const F32 dt = mDebrisSteppedAt >= 0.0 ? llclamp((F32)(now - mDebrisSteppedAt), 0.f, DEBRIS_MAX_STEP) : 0.f;
+    mDebrisSteppedAt = now;
+    mDebrisFrame += 1;
+    F32 chance = 0.f;
+    if (look.mShare > 0.f && look.mLife > 0.f && dt > 0.f)
+    {
+        const F32 share = llmin(look.mShare, DEBRIS_MAX_SHARE);
+        chance = llclamp(dt * share / ((1.f - share) * look.mLife), 0.f, 1.f);
+    }
+
+    const LLVector3 camera = LLViewerCamera::getInstance()->getOrigin();
+    const F32 clock = (F32)fmod(weather.rainClock(), RAIN_CLOCK_WRAP);
+    LLVector4 ground;
+    LLVector4 shelter;
+    fogRects(ground, shelter);
+    const bool valid = shelter.mV[VZ] > 0.f;
+    const GLuint map = valid ? mMap.getTexture() : 0;
+
+    const S32* uniforms = mDebrisUniforms;
+    glUseProgram(mDebrisProgram);
+    glUniform4f(uniforms[DEBRIS_CAMERA], camera.mV[VX], camera.mV[VY], camera.mV[VZ], dt);
+    glUniform4f(uniforms[DEBRIS_WIND], look.mWind.mV[VX], look.mWind.mV[VY], look.mGust, clock);
+    glUniform4ui(uniforms[DEBRIS_LOOK], mDebrisKind, mDebrisFrame, mDebrisPool, debrisFlags());
+    glUniform4f(uniforms[DEBRIS_RATES], chance, look.mNear, look.mFar, 1.f);
+    glUniform4f(uniforms[DEBRIS_SHELTER_RECT], shelter.mV[VX], shelter.mV[VY], shelter.mV[VZ],
+                valid ? 1.f / shelter.mV[VZ] : 0.f);
+    glUniform1i(uniforms[DEBRIS_SHELTER_VALID], valid ? 1 : 0);
+    bindFogUnit(FOG_SHELTER_UNIT, map);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, DEBRIS_POOL_BINDING, mDebrisBuffer);
+    glDispatchCompute((mDebrisPool + DEBRIS_GROUP - 1) / DEBRIS_GROUP, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, DEBRIS_POOL_BINDING, 0);
+    bindFogUnit(FOG_SHELTER_UNIT, idWeatherFogOn() ? map : 0);
+    glUseProgram(LLGLSLShader::sCurBoundShader);
+
+    mDebrisStepped = true;
+    mDebrisStepFrame = frame;
+}
+
+void IDWeatherRender::releaseDebris()
+{
+    if (mDebrisBuffer)
+    {
+        glDeleteBuffers(1, &mDebrisBuffer);
+        mDebrisBuffer = 0;
+    }
+    if (mDebrisProgram)
+    {
+        glDeleteProgram(mDebrisProgram);
+        mDebrisProgram = 0;
+    }
+    mDebrisPool = 0;
+    mDebrisKind = 0;
+    mDebrisStepped = false;
+    mDebrisCanopy = false;
+    mDebrisRegion = 0;
+    mDebrisSteppedAt = -1.0;
 }
 
 bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)

@@ -687,6 +687,67 @@ F32 IDWeather::sandBlowing() const
     return llclamp(s.mDebrisDensity, 0.f, 1.f);
 }
 
+namespace
+{
+    // AV debris.rs REACH: debris lives this far from the camera, inside the shelter map
+    constexpr F32 DEBRIS_REACH = 38.f;
+
+    F32 debrisMeanLife(IDDebrisKind kind)
+    {
+        switch (kind)
+        {
+            case IDDebrisKind::Sand: return 3.f;
+            case IDDebrisKind::Paper: return 32.f;
+            case IDDebrisKind::Embers: return 6.f;
+            case IDDebrisKind::Leaves:
+            case IDDebrisKind::Motes:
+            default: return 30.f;
+        }
+    }
+
+    F32 debrisWantedShare(IDDebrisKind kind, F32 density, const LLVector2& wind, F32 gust)
+    {
+        const F32 windy = llclamp(wind.length() / 8.f, 0.f, 1.f);
+        F32 base;
+        switch (kind)
+        {
+            case IDDebrisKind::Sand: base = (0.1f + 0.9f * windy) * 0.45f; break;
+            case IDDebrisKind::Paper: base = windy; break;
+            case IDDebrisKind::Motes: base = 0.1f * (1.f - 0.7f * windy); break;
+            default: base = 0.15f + 0.85f * windy; break;
+        }
+        return llclamp(llclamp(density, 0.f, 1.f) * base * (0.6f + 0.8f * llclamp(gust, 0.f, 1.f)), 0.f, 0.95f);
+    }
+}
+
+void IDWeather::updateDebrisLook()
+{
+    const IDWeatherSettings& s = inEffect();
+    IDDebrisLook& look = mDebrisLook;
+    if (!(s.mEnabled && s.mDebrisOn))
+    {
+        look = IDDebrisLook();
+        return;
+    }
+    LLVector2 wind = windInEffect() ? mWind.mNow : LLVector2(gWindVec.mV[VX], gWindVec.mV[VY]);
+    if (!std::isfinite(wind.mV[VX]) || !std::isfinite(wind.mV[VY]))
+    {
+        wind.setZero();
+    }
+    look.mKind = static_cast<U32>(s.mDebrisKind) + 1;
+    look.mStream = s.mDebrisStream;
+    look.mWind = wind;
+    look.mGust = llclamp(weatherGust(), 0.f, 1.f);
+    look.mShare = debrisWantedShare(s.mDebrisKind, s.mDebrisDensity, wind, look.mGust);
+    look.mLife = debrisMeanLife(s.mDebrisKind);
+    switch (s.mDebrisKind)
+    {
+        case IDDebrisKind::Sand: look.mNear = 1.f; look.mFar = 14.f; break;
+        case IDDebrisKind::Motes: look.mNear = 0.8f; look.mFar = 8.f; break;
+        default: look.mNear = 8.f; look.mFar = DEBRIS_REACH - 2.f; break;
+    }
+}
+
 LLVector3 IDWeather::effectWind() const
 {
     return LLVector3(mWind.mNow.mV[VX], mWind.mNow.mV[VY], 0.f) * mWindScale;
@@ -1361,6 +1422,7 @@ void IDWeather::update()
         mWind.advance(dt, s.mWindMin, s.mWindMax, chosen_ptr, region);
     }
 
+    updateDebrisLook();
     updateFog(dt);
     checkFogDefines();
 }

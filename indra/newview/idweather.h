@@ -154,6 +154,20 @@ struct IDWeatherWind
     void advance(F32 dt, F32 lo, F32 hi, const LLVector2* chosen_heading, const LLVector2& region_wind);
 };
 
+// The debris as the simulation takes it: the kind (1 leaves .. 5 dust, 0 none), the wind it rides (m/s) and its gust,
+// the share of the pool wanted alive, the kind's mean life (s) and its spawn ring (m).
+struct IDDebrisLook
+{
+    U32 mKind = 0;
+    bool mStream = false;
+    LLVector2 mWind;
+    F32 mGust = 0.f;
+    F32 mShare = 0.f;
+    F32 mLife = 0.f;
+    F32 mNear = 0.f;
+    F32 mFar = 0.f;
+};
+
 struct IDFogLook
 {
     bool mOn = false;
@@ -274,6 +288,7 @@ public:
     LLVector4 auroraLook() const;
     F32 auroraNight() const;
     const IDFogLook& fogLook() const { return mFogLook; }
+    const IDDebrisLook& debrisLook() const { return mDebrisLook; }
 
     boost::signals2::signal<void()> mChanged;
 
@@ -283,6 +298,7 @@ private:
     void advanceWet(F32 dt, F64 now);
     void cleanOnArrival();
     void updateFog(F32 dt);
+    void updateDebrisLook();
     void checkFogDefines();
 
     boost::signals2::scoped_connection mEnabledConnection;
@@ -305,6 +321,7 @@ private:
     IDThunder mThunder;
     LLVector4 mLightningLight{ 0.f, 0.f, 0.f, 0.f };
     IDFogLook mFogLook;
+    IDDebrisLook mDebrisLook;
     F64 mFogDrift[2] = { 0.0, 0.0 };
     U8 mFogDefinesAsked = 0xff;
 };
