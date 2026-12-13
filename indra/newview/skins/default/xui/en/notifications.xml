@@ -7189,6 +7189,19 @@ Reload the world around you?
   </notification>
   <!-- </ID:VolumetricClouds> -->
 
+  <!-- <ID:Weather> -->
+  <notification
+   icon="alertmodal.tga"
+   name="IDWeatherPresetFailed"
+   type="alertmodal">
+    [REASON]
+    <tag>fail</tag>
+    <usetemplate
+     name="okbutton"
+     yestext="OK"/>
+  </notification>
+  <!-- </ID:Weather> -->
+
   <notification
    icon="alertmodal.tga"
    name="PurgeSelectedItems"

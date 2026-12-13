@@ -18240,6 +18240,42 @@
                          parameter="id_volumetric_clouds" />
                     </button>
                     <!-- </ID:VolumetricClouds> -->
+                    <!-- <ID:Weather> -->
+                    <text
+                     follows="left|top"
+                     font="SansSerifBold"
+                     height="18"
+                     layout="topleft"
+                     left="15"
+                     name="five_weather_heading"
+                     top_pad="14"
+                     width="475">
+                        Weather
+                    </text>
+                    <check_box
+                     control_name="IDWeatherEnabled"
+                     follows="left|top"
+                     height="20"
+                     label="Enable weather"
+                     layout="topleft"
+                     left="15"
+                     name="weather_enabled"
+                     top_pad="4"
+                     width="475" />
+                    <button
+                     follows="left|top"
+                     height="23"
+                     label="Open weather window…"
+                     layout="topleft"
+                     left="15"
+                     name="weather_window"
+                     top_pad="6"
+                     width="180">
+                        <button.commit_callback
+                         function="Floater.Show"
+                         parameter="id_weather" />
+                    </button>
+                    <!-- </ID:Weather> -->
                 </panel>
             </scroll_container>
         </panel>

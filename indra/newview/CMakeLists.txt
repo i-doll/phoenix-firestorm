@@ -100,6 +100,7 @@ set(viewer_SOURCE_FILES
     idmcpserver.cpp  # <ID> Embedded MCP server
     idvolumetriccloudsettings.cpp  # <ID> Volumetric clouds: layer model and presets
     idweather.cpp  # <ID> Weather: settings model and presets
+    idfloaterweather.cpp  # <ID> Weather: window
     idweatherrender.cpp  # <ID> Weather: shelter map
     idvolumetricclouds.cpp  # <ID> Volumetric clouds: renderer
     idfloatervolumetricclouds.cpp  # <ID> Volumetric clouds: editor floater
@@ -1169,6 +1170,7 @@ set(viewer_HEADER_FILES
     idcloudnoise.h  # <ID> Volumetric clouds: noise and weather map generation
     idvolumetriccloudsettings.h  # <ID> Volumetric clouds: layer model and presets
     idweather.h  # <ID> Weather: settings model and presets
+    idfloaterweather.h  # <ID> Weather: window
     idweatherrender.h  # <ID> Weather: shelter map
     idvolumetricclouds.h  # <ID> Volumetric clouds: renderer
     idfloatervolumetricclouds.h  # <ID> Volumetric clouds: editor floater

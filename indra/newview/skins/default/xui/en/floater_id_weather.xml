@@ -1,0 +1,322 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<floater
+ can_close="true"
+ can_minimize="true"
+ can_resize="false"
+ save_rect="true"
+ height="486"
+ width="480"
+ name="floater_id_weather"
+ title="Weather">
+    <floater.string name="load_failed">That preset could not be opened.</floater.string>
+    <floater.string name="save_failed">The preset could not be saved. Try a shorter name without / \ : * ? " &lt; &gt; or |.</floater.string>
+    <floater.string name="delete_failed">That preset could not be deleted.</floater.string>
+    <floater.string name="delete_label">Delete</floater.string>
+    <floater.string name="now_off">Weather off</floater.string>
+    <floater.string name="now_clear">Clear sky</floater.string>
+    <floater.string name="now_drizzle">Drizzle</floater.string>
+    <floater.string name="now_light_rain">Light rain</floater.string>
+    <floater.string name="now_rain">Rain</floater.string>
+    <floater.string name="now_downpour">Downpour</floater.string>
+    <floater.string name="now_flurries">A few flakes</floater.string>
+    <floater.string name="now_light_snow">Light snow</floater.string>
+    <floater.string name="now_snow">Snow</floater.string>
+    <floater.string name="now_blizzard">Blizzard</floater.string>
+    <floater.string name="wind_calm">Calm</floater.string>
+    <floater.string name="wind_breeze">Breeze</floater.string>
+    <floater.string name="wind_steady">Steady wind</floater.string>
+    <floater.string name="wind_strong">Strong wind</floater.string>
+    <floater.string name="wind_gale">Gale</floater.string>
+    <floater.string name="wind_region">Region’s</floater.string>
+    <floater.string name="compass_n">N</floater.string>
+    <floater.string name="compass_ne">NE</floater.string>
+    <floater.string name="compass_e">E</floater.string>
+    <floater.string name="compass_se">SE</floater.string>
+    <floater.string name="compass_s">S</floater.string>
+    <floater.string name="compass_sw">SW</floater.string>
+    <floater.string name="compass_w">W</floater.string>
+    <floater.string name="compass_nw">NW</floater.string>
+
+    <text
+     follows="left|top"
+     font="SansSerifLarge"
+     height="22"
+     layout="topleft"
+     left="10"
+     name="summary_text"
+     top="30"
+     width="320" />
+    <check_box
+     control_name="IDWeatherEnabled"
+     follows="left|top"
+     height="20"
+     label="Weather on"
+     layout="topleft"
+     left="350"
+     name="enabled_check"
+     top="30"
+     width="120" />
+    <text
+     follows="left|top"
+     height="16"
+     layout="topleft"
+     left="10"
+     name="reason_text"
+     text_color="EmphasisColor"
+     top="54"
+     visible="false"
+     width="460">
+        Your environment is locked.
+    </text>
+
+    <text
+     follows="left|top"
+     font="SansSerifBold"
+     height="16"
+     layout="topleft"
+     left="10"
+     name="presets_label"
+     top="76"
+     width="460">
+        Presets
+    </text>
+    <button
+     follows="left|top"
+     height="22"
+     label="Plain"
+     layout="topleft"
+     left="10"
+     top="96"
+     name="preset_clear"
+     width="74" />
+    <button
+     follows="left|top"
+     height="22"
+     label="Blood rain"
+     layout="topleft"
+     left_pad="4"
+     top_delta="0"
+     name="preset_blood_rain"
+     width="74" />
+    <button
+     follows="left|top"
+     height="22"
+     label="Ash"
+     layout="topleft"
+     left_pad="4"
+     top_delta="0"
+     name="preset_ash"
+     width="74" />
+    <button
+     follows="left|top"
+     height="22"
+     label="Acid rain"
+     layout="topleft"
+     left_pad="4"
+     top_delta="0"
+     name="preset_acid_rain"
+     width="74" />
+    <button
+     follows="left|top"
+     height="22"
+     label="Dust storm"
+     layout="topleft"
+     left_pad="4"
+     top_delta="0"
+     name="preset_dust_storm"
+     width="74" />
+    <button
+     follows="left|top"
+     height="22"
+     label="Autumn"
+     layout="topleft"
+     left_pad="4"
+     top_delta="0"
+     name="preset_autumn"
+     width="74" />
+    <scroll_container
+     follows="left|top"
+     height="84"
+     layout="topleft"
+     left="10"
+     name="saved_scroll"
+     opaque="false"
+     top="124"
+     width="460">
+        <panel
+         follows="left|top"
+         height="84"
+         layout="topleft"
+         left="0"
+         name="saved_panel"
+         top="0"
+         width="444" />
+    </scroll_container>
+    <line_editor
+     follows="left|top"
+     height="22"
+     label="Preset name"
+     layout="topleft"
+     left="10"
+     name="name_editor"
+     top="214"
+     width="300" />
+    <button
+     follows="left|top"
+     height="22"
+     label="Save"
+     layout="topleft"
+     left_pad="6"
+     name="save_btn"
+     top_delta="0"
+     width="70" />
+
+    <check_box
+     follows="left|top"
+     font="SansSerifBold"
+     height="20"
+     label="Wind"
+     layout="topleft"
+     left="10"
+     name="wind_check"
+     top="252"
+     width="120" />
+    <check_box
+     follows="left|top"
+     height="20"
+     label="Region’s wind"
+     layout="topleft"
+     left="10"
+     name="follow_check"
+     tool_tip="Blows the same way as the region’s own wind."
+     top="274"
+     width="200" />
+    <text
+     follows="left|top"
+     halign="center"
+     height="14"
+     layout="topleft"
+     left="25"
+     name="wind_north_label"
+     top="300"
+     width="90">
+        N
+    </text>
+    <id_cloud_compass_dial
+     follows="left|top"
+     height="90"
+     layout="topleft"
+     left="25"
+     name="wind_dial"
+     top="314"
+     width="90" />
+    <text
+     follows="left|top"
+     halign="center"
+     height="30"
+     layout="topleft"
+     left="10"
+     name="wind_summary"
+     top="408"
+     width="120"
+     word_wrap="true" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Lulls"
+     label_width="80"
+     layout="topleft"
+     left="140"
+     max_val="1"
+     min_val="0"
+     name="lulls_slider"
+     show_text="false"
+     top="314"
+     width="250" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="396"
+     name="lulls_word"
+     top="316"
+     width="74" />
+    <slider
+     can_edit_text="false"
+     decimal_digits="2"
+     follows="left|top"
+     height="18"
+     increment="0.01"
+     label="Gusts"
+     label_width="80"
+     layout="topleft"
+     left="140"
+     max_val="1"
+     min_val="0"
+     name="gusts_slider"
+     show_text="false"
+     top="342"
+     width="250" />
+    <text
+     follows="left|top"
+     height="18"
+     layout="topleft"
+     left="396"
+     name="gusts_word"
+     top="344"
+     width="74" />
+    <slider
+     can_edit_text="true"
+     decimal_digits="0"
+     follows="left|top"
+     height="18"
+     increment="5"
+     label="Wind from"
+     label_width="80"
+     layout="topleft"
+     left="140"
+     max_val="355"
+     min_val="0"
+     name="from_slider"
+     show_text="true"
+     top="370"
+     width="330" />
+
+    <text
+     follows="left|top"
+     font="SansSerifBold"
+     height="16"
+     layout="topleft"
+     left="10"
+     name="quality_label"
+     top="448"
+     width="70">
+        Quality
+    </text>
+    <combo_box
+     follows="left|top"
+     height="22"
+     layout="topleft"
+     left_pad="6"
+     name="quality_combo"
+     tool_tip="Lower quality draws fewer drops and simpler effects."
+     top_delta="-3"
+     width="110">
+        <combo_box.item label="Low" name="quality_low" value="0" />
+        <combo_box.item label="Medium" name="quality_medium" value="1" />
+        <combo_box.item label="High" name="quality_high" value="2" />
+    </combo_box>
+    <check_box
+     control_name="IDWeatherDebugShelter"
+     follows="left|top"
+     height="20"
+     label="Show sheltered areas"
+     layout="topleft"
+     left="260"
+     name="shelter_check"
+     top="448"
+     width="210" />
+</floater>

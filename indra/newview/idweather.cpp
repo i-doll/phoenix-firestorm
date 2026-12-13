@@ -610,11 +610,24 @@ void IDWeather::setSettings(const IDWeatherSettings& s)
 {
     if (!editable())
     {
+        syncEnabledSetting();
         return;
     }
     mSettings = s;
     gSavedSettings.setLLSD("IDWeatherState", toLLSD(s));
+    syncEnabledSetting();
     mChanged();
+}
+
+void IDWeather::syncEnabledSetting()
+{
+    if (gSavedSettings.getBOOL("IDWeatherEnabled") == mSettings.mEnabled)
+    {
+        return;
+    }
+    mSyncingEnabled = true;
+    gSavedSettings.setBOOL("IDWeatherEnabled", mSettings.mEnabled);
+    mSyncingEnabled = false;
 }
 
 void IDWeather::update()
@@ -667,4 +680,18 @@ void IDWeather::initSingleton()
         LL_WARNS("Weather") << "weather state: defaults (unreadable)" << LL_ENDL;
     }
     mInEffect = mSettings;
+
+    syncEnabledSetting();
+    mEnabledConnection = gSavedSettings.getControl("IDWeatherEnabled")->getCommitSignal()->connect(
+        [this](LLControlVariable*, const LLSD& value, const LLSD&)
+        {
+            if (mSyncingEnabled || value.asBoolean() == mSettings.mEnabled)
+            {
+                return;
+            }
+            IDWeatherSettings s = mSettings;
+            s.mEnabled = value.asBoolean();
+            setSettings(s);
+            syncEnabledSetting();
+        });
 }

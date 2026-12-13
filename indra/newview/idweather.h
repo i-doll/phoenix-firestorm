@@ -131,6 +131,10 @@ public:
     boost::signals2::signal<void()> mChanged;
 
 private:
+    void syncEnabledSetting();
+
+    boost::signals2::scoped_connection mEnabledConnection;
+    bool mSyncingEnabled = false;
     IDWeatherSettings mSettings;
     IDWeatherSettings mInEffect;
     bool mFrozen = false;

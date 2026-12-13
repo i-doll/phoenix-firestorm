@@ -203,6 +203,7 @@
 #include "idfloaterwornitems.h"
 // <ID:VolumetricClouds>
 #include "idfloatervolumetricclouds.h"
+#include "idfloaterweather.h"
 // </ID:VolumetricClouds>
 #include "floatermedialists.h"
 #include "fsareasearch.h"
@@ -711,6 +712,9 @@ void LLViewerFloaterReg::registerFloaters()
     // <ID:VolumetricClouds>
     LLFloaterReg::add("id_volumetric_clouds", "floater_id_volumetric_clouds.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<IDFloaterVolumetricClouds>);
     // </ID:VolumetricClouds>
+    // <ID:Weather>
+    LLFloaterReg::add("id_weather", "floater_id_weather.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<IDFloaterWeather>);
+    // </ID:Weather>
     LLFloaterReg::add("media_lists", "floater_media_lists.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FloaterMediaLists>);
     LLFloaterReg::add("money_tracker", "floater_fs_money_tracker.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSMoneyTracker>);
     LLFloaterReg::add("omnifilter", "floater_omnifilter.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<Omnifilter>);        // <FS:Zi> Omnifilter support
