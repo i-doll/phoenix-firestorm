@@ -14,6 +14,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 class IDCloudCompassDial;
 class LLButton;
@@ -42,6 +43,7 @@ private:
     void refreshSaved();
     void updateEnabled();
     void updateSummary();
+    void layoutGround();
     void showFailure(const std::string& reason_string);
 
     void onBuiltIn(IDWeatherPreset preset);
@@ -97,6 +99,23 @@ private:
     LLTextBox*          mPuddleDistanceWord = nullptr;
     LLCheckBoxCtrl*     mIceCheck = nullptr;
     LLButton*           mCleanUpBtn = nullptr;
+    LLCheckBoxCtrl*     mSnowSettlesCheck = nullptr;
+    LLSliderCtrl*       mSnowDistanceSlider = nullptr;
+    LLTextBox*          mSnowDistanceWord = nullptr;
+    LLCheckBoxCtrl*     mSnowFootprintsCheck = nullptr;
+    LLSliderCtrl*       mSnowFootprintsReachSlider = nullptr;
+    LLTextBox*          mSnowFootprintsReachWord = nullptr;
+    LLCheckBoxCtrl*     mMeltsCheck = nullptr;
+    LLButton*           mFillSnowBtn = nullptr;
+    LLPanel*            mWeatherPanel = nullptr;
+
+    struct WindRow
+    {
+        LLView* mView;
+        S32     mTopOffset;
+    };
+    std::vector<WindRow> mWindRows;
+    S32  mPanelHeight = 0;
 
     int  mEditable = -1;
     bool mWindOn = false;

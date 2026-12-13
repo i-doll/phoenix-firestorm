@@ -42,6 +42,11 @@ namespace
     constexpr S32 SAVED_DELETE_W = 70;
     constexpr S32 SAVED_SCROLLBAR_W = 16;
     constexpr F32 DIRECTION_STEP = 5.f;
+    constexpr S32 SNOW_ROWS_H = 52;
+    constexpr F32 FOOTPRINTS_REACH_STEP = 8.f;
+    const char* const WIND_ROWS[] = { "wind_check", "follow_check", "wind_north_label", "wind_dial",
+                                      "wind_summary", "lulls_slider", "lulls_word", "gusts_slider",
+                                      "gusts_word", "from_slider" };
 
     F32 snapDirection(F32 degrees)
     {
@@ -96,6 +101,22 @@ bool IDFloaterWeather::postBuild()
     mPuddleDistanceWord = getChild<LLTextBox>("puddle_distance_word");
     mIceCheck = getChild<LLCheckBoxCtrl>("ice_check");
     mCleanUpBtn = getChild<LLButton>("clean_up_btn");
+    mSnowSettlesCheck = getChild<LLCheckBoxCtrl>("snow_settles_check");
+    mSnowDistanceSlider = getChild<LLSliderCtrl>("snow_distance_slider");
+    mSnowDistanceWord = getChild<LLTextBox>("snow_distance_word");
+    mSnowFootprintsCheck = getChild<LLCheckBoxCtrl>("snow_footprints_check");
+    mSnowFootprintsReachSlider = getChild<LLSliderCtrl>("snow_footprints_reach_slider");
+    mSnowFootprintsReachWord = getChild<LLTextBox>("snow_footprints_reach_word");
+    mMeltsCheck = getChild<LLCheckBoxCtrl>("melts_check");
+    mFillSnowBtn = getChild<LLButton>("fill_snow_btn");
+    mWeatherPanel = getChild<LLPanel>("weather_panel");
+
+    mPanelHeight = mWeatherPanel->getRect().getHeight();
+    for (const char* name : WIND_ROWS)
+    {
+        LLView* row = getChild<LLView>(name);
+        mWindRows.push_back({ row, mPanelHeight - row->getRect().mTop });
+    }
 
     for (size_t i = 0; i < LL_ARRAY_SIZE(BUILT_IN); ++i)
     {
@@ -176,11 +197,43 @@ bool IDFloaterWeather::postBuild()
         const bool on = mIceCheck->getValue().asBoolean();
         edit([on](IDWeatherSettings& s) { s.mIce = on; });
     });
+    mSnowSettlesCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mSnowSettlesCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mSnowSettles = on; });
+    });
+    mSnowDistanceSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(std::round(mSnowDistanceSlider->getValueF32()), &IDWeatherSettings::mSnowDistance);
+    });
+    mSnowFootprintsCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mSnowFootprintsCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mSnowFootprints = on; });
+    });
+    mSnowFootprintsReachSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const F32 v = std::round(mSnowFootprintsReachSlider->getValueF32() / FOOTPRINTS_REACH_STEP) * FOOTPRINTS_REACH_STEP;
+        editFloat(v, &IDWeatherSettings::mSnowFootprintsReach);
+    });
+    mMeltsCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mMeltsCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mFallMelts = on; });
+    });
     mCleanUpBtn->setCommitCallback([this](LLUICtrl*, const LLSD&)
     {
         if (IDWeather::instance().editable())
         {
             IDWeather::instance().cleanGround();
+        }
+    });
+    mFillSnowBtn->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const IDWeatherSettings& s = IDWeather::instance().settings();
+        if (IDWeather::instance().editable() && s.mEnabled && s.mPrecipitationOn && s.mSnowSettles)
+        {
+            IDWeather::instance().fillSnow();
         }
     });
 
@@ -269,6 +322,27 @@ void IDFloaterWeather::refreshFromState()
     mIceCheck->setValue(s.mIce);
     mIceCheck->setVisible(mSnowing);
 
+    mSnowSettlesCheck->setValue(s.mSnowSettles);
+    mSnowDistanceSlider->setValue(s.mSnowDistance);
+    mSnowDistanceWord->setText(llformat("%d m", static_cast<S32>(std::lround(s.mSnowDistance))));
+    mSnowFootprintsCheck->setValue(s.mSnowFootprints);
+    mSnowFootprintsReachSlider->setValue(s.mSnowFootprintsReach);
+    mSnowFootprintsReachWord->setText(llformat("%d m", static_cast<S32>(std::lround(s.mSnowFootprintsReach))));
+    mMeltsCheck->setValue(s.mFallMelts);
+    for (LLView* view : { static_cast<LLView*>(mSnowSettlesCheck), static_cast<LLView*>(mSnowDistanceSlider),
+                          static_cast<LLView*>(mSnowDistanceWord), static_cast<LLView*>(mSnowFootprintsCheck),
+                          static_cast<LLView*>(mSnowFootprintsReachSlider), static_cast<LLView*>(mSnowFootprintsReachWord),
+                          static_cast<LLView*>(mMeltsCheck), static_cast<LLView*>(mFillSnowBtn) })
+    {
+        view->setVisible(mSnowing);
+    }
+    for (LLView* view : { static_cast<LLView*>(mPuddlesCheck), static_cast<LLView*>(mPuddleDistanceSlider),
+                          static_cast<LLView*>(mPuddleDistanceWord) })
+    {
+        view->setVisible(!mSnowing);
+    }
+    layoutGround();
+
     mSnowSizeSlider->setVisible(mSnowing);
     mSnowSizeWord->setVisible(mSnowing);
     mThicknessSlider->setVisible(!mSnowing);
@@ -320,6 +394,30 @@ void IDFloaterWeather::updateEnabled()
     mPuddleDistanceSlider->setEnabled(falling);
     mIceCheck->setEnabled(falling && mPuddlesCheck->getValue().asBoolean());
     mCleanUpBtn->setEnabled(editable);
+
+    const IDWeatherSettings& s = IDWeather::instance().settings();
+    const bool settles = falling && s.mSnowSettles;
+    mSnowSettlesCheck->setEnabled(falling);
+    mSnowDistanceSlider->setEnabled(settles);
+    mSnowFootprintsCheck->setEnabled(settles);
+    mSnowFootprintsReachSlider->setEnabled(settles && s.mSnowFootprints);
+    mMeltsCheck->setEnabled(editable);
+    mFillSnowBtn->setEnabled(settles && s.mEnabled);
+}
+
+void IDFloaterWeather::layoutGround()
+{
+    const S32 height = mSnowing ? mPanelHeight : mPanelHeight - SNOW_ROWS_H;
+    if (mWeatherPanel->getRect().getHeight() != height)
+    {
+        mWeatherPanel->reshape(mWeatherPanel->getRect().getWidth(), height);
+    }
+    const S32 shift = mSnowing ? 0 : SNOW_ROWS_H;
+    for (const WindRow& row : mWindRows)
+    {
+        const LLRect& rect = row.mView->getRect();
+        row.mView->setOrigin(rect.mLeft, height - (row.mTopOffset - shift) - rect.getHeight());
+    }
 }
 
 void IDFloaterWeather::updateSummary()

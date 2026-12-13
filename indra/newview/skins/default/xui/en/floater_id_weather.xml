@@ -87,7 +87,7 @@
      width="496">
         <panel
          follows="left|top"
-         height="708"
+         height="760"
          layout="topleft"
          left="0"
          name="weather_panel"
@@ -298,6 +298,16 @@
          name="tint_swatch"
          top="290"
          width="60" />
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Melts"
+         layout="topleft"
+         left="170"
+         name="melts_check"
+         tool_tip="Lying snow melts once it stops falling."
+         top="291"
+         width="120" />
         <slider
          can_edit_text="false"
          decimal_digits="2"
@@ -452,6 +462,76 @@
          tool_tip="Puddles freeze over while it snows."
          top="478"
          width="200" />
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Snow settles"
+         layout="topleft"
+         left="10"
+         name="snow_settles_check"
+         tool_tip="Snow builds up on the ground as it falls."
+         top="426"
+         width="200" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="0"
+         follows="left|top"
+         height="18"
+         increment="1"
+         label="Snow distance"
+         label_width="100"
+         layout="topleft"
+         left="10"
+         max_val="256"
+         min_val="20"
+         name="snow_distance_slider"
+         show_text="false"
+         tool_tip="How far away lying snow is drawn. Nearer is faster."
+         top="452"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="snow_distance_word"
+         top="454"
+         width="104" />
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Footprints"
+         layout="topleft"
+         left="10"
+         name="snow_footprints_check"
+         tool_tip="Avatars leave footprints in lying snow."
+         top="504"
+         width="200" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="0"
+         follows="left|top"
+         height="18"
+         increment="8"
+         label="Footprints kept"
+         label_width="100"
+         layout="topleft"
+         left="10"
+         max_val="64"
+         min_val="32"
+         name="snow_footprints_reach_slider"
+         show_text="false"
+         tool_tip="How wide an area around you keeps footprints."
+         top="530"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="snow_footprints_reach_word"
+         top="532"
+         width="104" />
 
         <check_box
          follows="left|top"
@@ -461,7 +541,7 @@
          layout="topleft"
          left="10"
          name="wind_check"
-         top="512"
+         top="564"
          width="120" />
         <check_box
          follows="left|top"
@@ -471,7 +551,7 @@
          left="10"
          name="follow_check"
          tool_tip="Blows the same way as the region’s own wind."
-         top="534"
+         top="586"
          width="200" />
         <text
          follows="left|top"
@@ -480,7 +560,7 @@
          layout="topleft"
          left="25"
          name="wind_north_label"
-         top="560"
+         top="612"
          width="90">
             N
         </text>
@@ -490,7 +570,7 @@
          layout="topleft"
          left="25"
          name="wind_dial"
-         top="574"
+         top="626"
          width="90" />
         <text
          follows="left|top"
@@ -499,7 +579,7 @@
          layout="topleft"
          left="10"
          name="wind_summary"
-         top="668"
+         top="720"
          width="120"
          word_wrap="true" />
         <slider
@@ -516,7 +596,7 @@
          min_val="0"
          name="lulls_slider"
          show_text="false"
-         top="574"
+         top="626"
          width="250" />
         <text
          follows="left|top"
@@ -524,7 +604,7 @@
          layout="topleft"
          left="396"
          name="lulls_word"
-         top="576"
+         top="628"
          width="74" />
         <slider
          can_edit_text="false"
@@ -540,7 +620,7 @@
          min_val="0"
          name="gusts_slider"
          show_text="false"
-         top="602"
+         top="654"
          width="250" />
         <text
          follows="left|top"
@@ -548,7 +628,7 @@
          layout="topleft"
          left="396"
          name="gusts_word"
-         top="604"
+         top="656"
          width="74" />
         <slider
          can_edit_text="true"
@@ -564,7 +644,7 @@
          min_val="0"
          name="from_slider"
          show_text="true"
-         top="630"
+         top="682"
          width="330" />
         </panel>
     </scroll_container>
@@ -577,7 +657,7 @@
      left="10"
      name="quality_label"
      top="546"
-     width="70">
+     width="60">
         Quality
     </text>
     <combo_box
@@ -588,7 +668,7 @@
      name="quality_combo"
      tool_tip="Lower quality draws fewer drops and simpler effects."
      top_delta="-3"
-     width="110">
+     width="80">
         <combo_box.item label="Low" name="quality_low" value="0" />
         <combo_box.item label="Medium" name="quality_medium" value="1" />
         <combo_box.item label="High" name="quality_high" value="2" />
@@ -598,10 +678,21 @@
      height="22"
      label="Clean up"
      layout="topleft"
-     left="204"
+     left="162"
      name="clean_up_btn"
-     tool_tip="Dries the ground now."
+     tool_tip="Clears lying snow, wet ground, puddles and footprints now."
      top="543"
+     width="80" />
+    <button
+     follows="left|bottom"
+     height="22"
+     label="Fill with snow"
+     layout="topleft"
+     left="246"
+     name="fill_snow_btn"
+     tool_tip="Covers the ground in snow now."
+     top="543"
+     visible="false"
      width="100" />
     <check_box
      control_name="IDWeatherDebugShelter"
@@ -609,8 +700,8 @@
      height="20"
      label="Show sheltered areas"
      layout="topleft"
-     left="316"
+     left="354"
      name="shelter_check"
      top="546"
-     width="154" />
+     width="132" />
 </floater>
