@@ -124,6 +124,21 @@ struct IDRainLook
     S32 mQuality = 2;
 };
 
+struct IDRainWet
+{
+    bool mActive = false;
+    LLVector3d mOrigin;
+    bool mFresh = true;
+    F32 mDt = 0.f;
+    F32 mExtent = 128.f;
+    F32 mLevel = 0.f;
+    F32 mSoak = 0.f;
+    F32 mSnow = 0.f;
+    bool mKeeps = false;
+    F32 mFlags = 0.f;
+    F64 mRainedAt = -1.0;
+};
+
 struct IDWeatherWind
 {
     LLVector2 mHeading{ 0.94f, 0.34f };
@@ -151,12 +166,16 @@ public:
     LLVector3 effectWind() const;
     const IDRainLook& rainLook() const { return mRainLook; }
     F64 rainClock() const { return mRainClock; }
+    const IDRainWet& rainWet() const { return mRainWet; }
+    void cleanGround();
 
     boost::signals2::signal<void()> mChanged;
 
 private:
     void syncEnabledSetting();
     void refreshInEffect();
+    void advanceWet(F32 dt, F64 now);
+    void cleanOnArrival();
 
     boost::signals2::scoped_connection mEnabledConnection;
     bool mSyncingEnabled = false;
@@ -168,6 +187,9 @@ private:
     F64 mLastTime = 0.0;
     IDRainLook mRainLook;
     F64 mRainClock = 0.0;
+    IDRainWet mRainWet;
+    bool mTeleporting = false;
+    U64 mTeleportFrom = 0;
     F32 mWindScale = 1.f;
 };
 

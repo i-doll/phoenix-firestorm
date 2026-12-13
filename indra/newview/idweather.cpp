@@ -11,6 +11,8 @@
 
 #include "idheadless.h"
 #include "idweatheraudio.h"
+#include "llagent.h"
+#include "llagentcamera.h"
 #include "llappviewer.h"
 #include "llframetimer.h"
 #include "lldir.h"
@@ -18,6 +20,7 @@
 #include "llfile.h"
 #include "llsdserialize.h"
 #include "llviewercontrol.h"
+#include "llviewerregion.h"
 #include "rlvactions.h"
 
 #include <algorithm>
@@ -618,7 +621,12 @@ void IDWeather::setSettings(const IDWeatherSettings& s)
         syncEnabledSetting();
         return;
     }
+    const bool switched_off = mSettings.mEnabled && !s.mEnabled;
     mSettings = s;
+    if (switched_off)
+    {
+        cleanGround();
+    }
     gSavedSettings.setLLSD("IDWeatherState", toLLSD(s));
     refreshInEffect();
     syncEnabledSetting();
@@ -685,6 +693,126 @@ LLColor4 idWeatherLinearTint(const LLColor3& srgb, F32 opacity)
     return LLColor4(srgbToLinear(srgb.mV[VX]), srgbToLinear(srgb.mV[VY]), srgbToLinear(srgb.mV[VZ]), llclamp(opacity, 0.f, 2.f));
 }
 
+namespace
+{
+    constexpr F32 WET_DRY = 0.02f;
+    constexpr F32 WET_SNAP = 8.f;
+    constexpr F32 SOAK_SECS = 8.f;
+    constexpr F32 DRY_SECS = 120.f;
+    constexpr F32 FILL_SECS = 25.f;
+    constexpr F32 DRAIN_SECS = 150.f;
+    constexpr F32 SNOW_FILL_SECS = 600.f;
+    constexpr F32 SNOW_MELT_SECS = 900.f;
+    constexpr F32 SNOW_RAIN_MELT_SECS = 120.f;
+
+    F32 wetExtentFor(F32 reach)
+    {
+        for (const F32 e : { 128.f, 256.f, 512.f })
+        {
+            if (e * 0.5f - WET_SNAP * 0.5f >= reach)
+            {
+                return e;
+            }
+        }
+        return 512.f;
+    }
+}
+
+void IDWeather::cleanGround()
+{
+    mRainWet = IDRainWet();
+}
+
+void IDWeather::cleanOnArrival()
+{
+    const bool teleporting = gAgent.getTeleportState() != LLAgent::TELEPORT_NONE;
+    LLViewerRegion* region = gAgent.getRegion();
+    if (teleporting)
+    {
+        if (!mTeleporting && region)
+        {
+            mTeleportFrom = region->getHandle();
+        }
+        mTeleporting = true;
+        return;
+    }
+    if (!mTeleporting)
+    {
+        return;
+    }
+    mTeleporting = false;
+    if (region && region->getHandle() != mTeleportFrom && mRainLook.mFall <= 0.f)
+    {
+        cleanGround();
+    }
+}
+
+void IDWeather::advanceWet(F32 dt, F64 now)
+{
+    const IDWeatherSettings& e = inEffect();
+    IDRainWet& w = mRainWet;
+    dt = std::min(std::max(dt, 0.f), 1.f);
+
+    const F32 rain = llclamp(mRainLook.mRain, 0.f, 1.f);
+    const F32 snow = llclamp(mRainLook.mSnowing ? mRainLook.mFall : 0.f, 0.f, 1.f);
+    const bool ice = e.mIce && e.mPuddles;
+    const bool frozen = ice && rain <= 0.f && (snow > 0.f || w.mSnow > 0.05f);
+    w.mKeeps = !e.mFallMelts;
+
+    if (frozen)
+    {
+    }
+    else if (rain > w.mLevel)
+    {
+        w.mLevel += (rain - w.mLevel) * (1.f - std::exp(-dt * (0.5f + rain) / FILL_SECS));
+    }
+    else
+    {
+        w.mLevel += (rain - w.mLevel) * (1.f - std::exp(-dt / DRAIN_SECS));
+    }
+    if (rain > 0.f)
+    {
+        w.mLevel = std::max(w.mLevel, 1e-3f);
+        w.mSoak += (1.f - w.mSoak) * (1.f - std::exp(-dt * (0.5f + rain) / SOAK_SECS));
+        w.mSoak = std::max(w.mSoak, 1e-3f);
+    }
+    else if (!frozen)
+    {
+        w.mSoak *= std::exp(-dt / DRY_SECS);
+    }
+    if (snow > 0.f)
+    {
+        w.mSnow += (1.f - w.mSnow) * (1.f - std::exp(-dt * snow / SNOW_FILL_SECS));
+        w.mSnow = std::max(w.mSnow, 1e-3f);
+    }
+    else if (rain > 0.f || !w.mKeeps)
+    {
+        w.mSnow *= std::exp(-dt / (rain > 0.f ? SNOW_RAIN_MELT_SECS : SNOW_MELT_SECS));
+    }
+
+    const F64 rained_at = mRainLook.mFall > 0.f ? now : w.mRainedAt;
+    const bool busy = rain > 0.f || snow > 0.f || w.mActive;
+    const F32 extent = busy ? wetExtentFor(e.mPuddleDistance) : wetExtentFor(0.f);
+    const bool active = rain > 0.f || snow > 0.f || w.mSoak > WET_DRY || w.mLevel > WET_DRY || w.mSnow > WET_DRY;
+    if (!active)
+    {
+        const F64 keep = rained_at;
+        mRainWet = IDRainWet();
+        mRainWet.mRainedAt = keep;
+        return;
+    }
+
+    const LLVector3d at = gAgentCamera.getCameraPositionGlobal();
+    w.mFresh = !w.mActive || extent != w.mExtent;
+    w.mActive = true;
+    w.mDt = dt;
+    w.mExtent = extent;
+    w.mOrigin.set(std::round(at.mdV[VX] / WET_SNAP) * WET_SNAP - extent * 0.5f,
+                  std::round(at.mdV[VY] / WET_SNAP) * WET_SNAP - extent * 0.5f, 0.0);
+    w.mFlags = (rain > 0.f ? 1.f : 0.f) + (ice ? 2.f : 0.f);
+    w.mRainedAt = rained_at;
+}
+
 void IDWeather::update()
 {
     if (gIDHeadless)
@@ -725,6 +853,9 @@ void IDWeather::update()
         look.mQuality = static_cast<S32>(e.mQuality);
         mRainClock += std::min(std::max(dt, 0.f), 0.25f);
     }
+
+    cleanOnArrival();
+    advanceWet(dt, now);
 
     IDWeatherAudio::instance().update();
     mWindScale = 0.15f + 0.85f * IDWeatherAudio::instance().windOpenness();
