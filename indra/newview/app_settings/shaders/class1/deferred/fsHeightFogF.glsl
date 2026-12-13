@@ -79,7 +79,7 @@ vec3 srgb_to_linear(vec3 col);
 
 // <ID:Weather>
 #ifdef ID_WEATHER_FOG
-float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool sky, float plain); // idWeatherFogF.glsl
+float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool sky, float plain, out float cover); // idWeatherFogF.glsl
 #endif
 // </ID:Weather>
 
@@ -408,7 +408,8 @@ vec4 fsHeightFog(vec3 pos, bool sky)
     float opacity = fsHeightFogOpacity(h0, h1, dist, wind);
     // <ID:Weather>
 #ifdef ID_WEATHER_FOG
-    opacity = idWeatherFogOpacity(view_dir, dist, h0, rise, sky, opacity);
+    float fog_cover;
+    opacity = idWeatherFogOpacity(view_dir, dist, h0, rise, sky, opacity, fog_cover);
 #endif
     // </ID:Weather>
 #ifdef FS_VOLUMETRIC_FOG
@@ -426,7 +427,15 @@ vec4 fsHeightFog(vec3 pos, bool sky)
     vec3 blue_light, haze_light, cs, amb;
     float lobe;
     fsHeightFogLight(view_dir, blue_light, haze_light, cs, amb, lobe);
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    vec3 color = fsHeightFogColor(blue_light, haze_light, cs, amb, lobe, mix(1.0, 0.25, fog_cover), 1.0);
+#else
+    // </ID:Weather>
     vec3 color = fsHeightFogColor(blue_light, haze_light, cs, amb, lobe, 1.0, 1.0);
+    // <ID:Weather>
+#endif
+    // </ID:Weather>
 #ifdef FS_VOLUMETRIC_FOG
     color = fsVolumetricFogColor(grid, grid_color, grid_depth, view_dir, 0.0, h0, rise, wind, color, opacity);
 #endif

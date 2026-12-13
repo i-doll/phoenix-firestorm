@@ -112,9 +112,10 @@ float idFogDepth(float ha, float hb, float len)
 }
 
 // fsHeightFog's opacity over dist metres along view_dir: in the main view each half of the way lies on the smoothed
-// ground under its ends, and thins by its share under cover. Elsewhere, and for the sky, plain.
-float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool sky, float plain)
+// ground under its ends, and thins by cover, its share under a roof. Elsewhere, and for the sky, plain with cover 0.
+float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool sky, float plain, out float cover)
 {
+    cover = 0.0;
     if (sky || id_fog_view.w < 0.5 || dist <= 1e-3)
     {
         return plain;
@@ -136,6 +137,7 @@ float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool 
     float em = e0 + rise * half_dist;
     float e1 = e0 + rise * dist;
     float depth = idFogDepth(e0 - base_near, em - base_near, half_dist) + idFogDepth(em - base_far, e1 - base_far, half_dist);
-    depth *= 1.0 - idFogCover(cam, mid, end);
+    cover = idFogCover(cam, mid, end);
+    depth *= 1.0 - cover;
     return min(1.0 - exp(-depth), fs_height_fog.w);
 }
