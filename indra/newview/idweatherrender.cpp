@@ -3000,7 +3000,12 @@ bool IDWeatherRender::debrisWanted() const
         return false;
     }
     const IDWeatherSettings& e = IDWeather::instance().inEffect();
-    return e.mEnabled && e.mDebrisOn && !LLViewerCamera::getInstance()->cameraUnderWater();
+    return e.mEnabled && e.mDebrisOn;
+}
+
+bool IDWeatherRender::debrisActive() const
+{
+    return mDebrisBuffer != 0 && mDebrisStepped && !LLViewerCamera::getInstance()->cameraUnderWater();
 }
 
 bool IDWeatherRender::allocateDebrisProgram()
@@ -3077,7 +3082,7 @@ void IDWeatherRender::updateDebris()
     LLViewerRegion* region = gAgent.getRegion();
     const IDWeather& weather = IDWeather::instance();
     const IDDebrisLook& look = weather.debrisLook();
-    if (!region || !look.mKind || (!mDebrisProgram && !allocateDebrisProgram()))
+    if (!region || !look.mKind || LLViewerCamera::getInstance()->cameraUnderWater() || (!mDebrisProgram && !allocateDebrisProgram()))
     {
         return;
     }

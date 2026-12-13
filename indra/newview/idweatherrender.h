@@ -112,9 +112,11 @@ public:
 
     // Leaves, sand, paper, embers or dust on the wind, while debris is on: a pool of particles in a shader storage buffer,
     // stepped once a frame on the GPU after the shelter map, which they land on and stop against. Emptied on a kind or region
-    // change. debrisBuffer() is 0 without a pool; debrisLook() gives the kind, the step's frame number, the pool and the flags.
+    // change. Kept but not stepped or drawn while the camera is under water: debrisWanted() keeps the pool, debrisActive() says
+    // whether to step and draw it this frame. debrisBuffer() is 0 without a pool; debrisLook() gives the kind, the step's frame
+    // number, the pool and the flags.
     bool debrisWanted() const;
-    bool debrisActive() const { return mDebrisBuffer != 0 && mDebrisStepped; }
+    bool debrisActive() const;
     void updateDebris();
     void releaseDebris();
     GLuint debrisBuffer() const { return mDebrisBuffer; }
