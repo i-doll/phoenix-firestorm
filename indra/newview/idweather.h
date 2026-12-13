@@ -247,6 +247,7 @@ public:
     const IDThunder& thunder() const { return mThunder; }
     LLVector4 lightningLight() const { return mLightningLight; }
     LLColor3 flashLight() const;
+    LLColor3 surfaceFlash() const { return flashLight() * 0.7f; }
 
     boost::signals2::signal<void()> mChanged;
 

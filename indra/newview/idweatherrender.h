@@ -41,6 +41,8 @@ public:
     bool shelterActive() const;
     void updateShelter();
     bool bindShelter(LLGLSLShader& shader);
+    // The shelter map and the eye-to-agent matrix for the lightning on lit surfaces, in programs that take them.
+    void bindFlashShelter(LLGLSLShader& shader);
     void renderShelterDebug(LLRenderTarget& target);
     void release();
 

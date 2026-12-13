@@ -70,7 +70,20 @@ uniform float blur_fidelity;
 uniform float ssao_irradiance_scale;
 uniform float ssao_irradiance_max;
 #endif
-uniform vec3 id_flash; // <ID:Weather/> lightning
+// <ID:Weather> Lightning, kept out of sheltered rooms (idWeatherUtil.glsl)
+uniform vec3 id_flash;
+uniform mat4 id_flash_view_to_agent;
+float idSheltered(vec3 agent_pos);
+vec3 idFlashLight(vec3 pos_eye)
+{
+    if (all(equal(id_flash, vec3(0.0))))
+    {
+        return vec3(0.0);
+    }
+    vec3 agent = (id_flash_view_to_agent * vec4(pos_eye, 1.0)).xyz;
+    return id_flash * (1.0 - idSheltered(agent));
+}
+// </ID:Weather>
 
 // Inputs
 uniform vec4 clipPlane;
@@ -545,7 +558,7 @@ void main()
 #else
         sampleReflectionProbes(irradiance, radiance, tc, pos.xyz, gb.normal, gloss, false, amblit_linear);
 #endif
-        irradiance += id_flash; // <ID:Weather/>
+        irradiance += idFlashLight(pos.xyz); // <ID:Weather/>
 
         // A normal map can aim the reflection below the surface it sits on, where the probe
         // returns radiance arriving through the geometry. The forward path tests against
@@ -691,7 +704,7 @@ void main()
 #else
         sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, tc, pos.xyz, gb.normal, spec.a, envIntensity, false, amblit_linear);
 #endif
-        irradiance += id_flash; // <ID:Weather/>
+        irradiance += idFlashLight(pos.xyz); // <ID:Weather/>
 
         adjustIrradiance(irradiance, ambocc);
 #if defined(HAS_SSAO)

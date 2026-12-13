@@ -791,6 +791,25 @@ bool IDWeatherRender::bindShelter(LLGLSLShader& shader)
     return valid;
 }
 
+void IDWeatherRender::bindFlashShelter(LLGLSLShader& shader)
+{
+    static LLStaticHashedString s_view_to_agent("id_flash_view_to_agent");
+    static LLStaticHashedString s_valid("id_shelter_valid");
+
+    if (shader.getUniformLocation(s_view_to_agent) < 0)
+    {
+        return;
+    }
+    ViewTerms terms;
+    if (!viewTerms(terms, false))
+    {
+        shader.uniform1i(s_valid, 0);
+        return;
+    }
+    bindShelter(shader);
+    shader.uniformMatrix4fv(s_view_to_agent, 1, GL_FALSE, glm::value_ptr(terms.mViewToAgent));
+}
+
 void IDWeatherRender::renderShelterDebug(LLRenderTarget& target)
 {
     static LLStaticHashedString s_inv_proj("id_inv_proj");

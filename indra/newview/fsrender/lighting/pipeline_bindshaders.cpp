@@ -34,6 +34,7 @@
 #include "fsrender/core/fsframedata.h"
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 #include "idweather.h" // <ID:Weather/>
+#include "idweatherrender.h" // <ID:Weather/>
 #include "fsrender/post/fsfsr.h" // FSRenderGTAOFromSSGI: whether FSR averages the walk's noise
 
 // ---- pipeline.cpp lines 12916-14117 (from LLPipeline::bindBrdfLut) ----
@@ -81,10 +82,14 @@ void LLPipeline::bindShadowMaps(LLGLSLShader& shader)
     IDVolumetricClouds::instance().bindForSampling(shader);
     // </ID:VolumetricClouds>
 
-    // <ID:Weather> Lightning on lit surfaces (zero while nothing flashes)
+    // <ID:Weather> Lightning on lit surfaces (zero while nothing flashes), kept out of sheltered rooms in the sun light pass
     static LLStaticHashedString s_id_flash("id_flash");
-    const LLColor3 flash = IDWeather::instance().flashLight() * 0.7f;
+    const LLColor3 flash = IDWeather::instance().surfaceFlash();
     shader.uniform3fv(s_id_flash, 1, flash.mV);
+    if (flash != LLColor3::black)
+    {
+        IDWeatherRender::instance().bindFlashShelter(shader);
+    }
     // </ID:Weather>
 }
 
