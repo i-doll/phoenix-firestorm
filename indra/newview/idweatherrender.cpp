@@ -1155,7 +1155,15 @@ bool IDWeatherRender::wetWanted() const
 bool IDWeatherRender::groundWanted(F64 now) const
 {
     const IDRainWet& wet = IDWeather::instance().rainWet();
-    return !gIDHeadless && wet.mActive && wet.mRainedAt >= 0.0 && now >= wet.mRainedAt && now - wet.mRainedAt < GROUND_KEEP_SECONDS;
+    if (gIDHeadless || !wet.mActive)
+    {
+        return false;
+    }
+    if (IDWeather::instance().snowLying())
+    {
+        return true;
+    }
+    return wet.mRainedAt >= 0.0 && now >= wet.mRainedAt && now - wet.mRainedAt < GROUND_KEEP_SECONDS;
 }
 
 bool IDWeatherRender::wetActive()

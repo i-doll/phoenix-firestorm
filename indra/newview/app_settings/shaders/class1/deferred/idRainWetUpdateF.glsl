@@ -52,7 +52,8 @@ void main()
     bool seen = top > -1.0e8 && surface > -1.0e8;
     bool snowing = id_wet_cover.x > 0.0;
     float share = seen ? 1.0 - smoothstep(0.05, 1.5, top - surface) : 1.0;
-    if (seen && (snowing || id_wet_cover.y > 0.0 || snow_depth > 0.0))
+    bool piled = !known || (wet_h < -1.0e8 && top > -1.0e8) || (snowing && falling > 0.0);
+    if (piled && seen && (snowing || id_wet_cover.y > 0.0 || snow_depth > 0.0))
     {
         share *= idSnowPile(xy, surface, top - surface);
     }

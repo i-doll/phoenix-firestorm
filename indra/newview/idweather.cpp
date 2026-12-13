@@ -820,11 +820,16 @@ void IDWeather::advanceWet(F32 dt, F64 now)
     const bool active = rain > 0.f || snow > 0.f || w.mSoak > WET_DRY || w.mLevel > WET_DRY || w.mSnow > WET_DRY;
     if (!active)
     {
+        const bool wasActive = w.mActive;
         const F64 keep = rained_at;
         const U32 start = w.mStart;
         mRainWet = IDRainWet();
         mRainWet.mRainedAt = keep;
         mRainWet.mStart = start;
+        if (wasActive)
+        {
+            ++mGroundEpoch;
+        }
         return;
     }
 
