@@ -512,7 +512,8 @@ namespace
 
     // After the FSR media mask, before its reactive mask
     FSFrameHooks::Registration sRain(FSFramePoint::PostHDRScene, -50, "ID Weather Rain", FTM_ID_WEATHER_RAIN,
-                                     [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderRain(ctx.mPipe); }, &rain_active);
+                                     [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderRain(ctx.mPipe); }, &rain_active,
+                                     true);
 
     bool rain_far_active()
     {
@@ -521,7 +522,7 @@ namespace
 
     FSFrameHooks::Registration sRainFar(FSFramePoint::AfterWater, 0, "ID Weather Distant Rain", FTM_ID_WEATHER_RAIN_FAR,
                                         [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderRainFar(ctx.mPipe); },
-                                        &rain_far_active);
+                                        &rain_far_active, true);
 
     // The drops' lattices are fixed in the world, in cells of this size (a common multiple of the drop box's
     // 44 m, the splashes' 36 m and the landed flakes' 24 m, and of the box's 30 m height)
@@ -760,11 +761,14 @@ void IDWeatherRender::bindRainCommon(LLGLSLShader& shader, LLPipeline& pipe, boo
     static LLStaticHashedString s_wind("id_rain_wind");
     static LLStaticHashedString s_look("id_rain_look");
 
-    const FSFrameData& frame = FSFrameData::get();
-    const glm::mat4& view = frame.mCamera.mView;
-    const glm::mat4 depth_proj = FSReverseZ::depthProjection(frame.mCamera.mProj);
+    const FSFrameData::Camera& camera = *FSFrameData::viewCamera();
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    FSFrameData::viewJitter(jitter_x, jitter_y);
+    const glm::mat4& view = camera.mView;
+    const glm::mat4 depth_proj = FSReverseZ::depthProjection(camera.mProj);
     const glm::mat4 inv_proj = jittered
-        ? glm::mat4(glm::inverse(FSFrameData::jittered(glm::dmat4(depth_proj), frame.mJitterX, frame.mJitterY)))
+        ? glm::mat4(glm::inverse(FSFrameData::jittered(glm::dmat4(depth_proj), jitter_x, jitter_y)))
         : glm::inverse(depth_proj);
     const glm::mat4 view_to_agent = glm::inverse(view);
     const LLVector3 cam_agent(view_to_agent[3][0], view_to_agent[3][1], view_to_agent[3][2]);
@@ -830,10 +834,10 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
     static LLStaticHashedString s_light_col("id_rain_light_col");
     static LLStaticHashedString s_light_count("id_rain_light_count");
 
-    const FSFrameData& frame = FSFrameData::get();
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
     LLRenderTarget& screen = pipe.mRT->screen;
     LLRenderTarget& deferred = pipe.mRT->deferredScreen;
-    if (!frame.mCameraTaken || !screen.isComplete() || !deferred.getDepth())
+    if (!camera || !screen.isComplete() || !deferred.getDepth())
     {
         return;
     }
@@ -879,8 +883,8 @@ void IDWeatherRender::renderRain(LLPipeline& pipe)
     }
     mRainScene.copyContents(screen, 0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
-    const glm::mat4& view = frame.mCamera.mView;
-    const glm::mat4 view_proj = FSReverseZ::rasterProjection(frame.mCamera.mProj) * view;
+    const glm::mat4& view = camera->mView;
+    const glm::mat4 view_proj = FSReverseZ::rasterProjection(camera->mProj) * view;
     const LLVector3 cam_right(view[0][0], view[1][0], view[2][0]);
     const LLVector3 cam_up(view[0][1], view[1][1], view[2][1]);
 
@@ -974,9 +978,8 @@ bool IDWeatherRender::rainFarWanted() const
 
 void IDWeatherRender::renderRainFar(LLPipeline& pipe)
 {
-    const FSFrameData& frame = FSFrameData::get();
     LLGLSLShader& shader = gIDRainFarProgram;
-    if (!frame.mCameraTaken || !pipe.mRT->screen.isComplete() || !pipe.mRT->deferredScreen.getDepth() ||
+    if (!FSFrameData::viewCamera() || !pipe.mRT->screen.isComplete() || !pipe.mRT->deferredScreen.getDepth() ||
         pipe.mScreenTriangleVB.isNull())
     {
         return;

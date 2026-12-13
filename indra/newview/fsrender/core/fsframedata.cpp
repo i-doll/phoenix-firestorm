@@ -62,8 +62,14 @@ void FSFrameData::beginFrame(const LLRenderTarget& screen, bool for_snapshot)
     {
         // a snapshot leaves the main view's history as it was: the next frame goes on from the last one
         f.mActive = false;
+        // <ID:Weather>
+        f.mSnapshot = true;
+        f.mSnapshotCameraTaken = false;
+        f.mSnapshotCamera.mOrigin = LLViewerCamera::getInstance()->getOrigin();
+        // </ID:Weather>
         return;
     }
+    f.mSnapshot = false; // <ID:Weather/>
 
     // last frame's camera becomes the previous one (only if last frame drew the main view)
     if (f.mCameraTaken)
@@ -108,6 +114,15 @@ void FSFrameData::setJitter(F32 ndc_x, F32 ndc_y)
 void FSFrameData::captureCamera()
 {
     FSFrameData& f = sFrame;
+    // <ID:Weather>
+    if (!f.mActive && f.mSnapshot && !f.mSnapshotCameraTaken)
+    {
+        f.mSnapshotCamera.mView = get_current_modelview();
+        f.mSnapshotCamera.mProj = get_current_projection();
+        f.mSnapshotCameraTaken = true;
+        return;
+    }
+    // </ID:Weather>
     if (!f.mActive || f.mCameraTaken)
     {
         return;
@@ -131,6 +146,32 @@ bool FSFrameData::isMainView(const LLPipeline& pipe, const LLCamera& camera)
     return &camera == LLViewerCamera::getInstance() && pipe.mRT == &pipe.mMainRT && isScenePass() &&
            !LLPipeline::isAvatarOnlyRender();
 }
+
+// <ID:Weather>
+// static
+bool FSFrameData::isSnapshotView(const LLPipeline& pipe)
+{
+    return sFrame.mSnapshot && gSnapshot && pipe.mRT == &pipe.mMainRT && isScenePass() && !LLPipeline::isAvatarOnlyRender();
+}
+
+// static
+const FSFrameData::Camera* FSFrameData::viewCamera()
+{
+    const FSFrameData& f = sFrame;
+    if (f.mActive)
+    {
+        return f.mCameraTaken ? &f.mCamera : nullptr;
+    }
+    return f.mSnapshot && f.mSnapshotCameraTaken ? &f.mSnapshotCamera : nullptr;
+}
+
+// static
+void FSFrameData::viewJitter(F32& ndc_x, F32& ndc_y)
+{
+    ndc_x = sFrame.mActive ? sFrame.mJitterX : 0.f;
+    ndc_y = sFrame.mActive ? sFrame.mJitterY : 0.f;
+}
+// </ID:Weather>
 
 // static
 glm::dmat4 FSFrameData::jittered(const glm::dmat4& proj, F64 ndc_x, F64 ndc_y)

@@ -94,6 +94,12 @@ public:
     U32 mOutputHeight = 0;
     F32 mRenderScale = 1.f;         // mRenderWidth / mOutputWidth as dynamic resolution set it
 
+    // <ID:Weather> A snapshot frame's own camera, so passes can draw in snapshots without touching the history
+    bool mSnapshot = false;         // this frame renders a snapshot (mActive is false)
+    Camera mSnapshotCamera;         // valid once mSnapshotCameraTaken
+    bool mSnapshotCameraTaken = false;
+    // </ID:Weather>
+
     static constexpr F32 CAMERA_CUT_METRES = 32.f;  // a camera move this long in one frame starts over
 
     // ---- access ----
@@ -107,6 +113,15 @@ public:
     static bool isScenePass();
     // The main view: a scene pass of the viewer camera into the main screen targets, not an avatars only render
     static bool isMainView(const LLPipeline& pipe, const LLCamera& camera);
+
+    // <ID:Weather>
+    // The scene view of a snapshot frame: its scene pass into the main screen targets, not an avatars only render
+    static bool isSnapshotView(const LLPipeline& pipe);
+    // The camera of this frame's view, main or snapshot, once taken; null otherwise
+    static const Camera* viewCamera();
+    // The jitter of viewCamera()'s projection (none in snapshots: TAA doesn't run in them)
+    static void viewJitter(F32& ndc_x, F32& ndc_y);
+    // </ID:Weather>
 
     // ---- maths every temporal feature needs ----
     // proj with a jitter added the way FSTAAJitter::apply adds it (clip x and y moved by the offset times w)

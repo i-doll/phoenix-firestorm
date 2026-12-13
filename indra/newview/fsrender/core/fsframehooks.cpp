@@ -29,6 +29,7 @@
 
 #include "fsrender/core/fsframehooks.h"
 
+#include "fsrender/core/fsframedata.h" // <ID:Weather/>
 #include "llprofiler.h"
 
 #include <algorithm>
@@ -43,6 +44,7 @@ namespace
         LLTrace::BlockTimerStatHandle* mTimer;
         FSFrameHooks::run_t mRun;
         bool (*mActive)();
+        bool mSnapshots; // <ID:Weather/>
     };
 
     // Function-local: registrations are file-scope statics of other files, constructed in any order
@@ -71,10 +73,10 @@ void FSFrameHookContext::swap()
 namespace FSFrameHooks
 {
     Registration::Registration(FSFramePoint point, S32 order, const char* name, LLTrace::BlockTimerStatHandle& timer, run_t run,
-                               bool (*active)())
+                               bool (*active)(), bool snapshots) // <ID:Weather/>
     {
         std::vector<Hook>& list = hooks()[(size_t)point];
-        Hook hook{ order, name, &timer, std::move(run), active };
+        Hook hook{ order, name, &timer, std::move(run), active, snapshots }; // <ID:Weather/>
         // stable: passes registered at the same order keep their registration order
         auto it = std::upper_bound(list.begin(), list.end(), order, [](S32 o, const Hook& h) { return o < h.mOrder; });
         list.insert(it, std::move(hook));
@@ -89,13 +91,22 @@ namespace FSFrameHooks
             LL_INFOS("FSRender") << "Frame points and the passes registered at them: " << describe() << LL_ENDL;
         }
         std::vector<Hook>& list = hooks()[(size_t)point];
-        if (list.empty() || !main_view)
+        // <ID:Weather>
+        //if (list.empty() || !main_view)
+        if (list.empty() || (!main_view && !FSFrameData::isSnapshotView(pipe)))
+        // </ID:Weather>
         {
             return;
         }
         FSFrameHookContext ctx{ pipe, point, source, target };
         for (Hook& hook : list)
         {
+            // <ID:Weather>
+            if (!main_view && !hook.mSnapshots)
+            {
+                continue;
+            }
+            // </ID:Weather>
             if (hook.mActive && !hook.mActive())
             {
                 continue;

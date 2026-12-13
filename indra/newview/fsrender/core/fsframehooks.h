@@ -95,12 +95,14 @@ namespace FSFrameHooks
     {
         // active (optional): whether the pass runs this frame, asked before its timer and GPU zone open, so a pass
         // whose feature is off costs one call
+        // snapshots (ID): the pass also runs in a snapshot frame's scene view (FSFrameData::isSnapshotView)
         Registration(FSFramePoint point, S32 order, const char* name, LLTrace::BlockTimerStatHandle& timer, run_t run,
-                     bool (*active)() = nullptr);
+                     bool (*active)() = nullptr, bool snapshots = false); // <ID:Weather/>
     };
 
     // Runs the passes at point. main_view: this is the main view (not a reflection probe, mirror, impostor,
-    // snapshot or avatars only render); nothing runs otherwise. One empty check when nothing is registered.
+    // snapshot or avatars only render); nothing runs otherwise, except the passes registered for snapshots in a
+    // snapshot's scene view (ID). One empty check when nothing is registered.
     void run(FSFramePoint point, LLPipeline& pipe, bool main_view,
              LLRenderTarget** source = nullptr, LLRenderTarget** target = nullptr);
 
