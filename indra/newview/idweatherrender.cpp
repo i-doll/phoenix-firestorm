@@ -1339,7 +1339,7 @@ bool IDWeatherRender::wetSurfacesWanted() const
 {
     const IDRainWet& wet = IDWeather::instance().rainWet();
     return !gIDHeadless && wet.mActive && wet.mLevel > 0.f && mWetDrawn && mWet[mWetLatest].isComplete() &&
-           gIDRainWetProgram.isComplete();
+           gIDRainWetProgram.isComplete() && glCopyImageSubData != nullptr;
 }
 
 void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
