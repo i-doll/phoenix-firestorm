@@ -135,6 +135,11 @@ private:
     bool groundWanted(F64 now) const;
     void updateGround(F64 now);
     void releaseShelter();
+    // The debris canopy and floor maps, drawn with the shelter map while the debris is leaves
+    bool canopyWanted() const;
+    bool canopyFailedRecently(F64 now) const;
+    bool allocateCanopy(F64 now);
+    void releaseCanopy();
     void releaseWet();
     void releaseGround();
     void releaseLightning();
@@ -179,6 +184,10 @@ private:
     F64 mLastCheck = -1.0;
     F64 mSettleUntil = -1.0;
     F64 mFailedAt = -1.0;
+    LLRenderTarget mCanopy;     // RG32F: x 1 where foliage, y its top (agent z)
+    LLRenderTarget mFloor;      // R32F: the top of all that is not foliage (agent z)
+    bool mCanopyValid = false;  // drawn with the shelter map as it is
+    F64 mCanopyFailedAt = -1.0;
 
     LLRenderTarget mRainScene;  // the lit scene, for the drops to bend
     LLPointer<LLVertexBuffer> mRainVB;
@@ -270,7 +279,6 @@ private:
     U32 mDebrisFrame = 0;
     U32 mDebrisStepFrame = 0;   // the viewer frame of the last step
     bool mDebrisStepped = false;
-    bool mDebrisCanopy = false;
     bool mDebrisFailed = false;
     U64 mDebrisRegion = 0;
     F64 mDebrisSteppedAt = -1.0;

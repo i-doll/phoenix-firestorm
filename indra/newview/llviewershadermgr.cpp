@@ -281,6 +281,7 @@ LLGLSLShader            gIDCloudLightCacheProgram;
 // <ID:Weather>
 LLGLSLShader            gIDShelterProgram;
 LLGLSLShader            gIDShelterDebugProgram;
+LLGLSLShader            gIDWeatherCanopyProgram;
 LLGLSLShader            gIDWeatherFogWallsProgram;
 LLGLSLShader            gIDRainProgram;
 LLGLSLShader            gIDRainSplashProgram;
@@ -2419,6 +2420,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         // <ID:Weather>
         gIDShelterProgram.unload();
         gIDShelterDebugProgram.unload();
+        gIDWeatherCanopyProgram.unload();
         gIDWeatherFogWallsProgram.unload();
         gIDRainProgram.unload();
         gIDRainSplashProgram.unload();
@@ -4799,6 +4801,18 @@ bool LLViewerShaderMgr::loadShadersDeferred()
 
         if (gGLManager.mGLVersion >= 4.3f)
         {
+            gIDWeatherCanopyProgram.mName = "deferred/idWeatherCanopyF.glsl";
+            gIDWeatherCanopyProgram.mShaderFiles.clear();
+            gIDWeatherCanopyProgram.clearPermutations();
+            gIDWeatherCanopyProgram.mShaderFiles.push_back(make_pair("deferred/idShelterV.glsl", GL_VERTEX_SHADER));
+            gIDWeatherCanopyProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherCanopyF.glsl", GL_FRAGMENT_SHADER));
+            gIDWeatherCanopyProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+            if (!gIDWeatherCanopyProgram.createShader())
+            {
+                LL_WARNS("ShaderLoading") << gIDWeatherCanopyProgram.mName << " failed to build, leaves don't fall from trees" << LL_ENDL;
+                gIDWeatherCanopyProgram.unload();
+            }
+
             gIDWeatherFogWallsProgram.mName = "deferred/idWeatherFogWallsF.glsl";
             gIDWeatherFogWallsProgram.mShaderFiles.clear();
             gIDWeatherFogWallsProgram.clearPermutations();

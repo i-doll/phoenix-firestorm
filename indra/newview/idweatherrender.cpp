@@ -56,6 +56,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 extern bool gCubeSnapshot;
@@ -75,6 +76,12 @@ namespace
     constexpr F64 FAILED_RETRY_SECONDS = 30.0;
     // Cleared value: nothing drawn (idWeatherUtil.glsl)
     constexpr F32 NOTHING = -1.0e9f;
+    // The debris canopy and floor maps' side, over the shelter map's square
+    constexpr S32 CANOPY_RES = 256;
+
+    // Whether a face's texels are foliage for the canopy map: a blended or masked face where its colour is leafy, a Linden
+    // tree or grass always
+    enum Foliage : U8 { FOLIAGE_NEVER, FOLIAGE_BY_COLOUR, FOLIAGE_ALWAYS };
 
     struct Draw
     {
@@ -85,6 +92,8 @@ namespace
         F32 mMinAlpha;              // the least texel alpha × face alpha that counts as cover
         bool mKeepDown;             // faces turned down count too
         bool mWholeBuffer;          // a Linden tree: the face's buffer holds only its mesh
+        Foliage mFoliage;
+        LLColor3 mTint;             // the face's colour, sRGB
     };
 
     const LLMatrix4 IDENTITY;
@@ -128,6 +137,8 @@ namespace
         hashBytes(hash, &name, sizeof(name));
         hashBytes(hash, alpha, sizeof(alpha));
         hashBytes(hash, &draw.mKeepDown, sizeof(draw.mKeepDown));
+        hashBytes(hash, &draw.mFoliage, sizeof(draw.mFoliage));
+        hashBytes(hash, draw.mTint.mV, sizeof(draw.mTint.mV));
         if (draw.mWholeBuffer)
         {
             const U32 sizes[2] = { buffer->getNumVerts(), buffer->getNumIndices() };
@@ -287,12 +298,13 @@ namespace
                     ++mCounts.mNoGeometry;
                     continue;
                 }
-                Draw draw{ face, model, nullptr, 1.f, 0.f, false, tree };
+                Draw draw{ face, model, nullptr, 1.f, 0.f, false, tree, FOLIAGE_NEVER, LLColor3::white };
                 if (plant)
                 {
                     draw.mTexture = face->getTexture();
                     draw.mMinAlpha = PLANT_MIN_ALPHA;
                     draw.mKeepDown = true;
+                    draw.mFoliage = FOLIAGE_ALWAYS;
                 }
                 else if (!mTerrain && !describeFace(face, draw))
                 {
@@ -341,6 +353,7 @@ namespace
                 mask = !blend && gltf->mAlphaMode == LLGLTFMaterial::ALPHA_MODE_MASK;
                 cutoff = gltf->mAlphaCutoff;
                 draw.mAlpha = (blend || gltf->mAlphaMode != LLGLTFMaterial::ALPHA_MODE_OPAQUE) ? gltf->mBaseColor.mV[VALPHA] : 1.f;
+                draw.mTint = srgbColor3(LLColor3(gltf->mBaseColor));
             }
             else
             {
@@ -348,6 +361,10 @@ namespace
                 mask = !blend && material && material->getDiffuseAlphaMode() == LLMaterial::DIFFUSE_ALPHA_MODE_MASK;
                 cutoff = material ? material->getAlphaMaskCutoff() / 255.f : 0.f;
                 draw.mAlpha = te ? te->getColor().mV[VALPHA] : 1.f;
+                if (te)
+                {
+                    draw.mTint = LLColor3(te->getColor());
+                }
             }
             if (draw.mAlpha < MIN_ALPHA)
             {
@@ -357,6 +374,7 @@ namespace
             {
                 draw.mTexture = face->getTexture(gltf ? LLRender::BASECOLOR_MAP : LLRender::DIFFUSE_MAP);
                 draw.mMinAlpha = blend ? MIN_ALPHA : llmax(cutoff, MIN_ALPHA);
+                draw.mFoliage = FOLIAGE_BY_COLOUR;
             }
             draw.mKeepDown = blend || mask || (gltf && gltf->mDoubleSided);
             return true;
@@ -419,9 +437,12 @@ namespace
         }
     }
 
+    // Sets a face's own uniforms before it is drawn; false leaves the face out
+    using EachDraw = std::function<bool(LLGLSLShader&, const Draw&)>;
+
     // Draws the gathered faces with the bound shader, each with its model matrix, texture and alpha test. Leaves the
     // diffuse map bound.
-    void drawFaces(LLGLSLShader& shader, const std::vector<Draw>& draws)
+    void drawFaces(LLGLSLShader& shader, const std::vector<Draw>& draws, const EachDraw& each = nullptr)
     {
         static LLStaticHashedString s_model("id_shelter_model");
         static LLStaticHashedString s_alpha("id_shelter_alpha");
@@ -432,6 +453,10 @@ namespace
         bool first = true;
         for (const Draw& draw : draws)
         {
+            if (each && !each(shader, draw))
+            {
+                continue;
+            }
             if (draw.mModel != model)
             {
                 model = draw.mModel;
@@ -462,8 +487,9 @@ namespace
     }
 
     // Draws the gathered faces into the map, straight down over the square from corner (agent space) of
-    // size metres, keeping the highest surface per texel. Every texel is cleared first.
-    void drawMap(LLRenderTarget& map, const std::vector<Draw>& draws, const LLVector3& corner, F32 size, F32 centre_z)
+    // size metres, keeping the highest value per texel. Every texel is cleared first.
+    void drawMap(LLRenderTarget& map, LLGLSLShader& shader, const std::vector<Draw>& draws, const LLVector3& corner, F32 size,
+                 F32 centre_z, const LLColor4& clear, const EachDraw& each = nullptr)
     {
         static LLStaticHashedString s_view("id_shelter_view");
 
@@ -475,21 +501,47 @@ namespace
         gGL.setColorMask(true, true);
 
         map.bindTarget();
-        const GLfloat nothing[4] = { NOTHING, NOTHING, NOTHING, NOTHING };
-        glClearBufferfv(GL_COLOR, 0, nothing);
+        glClearBufferfv(GL_COLOR, 0, clear.mV);
         gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE);
         glBlendEquationSeparate(GL_MAX, GL_MAX);
 
-        LLGLSLShader& shader = gIDShelterProgram;
         shader.bind();
         shader.uniform4f(s_view, corner.mV[VX], corner.mV[VY], 2.f / size, centre_z);
-        drawFaces(shader, draws);
+        drawFaces(shader, draws, each);
 
         shader.unbindTexture(LLShaderMgr::DIFFUSE_MAP);
         shader.unbind();
         glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
         gGL.setSceneBlendType(LLRender::BT_ALPHA);
         map.flush();
+    }
+
+    // The debris canopy (RG32F: x 1 where foliage, y its top) and the floor under it (R32F: the top of all that is not foliage,
+    // the terrain too), over the shelter map's square
+    void drawCanopyMaps(LLRenderTarget& canopy, LLRenderTarget& floor_map, const std::vector<Draw>& draws, const LLVector3& corner,
+                        F32 size, F32 centre_z)
+    {
+        static LLStaticHashedString s_floor("id_canopy_floor");
+        static LLStaticHashedString s_foliage("id_canopy_foliage");
+        static LLStaticHashedString s_tint("id_canopy_tint");
+
+        for (S32 pass = 0; pass < 2; ++pass)
+        {
+            const bool floor_pass = pass == 1;
+            drawMap(floor_pass ? floor_map : canopy, gIDWeatherCanopyProgram, draws, corner, size, centre_z,
+                    floor_pass ? LLColor4(NOTHING, NOTHING, NOTHING, NOTHING) : LLColor4(0.f, NOTHING, 0.f, 0.f),
+                    [floor_pass](LLGLSLShader& shader, const Draw& draw)
+                    {
+                        if (floor_pass ? draw.mFoliage == FOLIAGE_ALWAYS : draw.mFoliage == FOLIAGE_NEVER)
+                        {
+                            return false;
+                        }
+                        shader.uniform1i(s_floor, floor_pass ? 1 : 0);
+                        shader.uniform1i(s_foliage, (GLint)draw.mFoliage);
+                        shader.uniform3fv(s_tint, 1, draw.mTint.mV);
+                        return true;
+                    });
+        }
     }
 
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_SHELTER("ID Weather Shelter");
@@ -722,6 +774,9 @@ namespace
 
     // idWeatherDebrisV.glsl's layout binding for the pool, read as a buffer texture during the draw only
     constexpr GLuint DEBRIS_POOL_UNIT = 57;
+    // idWeatherDebrisC.glsl's layout bindings for the canopy and floor maps, during the step only
+    constexpr GLuint DEBRIS_CANOPY_UNIT = 58;
+    constexpr GLuint DEBRIS_FLOOR_UNIT = 59;
     constexpr U32 DEBRIS_VERTICES = 12;
 
     LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_DEBRIS_DRAW("ID Weather Debris Draw");
@@ -904,6 +959,11 @@ void IDWeatherRender::updateShelter()
         }
         return;
     }
+    const bool canopy = canopyWanted();
+    if (!canopy && (mCanopyValid || mCanopy.isComplete()))
+    {
+        releaseCanopy();
+    }
     LLViewerRegion* agent_region = gAgent.getRegion();
     if (!gIDShelterProgram.isComplete() || !agent_region)
     {
@@ -911,6 +971,7 @@ void IDWeatherRender::updateShelter()
     }
 
     const F64 now = LLFrameTimer::getElapsedSeconds();
+    const bool canopy_due = canopy && !mCanopyValid && !canopyFailedRecently(now);
     const S32 res = resolutionFor(IDWeather::instance().inEffect().mQuality);
     const F32 size = 2.f * (SHELTER_HALF_M + SHELTER_MARGIN_M);
     const F64 texel = (F64)size / (F64)res;
@@ -940,7 +1001,7 @@ void IDWeatherRender::updateShelter()
     }
     const bool redraw = reason != nullptr;
     const F64 interval = now < mSettleUntil ? SETTLE_CHECK_SECONDS : CHECK_SECONDS;
-    if (!redraw && mLastCheck >= 0.0 && now >= mLastCheck && now - mLastCheck < interval)
+    if (!redraw && !canopy_due && mLastCheck >= 0.0 && now >= mLastCheck && now - mLastCheck < interval)
     {
         return;
     }
@@ -972,14 +1033,14 @@ void IDWeatherRender::updateShelter()
     {
         hashDraw(hash, draw);
     }
-    if (!redraw && hash == mHash)
+    if (!redraw && !canopy_due && hash == mHash)
     {
         draws.clear();
         return;
     }
     if (!reason)
     {
-        reason = "geometry changed";
+        reason = hash == mHash ? "debris canopy wanted" : "geometry changed";
     }
 
     if (!mMap.isComplete() || (S32)mMap.getWidth() != res)
@@ -1002,13 +1063,19 @@ void IDWeatherRender::updateShelter()
         mFailedAt = -1.0;
     }
 
-    drawMap(mMap, draws, corner, size, corner.mV[VZ]);
+    drawMap(mMap, gIDShelterProgram, draws, corner, size, corner.mV[VZ], LLColor4(NOTHING, NOTHING, NOTHING, NOTHING));
+    mCanopyValid = false;
+    if (canopy && allocateCanopy(now))
+    {
+        drawCanopyMaps(mCanopy, mFloor, draws, corner, size, corner.mV[VZ]);
+        mCanopyValid = true;
+    }
     LL_DEBUGS("IDWeather") << "Shelter map drawn (" << reason << "): " << res << "x" << res << ", " << draws.size() << " faces ("
                            << counts.mStaticFaces << " static, " << counts.mLinksetFaces << " in linksets, " << counts.mPlantFaces << " plants, " << counts.mTerrainFaces
                            << " terrain" << (counts.mCapped ? ", capped" : "") << "); left out: " << counts.mMoving
                            << " avatars, attachments or moving objects, " << counts.mInvisibleFaces << " invisible faces, "
                            << counts.mRigged << " rigged, " << counts.mNoGeometry << " without geometry, " << counts.mUnloaded
-                           << " with textures still loading" << LL_ENDL;
+                           << " with textures still loading" << (mCanopyValid ? "; with the debris canopy" : "") << LL_ENDL;
     draws.clear();
 
     mValid = true;
@@ -1114,8 +1181,49 @@ void IDWeatherRender::release()
     releaseDebris();
 }
 
+bool IDWeatherRender::canopyWanted() const
+{
+    return gIDWeatherCanopyProgram.isComplete() && debrisWanted() &&
+           IDWeather::instance().debrisLook().mKind == static_cast<U32>(IDDebrisKind::Leaves) + 1;
+}
+
+bool IDWeatherRender::canopyFailedRecently(F64 now) const
+{
+    return mCanopyFailedAt >= 0.0 && now >= mCanopyFailedAt && now - mCanopyFailedAt < FAILED_RETRY_SECONDS;
+}
+
+bool IDWeatherRender::allocateCanopy(F64 now)
+{
+    if (mCanopy.isComplete() && mFloor.isComplete())
+    {
+        return true;
+    }
+    if (canopyFailedRecently(now))
+    {
+        return false;
+    }
+    if (!mCanopy.allocate(CANOPY_RES, CANOPY_RES, GL_RG32F, false) || !mFloor.allocate(CANOPY_RES, CANOPY_RES, GL_R32F, false))
+    {
+        LL_WARNS_ONCE("IDWeather") << "Weather debris: its canopy maps could not be allocated, leaves don't fall from trees" << LL_ENDL;
+        releaseCanopy();
+        mCanopyFailedAt = now;
+        return false;
+    }
+    mCanopyFailedAt = -1.0;
+    return true;
+}
+
+void IDWeatherRender::releaseCanopy()
+{
+    mCanopy.release();
+    mFloor.release();
+    mCanopyValid = false;
+}
+
 void IDWeatherRender::releaseShelter()
 {
+    releaseCanopy();
+    mCanopyFailedAt = -1.0;
     mMap.release();
     mValid = false;
     mRes = 0;
@@ -3087,7 +3195,7 @@ bool IDWeatherRender::allocateDebrisPool(U32 pool)
 
 U32 IDWeatherRender::debrisFlags() const
 {
-    return (IDWeather::instance().debrisLook().mStream ? DEBRIS_FLAG_STREAM : 0) | (mDebrisCanopy ? DEBRIS_FLAG_CANOPY : 0);
+    return (IDWeather::instance().debrisLook().mStream ? DEBRIS_FLAG_STREAM : 0) | (mCanopyValid ? DEBRIS_FLAG_CANOPY : 0);
 }
 
 LLVector4 IDWeatherRender::debrisLook() const
@@ -3126,7 +3234,6 @@ void IDWeatherRender::updateDebris()
         mDebrisFailedAt = -1.0;
         mDebrisKind = look.mKind;
         mDebrisRegion = region->getHandle();
-        mDebrisCanopy = false;
         mDebrisSteppedAt = -1.0;
     }
     else if (look.mKind != mDebrisKind || region->getHandle() != mDebrisRegion)
@@ -3136,7 +3243,6 @@ void IDWeatherRender::updateDebris()
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         mDebrisKind = look.mKind;
         mDebrisRegion = region->getHandle();
-        mDebrisCanopy = false;
     }
 
     const F32 dt = mDebrisSteppedAt >= 0.0 ? llclamp((F32)(now - mDebrisSteppedAt), 0.f, DEBRIS_MAX_STEP) : 0.f;
@@ -3167,10 +3273,14 @@ void IDWeatherRender::updateDebris()
                 valid ? 1.f / shelter.mV[VZ] : 0.f);
     glUniform1i(uniforms[DEBRIS_SHELTER_VALID], valid ? 1 : 0);
     bindFogUnit(FOG_SHELTER_UNIT, map);
+    bindFogUnit(DEBRIS_CANOPY_UNIT, mCanopyValid ? mCanopy.getTexture() : 0);
+    bindFogUnit(DEBRIS_FLOOR_UNIT, mCanopyValid ? mFloor.getTexture() : 0);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, DEBRIS_POOL_BINDING, mDebrisBuffer);
     glDispatchCompute((mDebrisPool + DEBRIS_GROUP - 1) / DEBRIS_GROUP, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, DEBRIS_POOL_BINDING, 0);
+    bindFogUnit(DEBRIS_CANOPY_UNIT, 0);
+    bindFogUnit(DEBRIS_FLOOR_UNIT, 0);
     bindFogUnit(FOG_SHELTER_UNIT, idWeatherFogOn() ? map : 0);
     glUseProgram(LLGLSLShader::sCurBoundShader);
 
@@ -3301,7 +3411,6 @@ void IDWeatherRender::releaseDebris()
     mDebrisPool = 0;
     mDebrisKind = 0;
     mDebrisStepped = false;
-    mDebrisCanopy = false;
     mDebrisRegion = 0;
     mDebrisSteppedAt = -1.0;
 }
