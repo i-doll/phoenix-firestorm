@@ -306,12 +306,14 @@ void main()
     }
 
     vec2 px = id_wet_screen.zw * 3.0;
-    vec3 around_rgb = texelFetch(diffuseRect, idWetPixel(uv + vec2(px.x, px.y)), 0).rgb
-        + texelFetch(diffuseRect, idWetPixel(uv + vec2(-px.x, px.y)), 0).rgb
-        + texelFetch(diffuseRect, idWetPixel(uv + vec2(px.x, -px.y)), 0).rgb
-        + texelFetch(diffuseRect, idWetPixel(uv + vec2(-px.x, -px.y)), 0).rgb;
-    around_rgb *= 0.25;
-    float around = dot(pbr ? around_rgb : srgb_to_linear(around_rgb), ID_WET_LUM);
+    float around = 0.0;
+    for (int k = 0; k < 4; ++k)
+    {
+        vec2 corner = vec2((k & 1) == 0 ? px.x : -px.x, k < 2 ? px.y : -px.y);
+        vec3 c = texelFetch(diffuseRect, idWetPixel(uv + corner), 0).rgb;
+        around += dot(pbr ? c : srgb_to_linear(c), ID_WET_LUM);
+    }
+    around *= 0.25;
     float luma = dot(base, ID_WET_LUM);
     float crack = smoothstep(0.05, 0.3, (around - luma) / max(around, 1e-3));
     float patches = idWaterFxNoise(q * 0.35 + vec2(17.0, 3.0));

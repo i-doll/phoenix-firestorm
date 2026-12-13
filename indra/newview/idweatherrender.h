@@ -13,6 +13,9 @@
 #include "llsingleton.h"
 #include "llvertexbuffer.h"
 #include "v3dmath.h"
+#include "v3math.h"
+
+#include "glm/mat4x4.hpp"
 
 class LLGLSLShader;
 class LLPipeline;
@@ -66,6 +69,20 @@ private:
     void releaseShelter();
     void releaseWet();
     void releaseGround();
+
+    // The view's camera as the screen passes read it: the inverse projection for the depth buffer's convention
+    // (jittered: the depth is read before TAA's resolve), eye to agent space, the camera, and the corner of the
+    // world-fixed lattice the rain and the ground's patterns are laid from. False without a camera this frame.
+    struct ViewTerms
+    {
+        glm::mat4 mInvProj;
+        glm::mat4 mViewToAgent;
+        LLVector3 mCamAgent;
+        LLVector3d mCamGlobal;
+        LLVector3d mAnchorGlobal;
+        LLVector3 mAnchorAgent;
+    };
+    static bool viewTerms(ViewTerms& terms, bool jittered);
 
     // The uniforms and textures the near and the far rain share. jittered: the depth is read before TAA's resolve.
     void bindRainCommon(LLGLSLShader& shader, LLPipeline& pipe, bool jittered);

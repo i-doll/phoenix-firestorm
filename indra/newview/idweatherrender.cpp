@@ -826,6 +826,29 @@ bool IDWeatherRender::rainWanted() const
            gIDRainSplashProgram.isComplete();
 }
 
+bool IDWeatherRender::viewTerms(ViewTerms& terms, bool jittered)
+{
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    if (!camera)
+    {
+        return false;
+    }
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    FSFrameData::viewJitter(jitter_x, jitter_y);
+    const glm::mat4 depth_proj = FSReverseZ::depthProjection(camera->mProj);
+    terms.mInvProj = jittered ? glm::mat4(glm::inverse(FSFrameData::jittered(glm::dmat4(depth_proj), jitter_x, jitter_y)))
+                              : glm::inverse(depth_proj);
+    terms.mViewToAgent = glm::inverse(camera->mView);
+    terms.mCamAgent.set(terms.mViewToAgent[3][0], terms.mViewToAgent[3][1], terms.mViewToAgent[3][2]);
+    terms.mCamGlobal = gAgent.getPosGlobalFromAgent(terms.mCamAgent);
+    terms.mAnchorGlobal.set(floor(terms.mCamGlobal.mdV[VX] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
+                            floor(terms.mCamGlobal.mdV[VY] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
+                            floor(terms.mCamGlobal.mdV[VZ] / RAIN_LATTICE_Z) * RAIN_LATTICE_Z);
+    terms.mAnchorAgent = gAgent.getPosAgentFromGlobal(terms.mAnchorGlobal);
+    return true;
+}
+
 void IDWeatherRender::bindRainCommon(LLGLSLShader& shader, LLPipeline& pipe, bool jittered)
 {
     static LLStaticHashedString s_view("id_rain_view");
@@ -836,24 +859,15 @@ void IDWeatherRender::bindRainCommon(LLGLSLShader& shader, LLPipeline& pipe, boo
     static LLStaticHashedString s_water("id_rain_water");
     static LLStaticHashedString s_underwater("id_rain_underwater");
 
-    const FSFrameData::Camera& camera = *FSFrameData::viewCamera();
-    F32 jitter_x = 0.f;
-    F32 jitter_y = 0.f;
-    FSFrameData::viewJitter(jitter_x, jitter_y);
-    const glm::mat4& view = camera.mView;
-    const glm::mat4 depth_proj = FSReverseZ::depthProjection(camera.mProj);
-    const glm::mat4 inv_proj = jittered
-        ? glm::mat4(glm::inverse(FSFrameData::jittered(glm::dmat4(depth_proj), jitter_x, jitter_y)))
-        : glm::inverse(depth_proj);
-    const glm::mat4 view_to_agent = glm::inverse(view);
-    const LLVector3 cam_agent(view_to_agent[3][0], view_to_agent[3][1], view_to_agent[3][2]);
-
-    const LLVector3d cam_global = gAgent.getPosGlobalFromAgent(cam_agent);
-    const LLVector3d anchor_global(floor(cam_global.mdV[VX] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
-                                   floor(cam_global.mdV[VY] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
-                                   floor(cam_global.mdV[VZ] / RAIN_LATTICE_Z) * RAIN_LATTICE_Z);
-    const LLVector3 anchor_agent = gAgent.getPosAgentFromGlobal(anchor_global);
-    const LLVector3d cam_lattice = cam_global - anchor_global;
+    ViewTerms terms;
+    if (!viewTerms(terms, jittered))
+    {
+        return;
+    }
+    const glm::mat4& view = FSFrameData::viewCamera()->mView;
+    const glm::mat4& inv_proj = terms.mInvProj;
+    const LLVector3& anchor_agent = terms.mAnchorAgent;
+    const LLVector3d cam_lattice = terms.mCamGlobal - terms.mAnchorGlobal;
 
     const F32 clock = (F32)fmod(IDWeather::instance().rainClock(), RAIN_CLOCK_WRAP);
 
@@ -1339,9 +1353,9 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     static LLStaticHashedString s_tint("id_wet_tint");
     static LLCachedControl<bool> debug(gSavedSettings, "IDWeatherWetDebug", false);
 
-    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    ViewTerms terms;
     LLRenderTarget& gbuffer = pipe.mRT->deferredScreen;
-    if (!camera || !gbuffer.isComplete() || !gbuffer.getDepth() || gbuffer.getNumTextures() < 3 || pipe.mScreenTriangleVB.isNull() ||
+    if (!viewTerms(terms, true) || !gbuffer.isComplete() || !gbuffer.getDepth() || gbuffer.getNumTextures() < 3 || pipe.mScreenTriangleVB.isNull() ||
         LLRenderTarget::getCurrentBoundTarget() != &gbuffer)
     {
         return;
@@ -1377,17 +1391,6 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
                            (GLsizei)width, (GLsizei)height, 1);
     }
 
-    F32 jitter_x = 0.f;
-    F32 jitter_y = 0.f;
-    FSFrameData::viewJitter(jitter_x, jitter_y);
-    const glm::mat4 inv_proj(
-        glm::inverse(FSFrameData::jittered(glm::dmat4(FSReverseZ::depthProjection(camera->mProj)), jitter_x, jitter_y)));
-    const glm::mat4 view_to_agent = glm::inverse(camera->mView);
-    const LLVector3 cam_agent(view_to_agent[3][0], view_to_agent[3][1], view_to_agent[3][2]);
-    const LLVector3d cam_global = gAgent.getPosGlobalFromAgent(cam_agent);
-    const LLVector3 anchor = gAgent.getPosAgentFromGlobal(LLVector3d(floor(cam_global.mdV[VX] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
-                                                                     floor(cam_global.mdV[VY] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY, 0.0));
-
     const IDWeather& weather = IDWeather::instance();
     const IDWeatherSettings& settings = weather.inEffect();
     const IDRainLook& look = weather.rainLook();
@@ -1412,10 +1415,10 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     bindWet(shader);
     bindRainLook(shader);
     bindWetTime(shader);
-    shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(inv_proj));
-    shader.uniformMatrix4fv(s_view_to_agent, 1, GL_FALSE, glm::value_ptr(view_to_agent));
-    shader.uniform4f(s_cam, cam_agent.mV[VX], cam_agent.mV[VY], cam_agent.mV[VZ], LLEnvironment::instance().getWaterHeight());
-    shader.uniform2f(s_anchor, anchor.mV[VX], anchor.mV[VY]);
+    shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(terms.mInvProj));
+    shader.uniformMatrix4fv(s_view_to_agent, 1, GL_FALSE, glm::value_ptr(terms.mViewToAgent));
+    shader.uniform4f(s_cam, terms.mCamAgent.mV[VX], terms.mCamAgent.mV[VY], terms.mCamAgent.mV[VZ], LLEnvironment::instance().getWaterHeight());
+    shader.uniform2f(s_anchor, terms.mAnchorAgent.mV[VX], terms.mAnchorAgent.mV[VY]);
     shader.uniform4f(s_screen, (F32)width, (F32)height, 1.f / (F32)width, 1.f / (F32)height);
     shader.uniform4f(s_look, settings.mPuddles ? 1.f : 0.f, settings.mPuddleDistance, look.mThickness, debug ? 1.f : 0.f);
     shader.uniform4fv(s_tint, 1, look.mRainTint.mV);
