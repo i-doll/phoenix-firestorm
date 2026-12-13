@@ -41,6 +41,7 @@
 #include "llviewerregion.h"
 #include "llvoavatarself.h"
 #include "llprogressview.h"
+#include "idweather.h" // <ID:Weather/>
 #include "llcallbacklist.h"
 #include "llstartup.h"
 #include "llviewerparcelmgr.h"
@@ -735,7 +736,10 @@ void audio_update_wind(bool force_update)
         // mute wind when not flying
         // <FS:Ansarriel> FIRE-12819: Disable wind sounds while under water
         //if (gAgent.getFlying())
-        if (gAgent.getFlying() && isAgentAvatarValid() && !gAgentAvatarp->mBelowWater)
+        // <ID:Weather> The weather's wind is heard on foot too
+        //if (gAgent.getFlying() && isAgentAvatarValid() && !gAgentAvatarp->mBelowWater)
+        if ((gAgent.getFlying() || IDWeather::instance().windInEffect()) && isAgentAvatarValid() && !gAgentAvatarp->mBelowWater)
+        // </ID:Weather>
         // </FS:Ansariel>
         {
             // volume increases by volume_delta, up to no more than max_wind_volume
