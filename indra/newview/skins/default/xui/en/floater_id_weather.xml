@@ -205,7 +205,6 @@
          layout="topleft"
          left="10"
          name="falling_check"
-         tool_tip="Rain or snow falls as set below."
          top="176"
          width="120" />
         <combo_box
@@ -363,7 +362,6 @@
          min_val="0.3"
          name="fall_speed_slider"
          show_text="false"
-         tool_tip="How fast the flakes fall."
          top="346"
          width="350" />
         <text
@@ -388,7 +386,6 @@
          min_val="0"
          name="flutter_slider"
          show_text="false"
-         tool_tip="How far the flakes sway as they fall."
          top="372"
          width="350" />
         <text

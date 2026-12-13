@@ -337,6 +337,7 @@ void IDWeatherAudio::updateSky()
     }
     if (!gAgent.getRegion() || gAgent.getTeleportState() != LLAgent::TELEPORT_NONE)
     {
+        mHasSky = false;
         mMeasuring = false;
         return;
     }
@@ -549,6 +550,12 @@ bool IDWeatherAudio::registerRainSound(S32 voice)
     {
         return false;
     }
+    if (gAudiop && gAudiop->isCorruptSound(sound.mAsset))
+    {
+        LL_WARNS("IDWeather") << "rain sound corrupt: " << sound.mFile << LL_ENDL;
+        v.mBroken = true;
+        return false;
+    }
     if (LLFileSystem::getExists(sound.mAsset, LLAssetType::AT_SOUND))
     {
         return true;
@@ -674,7 +681,7 @@ void IDWeatherAudio::updateRain()
         }
         sounding[i] = v.mSource.notNull();
         v.mQuiet = gains[i] >= QUIET_GAIN ? 0.f : v.mQuiet + dt;
-        if (gains[i] >= QUIET_GAIN || (sounding[i] && v.mQuiet < QUIET_S))
+        if (!v.mBroken && (gains[i] >= QUIET_GAIN || (sounding[i] && v.mQuiet < QUIET_S)))
         {
             order[wanted++] = i;
         }

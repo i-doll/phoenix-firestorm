@@ -723,10 +723,7 @@ void IDWeather::update()
         look.mFlutter = llclamp(e.mFlutter, 0.f, 4.f);
         look.mShare = rainShare(e.mQuality);
         look.mQuality = static_cast<S32>(e.mQuality);
-        if (!mFrozen)
-        {
-            mRainClock += std::min(std::max(dt, 0.f), 0.25f);
-        }
+        mRainClock += std::min(std::max(dt, 0.f), 0.25f);
     }
 
     IDWeatherAudio::instance().update();

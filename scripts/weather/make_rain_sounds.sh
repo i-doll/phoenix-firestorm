@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Renders the rain loops the viewer's audio engine plays, from Aurora's recordings.
+# If an output file changes, change its fixed UUID in indra/newview/idweatheraudio.cpp too: caches keep the old copy under the old UUID.
 # Usage: make_rain_sounds.sh [aurora-rain-assets-dir]
 set -euo pipefail
 
