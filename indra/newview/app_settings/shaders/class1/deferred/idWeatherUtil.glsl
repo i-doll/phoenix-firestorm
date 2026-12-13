@@ -396,3 +396,30 @@ vec3 idRainDull(vec3 c, float amount)
     }
     return mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), amount);
 }
+
+// Open water: xy the rain's tilt of the wave normal, z how much the reflection dulls, w the splash mist
+vec4 idRainOnWater(vec3 agent, vec2 pattern_xy, float dist, float footprint, float view_up)
+{
+    float heavy = id_wet_time.y;
+    if (heavy <= 0.0)
+    {
+        return vec4(0.0);
+    }
+    float far = 1.0 - smoothstep(120.0, 200.0, dist);
+    if (far <= 0.0)
+    {
+        return vec4(0.0);
+    }
+    float open = far;
+    if (dist < 60.0)
+    {
+        open *= mix(1.0 - idRainShelteredSlanted(agent + vec3(0.0, 0.0, 0.1)), 1.0, smoothstep(45.0, 60.0, dist));
+    }
+    float reach = 1.0 - smoothstep(30.0, 45.0, dist);
+    vec2 slope = vec2(0.0);
+    if (reach > 0.0)
+    {
+        slope = idRainWaterChurn(pattern_xy, id_wet_time.x, heavy, footprint) * (0.35 * sqrt(heavy) * reach * open);
+    }
+    return vec4(slope, smoothstep(0.35, 1.0, heavy) * open, idRainSplashMist(heavy, view_up) * open);
+}

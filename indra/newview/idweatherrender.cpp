@@ -1442,6 +1442,26 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     }
 }
 
+bool IDWeatherRender::bindWaterRain(LLGLSLShader& shader)
+{
+    static LLStaticHashedString s_time("id_wet_time");
+    static LLStaticHashedString s_anchor("id_wet_anchor");
+
+    const IDWeather& weather = IDWeather::instance();
+    const IDRainLook& look = weather.rainLook();
+    ViewTerms terms;
+    if (gIDHeadless || !weather.inEffect().mEnabled || look.mSnowing || look.mRain <= 0.f || !viewTerms(terms, false))
+    {
+        shader.uniform4f(s_time, 0.f, 0.f, 0.f, 0.f);
+        return false;
+    }
+    bindWetTime(shader);
+    bindRainLook(shader);
+    shader.uniform2f(s_anchor, terms.mAnchorAgent.mV[VX], terms.mAnchorAgent.mV[VY]);
+    bindShelter(shader);
+    return true;
+}
+
 void IDWeatherRender::releaseWetSurfaces()
 {
     for (LLRenderTarget& copy : mWetGBuffer)

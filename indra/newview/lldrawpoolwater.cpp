@@ -52,6 +52,7 @@
 #include "llsettingswater.h"
 #include "fsrender/environment/fswaterripples.h" // <FS:Trish/> FSRenderWaterRipples
 #include "fsrender/environment/fsshoreswells.h" // <FS:Trish/> FSRenderShoreSwells
+#include "idweatherrender.h" // <ID:Weather/>
 
 bool LLDrawPoolWater::sSkipScreenCopy = false;
 bool LLDrawPoolWater::sNeedsReflectionUpdate = true;
@@ -556,6 +557,7 @@ void LLDrawPoolWater::renderPostDeferred(S32 pass)
     static LLStaticHashedString s_snell_window("fs_snell_window");
     shader->uniform1f(s_snell_window, llclamp((F32)fs_snell_window, 0.f, 1.f));
     // </FS:Trish>
+    const bool id_water_rain = shader == &gWaterProgram && IDWeatherRender::instance().bindWaterRain(*shader); // <ID:Weather/>
 
     LLGLDisable cullface(GL_CULL_FACE);
 
@@ -586,6 +588,12 @@ void LLDrawPoolWater::renderPostDeferred(S32 pass)
         gGL.getTexUnit(fs_swell_unit)->unbind(LLTexUnit::TT_TEXTURE);
     }
     // </FS:Trish>
+    // <ID:Weather>
+    if (id_water_rain)
+    {
+        shader->unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+    }
+    // </ID:Weather>
     gPipeline.unbindDeferredShader(*shader);
 
     gGL.setColorMask(true, false);
@@ -688,11 +696,18 @@ void LLDrawPoolWater::renderSSR()
     gSSRWaterProgram.uniform3fv(LLViewerShaderMgr::LIGHTNORM, 1, rotated_light_direction.mV);
     gSSRWaterProgram.uniform3fv(LLShaderMgr::WL_CAMPOSLOCAL, 1, LLViewerCamera::getInstance()->getOrigin().mV);
     FSWaterPPR::bindForWater(gSSRWaterProgram); // <FS:Trish/> FSRenderWaterPPR: its table, or off
+    const bool id_water_rain = IDWeatherRender::instance().bindWaterRain(gSSRWaterProgram); // <ID:Weather/>
 
     LLGLDisable cullface(GL_CULL_FACE);
 
     pushWaterPlanes(0);
 
+    // <ID:Weather>
+    if (id_water_rain)
+    {
+        gSSRWaterProgram.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+    }
+    // </ID:Weather>
     gPipeline.unbindDeferredShader(gSSRWaterProgram);
 }
 // </FS:Trish>

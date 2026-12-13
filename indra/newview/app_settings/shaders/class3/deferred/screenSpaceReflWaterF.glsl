@@ -46,6 +46,12 @@ float tapScreenSpaceReflection(int totalSamples, vec2 tc, vec3 viewPos, vec3 n, 
 
 uniform sampler2D sceneMap;
 
+// <ID:Weather> Rain rings (idWeatherUtil.glsl)
+vec4 idRainOnWater(vec3 agent, vec2 pattern_xy, float dist, float footprint, float view_up);
+uniform vec3 eyeVec;
+uniform vec2 id_wet_anchor;
+// </ID:Weather>
+
 // <FS:Trish> FSRenderWaterPPR (fswaterppr.cpp, fsWaterPPRC.glsl): pixel-projected reflections, after Cichocki,
 // "Optimized pixel-projected reflections for planar reflectors" (SIGGRAPH 2017 Advances). A table built this
 // frame names, for every pixel of the staged scene, the staged pixel it sees mirrored in the water plane, so the
@@ -218,6 +224,10 @@ void main()
     vec3 wave3 = BlendNormal(wave3_a, wave3_b);
 
     vec3 wavef = (wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5;
+    // <ID:Weather>
+    wavef.xy += idRainOnWater(view.xyz + eyeVec, view.xy + (eyeVec.xy - id_wet_anchor), length(view.xyz),
+                              max(length(dFdx(view.xy)), length(dFdy(view.xy))), normalize(view.xyz).z).xy;
+    // </ID:Weather>
 
     // Same IBL normal computation as waterF.glsl
     vec3 wave_ibl = wavef * normScale;

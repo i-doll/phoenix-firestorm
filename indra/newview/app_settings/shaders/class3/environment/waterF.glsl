@@ -174,6 +174,13 @@ vec3 idWaterClouds(vec3 color, vec3 fb, float fb_weight, vec3 pos, vec3 additive
 #endif
 // </ID:VolumetricClouds>
 
+// <ID:Weather> Rain rings and splash mist (idWeatherUtil.glsl)
+vec4 idRainOnWater(vec3 agent, vec2 pattern_xy, float dist, float footprint, float view_up);
+vec3 idRainDull(vec3 c, float amount);
+uniform vec3 eyeVec;
+uniform vec2 id_wet_anchor;
+// </ID:Weather>
+
 void generateWaveNormals(out vec3 wave1, out vec3 wave2, out vec3 wave3)
 {
     // Generate all of our wave normals.
@@ -276,6 +283,12 @@ void main()
     wavef.xy -= fs_swell_slope * wavef.z;
 #endif
     // </FS:Trish>
+
+    // <ID:Weather> The footprint is a derivative, so this runs before any early return
+    vec4 id_rain = idRainOnWater(view.xyz + eyeVec, view.xy + (eyeVec.xy - id_wet_anchor), length(view.xyz),
+                                 max(length(dFdx(view.xy)), length(dFdy(view.xy))), normalize(view.xyz).z);
+    wavef.xy += id_rain.xy;
+    // </ID:Weather>
 
     // <FS:Trish> Detailed foam: the pixel's size on the water, taken here before any early return
     // since it is a derivative, and the tilt of the waves and ripples, which the foam rides
@@ -430,6 +443,7 @@ void main()
 #elif WATER_MINIMAL_PLUS
     sampleReflectionProbes(irradiance, radiance, distort2, pos.xyz, wave_ibl.xyz, gloss, false, amblit);
 #endif
+    radiance = idRainDull(radiance, id_rain.z * 0.3); // <ID:Weather/>
 
     vec3 diffuseColor = vec3(0);
     vec3 specularColor = vec3(0);
@@ -566,6 +580,8 @@ void main()
         // </FS:Trish>
     }
 #endif
+
+    color = idRainDull(color, id_rain.w); // <ID:Weather/>
 
     // <ID:VolumetricClouds>
 #ifdef ID_VOLUMETRIC_CLOUDS

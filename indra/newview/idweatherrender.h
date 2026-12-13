@@ -62,6 +62,10 @@ public:
     void renderWetSurfaces(LLPipeline& pipe);
     void releaseWetSurfaces();
 
+    // Raindrop rings and splash mist on open water, for the water and its screen-space reflection. Without rain
+    // falling it still sets the liquid amount, to 0, which turns them off. True when it bound the shelter map.
+    bool bindWaterRain(LLGLSLShader& shader);
+
 private:
     bool wetWanted() const;
     bool groundWanted(F64 now) const;

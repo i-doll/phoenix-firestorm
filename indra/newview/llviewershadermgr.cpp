@@ -2030,6 +2030,8 @@ bool LLViewerShaderMgr::loadShadersWater()
         }
         // </FS:Trish>
 
+        gWaterProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER)); // <ID:Weather/>
+
         gWaterProgram.mShaderGroup = LLGLSLShader::SG_WATER;
         gWaterProgram.mShaderLevel = mShaderLevel[SHADER_WATER];
         success = gWaterProgram.createShader();
@@ -5295,6 +5297,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
             gSSRWaterProgram.mShaderFiles.clear();
             gSSRWaterProgram.mShaderFiles.push_back(make_pair("environment/waterV.glsl", GL_VERTEX_SHADER));
             gSSRWaterProgram.mShaderFiles.push_back(make_pair("deferred/screenSpaceReflWaterF.glsl", GL_FRAGMENT_SHADER));
+            gSSRWaterProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER)); // <ID:Weather/>
             gSSRWaterProgram.mFeatures.calculatesAtmospherics  = true;
             gSSRWaterProgram.mFeatures.hasAtmospherics         = true;
             gSSRWaterProgram.mFeatures.hasScreenSpaceReflections = true;
