@@ -1043,6 +1043,7 @@ void IDWeatherRender::updateShelter()
         reason = hash == mHash ? "debris canopy wanted" : "geometry changed";
     }
 
+    mCanopyValid = false;
     if (!mMap.isComplete() || (S32)mMap.getWidth() != res)
     {
         if (mFailedAt >= 0.0 && now - mFailedAt < FAILED_RETRY_SECONDS && now >= mFailedAt)
@@ -1064,7 +1065,6 @@ void IDWeatherRender::updateShelter()
     }
 
     drawMap(mMap, gIDShelterProgram, draws, corner, size, corner.mV[VZ], LLColor4(NOTHING, NOTHING, NOTHING, NOTHING));
-    mCanopyValid = false;
     if (canopy && allocateCanopy(now))
     {
         drawCanopyMaps(mCanopy, mFloor, draws, corner, size, corner.mV[VZ]);
