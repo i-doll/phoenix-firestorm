@@ -162,6 +162,7 @@
 // </FS:Trish>
 #include "fsrender/core/fsrenderlifecycle.h" // <FS:Trish/> render-architecture
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
+#include "idweatherrender.h" // <ID:Weather/>
 #include "fsrender/budget/fsvrampaging.h" // <FS:Trish/> FSVRAMSupersampleGuard
 
 
@@ -1888,6 +1889,12 @@ void LLPipeline::releaseGLBuffers()
         IDVolumetricClouds::instance().release();
     }
     // </ID:VolumetricClouds>
+    // <ID:Weather>
+    if (IDWeatherRender::instanceExists())
+    {
+        IDWeatherRender::instance().release();
+    }
+    // </ID:Weather>
 }
 
 void LLPipeline::releaseLUTBuffers()

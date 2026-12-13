@@ -277,6 +277,10 @@ LLGLSLShader            gIDCloudsFroxelProgram;
 LLGLSLShader            gIDCloudsFroxelAccumProgram;
 LLGLSLShader            gIDCloudLightCacheProgram;
 // </ID:VolumetricClouds>
+// <ID:Weather>
+LLGLSLShader            gIDShelterProgram;
+LLGLSLShader            gIDShelterDebugProgram;
+// </ID:Weather>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
 LLGLSLShader            gFSGTAOHalfProgram; // <FS:Trish/> Half-resolution GTAO
@@ -1861,6 +1865,7 @@ std::string LLViewerShaderMgr::loadBasicShaders()
     }
     // </FS:Trish>
     index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/idCloudUtil.glsl",                     1) ); // <ID:VolumetricClouds/>
+    index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/idWeatherUtil.glsl",                   1) ); // <ID:Weather/>
     index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/aoUtil.glsl",                          1) );
     index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/pbrterrainUtilF.glsl",                 1) );
     index_channels.push_back(-1);    shaders.push_back( make_pair( "deferred/tonemapUtilF.glsl",                    1) );
@@ -2358,6 +2363,10 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDCloudsFroxelAccumProgram.unload();
         gIDCloudLightCacheProgram.unload();
         // </ID:VolumetricClouds>
+        // <ID:Weather>
+        gIDShelterProgram.unload();
+        gIDShelterDebugProgram.unload();
+        // </ID:Weather>
 
         for (auto i = 0; i < 4; ++i)
         {
@@ -4693,6 +4702,36 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         }
     }
     // </ID:VolumetricClouds>
+
+    // <ID:Weather> Optional: without them nothing counts as sheltered and the debug view stays off.
+    if (success)
+    {
+        gIDShelterProgram.mName = "deferred/idShelterF.glsl";
+        gIDShelterProgram.mShaderFiles.clear();
+        gIDShelterProgram.clearPermutations();
+        gIDShelterProgram.mShaderFiles.push_back(make_pair("deferred/idShelterV.glsl", GL_VERTEX_SHADER));
+        gIDShelterProgram.mShaderFiles.push_back(make_pair("deferred/idShelterF.glsl", GL_FRAGMENT_SHADER));
+        gIDShelterProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDShelterProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDShelterProgram.mName << " failed to build, weather ignores cover" << LL_ENDL;
+            gIDShelterProgram.unload();
+        }
+
+        gIDShelterDebugProgram.mName = "deferred/idShelterDebugF.glsl";
+        gIDShelterDebugProgram.mShaderFiles.clear();
+        gIDShelterDebugProgram.clearPermutations();
+        gIDShelterDebugProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDShelterDebugProgram.mShaderFiles.push_back(make_pair("deferred/idShelterDebugF.glsl", GL_FRAGMENT_SHADER));
+        gIDShelterDebugProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDShelterDebugProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDShelterDebugProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDShelterDebugProgram.mName << " failed to build, the shelter debug view stays off" << LL_ENDL;
+            gIDShelterDebugProgram.unload();
+        }
+    }
+    // </ID:Weather>
 
     if (success && gGLManager.mGLVersion > 3.9f)
     {

@@ -320,6 +320,10 @@ extern LLGLSLShader         gIDCloudsFroxelProgram;
 extern LLGLSLShader         gIDCloudsFroxelAccumProgram;
 extern LLGLSLShader         gIDCloudLightCacheProgram;
 // </ID:VolumetricClouds>
+// <ID:Weather>
+extern LLGLSLShader         gIDShelterProgram;
+extern LLGLSLShader         gIDShelterDebugProgram;
+// </ID:Weather>
 extern LLGLSLShader         gExposureProgram;
 extern LLGLSLShader         gExposureProgramNoFade;
 extern LLGLSLShader         gLuminanceProgram;

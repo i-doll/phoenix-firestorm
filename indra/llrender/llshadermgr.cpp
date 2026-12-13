@@ -2200,6 +2200,7 @@ void LLShaderMgr::initAttribsAndUniforms()
     mReservedUniforms.push_back("idCloudLightCache");
     mReservedUniforms.push_back("idCloudNoiseCurl");
     // </ID:VolumetricClouds>
+    mReservedUniforms.push_back("id_shelter_map"); // <ID:Weather/>
 
     llassert(mReservedUniforms.size() == END_RESERVED_UNIFORMS);
 

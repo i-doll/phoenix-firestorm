@@ -424,6 +424,7 @@ public:
         ID_CLOUD_LIGHT_CACHE,               //  "idCloudLightCache"
         ID_CLOUD_NOISE_CURL,                //  "idCloudNoiseCurl"
         // </ID:VolumetricClouds>
+        ID_SHELTER_MAP,                     //  "id_shelter_map" <ID:Weather/>
 
         END_RESERVED_UNIFORMS
     } eGLSLReservedUniforms;
