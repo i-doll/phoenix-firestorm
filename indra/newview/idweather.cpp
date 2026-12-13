@@ -445,6 +445,10 @@ IDWeatherSettings fromLLSD(const LLSD& sd)
 std::vector<std::string> IDWeatherPresets::list()
 {
     std::vector<std::string> names;
+    if (!LLFile::isdir(presetDir()))
+    {
+        return names;
+    }
     LLDirIterator iter(presetDir(), "*.xml");
     std::string file;
     while (iter.next(file))
@@ -615,8 +619,14 @@ void IDWeather::setSettings(const IDWeatherSettings& s)
     }
     mSettings = s;
     gSavedSettings.setLLSD("IDWeatherState", toLLSD(s));
+    refreshInEffect();
     syncEnabledSetting();
     mChanged();
+}
+
+void IDWeather::refreshInEffect()
+{
+    mInEffect = idWeatherInEffect(mFrozen ? mFrozenSettings : mSettings);
 }
 
 void IDWeather::syncEnabledSetting()
@@ -644,12 +654,14 @@ void IDWeather::update()
     const bool editable_now = editable();
     if (!editable_now && !mFrozen)
     {
-        mInEffect = mSettings;
+        mFrozenSettings = mSettings;
         mFrozen = true;
+        refreshInEffect();
     }
     else if (editable_now && mFrozen)
     {
         mFrozen = false;
+        refreshInEffect();
     }
 
     if (!windInEffect())
@@ -679,9 +691,10 @@ void IDWeather::initSingleton()
     {
         LL_WARNS("Weather") << "weather state: defaults (unreadable)" << LL_ENDL;
     }
-    mInEffect = mSettings;
+    mSettings.mEnabled = gSavedSettings.getBOOL("IDWeatherEnabled");
+    gSavedSettings.setLLSD("IDWeatherState", toLLSD(mSettings));
+    refreshInEffect();
 
-    syncEnabledSetting();
     mEnabledConnection = gSavedSettings.getControl("IDWeatherEnabled")->getCommitSignal()->connect(
         [this](LLControlVariable*, const LLSD& value, const LLSD&)
         {

@@ -203,8 +203,10 @@
 #include "idfloaterwornitems.h"
 // <ID:VolumetricClouds>
 #include "idfloatervolumetricclouds.h"
-#include "idfloaterweather.h"
 // </ID:VolumetricClouds>
+// <ID:Weather>
+#include "idfloaterweather.h"
+// </ID:Weather>
 #include "floatermedialists.h"
 #include "fsareasearch.h"
 #include "fsfloateraddtocontactset.h"

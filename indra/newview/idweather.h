@@ -120,7 +120,7 @@ class IDWeather : public LLSingleton<IDWeather>
 
 public:
     const IDWeatherSettings& settings() const { return mSettings; }
-    const IDWeatherSettings& inEffect() const { return mFrozen ? mInEffect : mSettings; }
+    const IDWeatherSettings& inEffect() const { return mInEffect; }
     void setSettings(const IDWeatherSettings& s);
     bool editable() const;
     void update();
@@ -132,10 +132,12 @@ public:
 
 private:
     void syncEnabledSetting();
+    void refreshInEffect();
 
     boost::signals2::scoped_connection mEnabledConnection;
     bool mSyncingEnabled = false;
     IDWeatherSettings mSettings;
+    IDWeatherSettings mFrozenSettings;
     IDWeatherSettings mInEffect;
     bool mFrozen = false;
     IDWeatherWind mWind;
