@@ -136,6 +136,12 @@ private:
     LLCheckBoxCtrl*     mFogFollowSkyCheck = nullptr;
     LLColorSwatchCtrl*  mFogColourSwatch = nullptr;
     LLCheckBoxCtrl*     mFogFollowsFallCheck = nullptr;
+    LLCheckBoxCtrl*     mDebrisCheck = nullptr;
+    LLComboBox*         mDebrisKindCombo = nullptr;
+    LLSliderCtrl*       mDebrisDensitySlider = nullptr;
+    LLTextBox*          mDebrisDensityWord = nullptr;
+    LLCheckBoxCtrl*     mDebrisStreamCheck = nullptr;
+    LLCheckBoxCtrl*     mTumbleweedsCheck = nullptr;
     LLPanel*            mWeatherPanel = nullptr;
 
     struct WindRow

@@ -67,7 +67,9 @@ namespace
                                       "aurora_direction_word", "aurora_height_slider", "aurora_height_word", "aurora_colours_label", "aurora_colours_combo", "aurora_note",
                                       "fog_label", "fog_check", "fog_tier_label", "fog_tier_combo", "fog_density_slider", "fog_density_word",
                                       "fog_height_slider", "fog_height_word", "fog_drift_slider", "fog_drift_word", "fog_glow_slider", "fog_glow_word",
-                                      "fog_from_sky_check", "fog_follow_sky_check", "fog_colour_swatch", "fog_follows_fall_check" };
+                                      "fog_from_sky_check", "fog_follow_sky_check", "fog_colour_swatch", "fog_follows_fall_check",
+                                      "debris_label", "debris_check", "debris_kind_label", "debris_kind_combo", "debris_density_slider",
+                                      "debris_density_word", "debris_stream_check", "tumbleweeds_check" };
 
     F32 snapDirection(F32 degrees)
     {
@@ -156,6 +158,12 @@ bool IDFloaterWeather::postBuild()
     mFogFollowSkyCheck = getChild<LLCheckBoxCtrl>("fog_follow_sky_check");
     mFogColourSwatch = getChild<LLColorSwatchCtrl>("fog_colour_swatch");
     mFogFollowsFallCheck = getChild<LLCheckBoxCtrl>("fog_follows_fall_check");
+    mDebrisCheck = getChild<LLCheckBoxCtrl>("debris_check");
+    mDebrisKindCombo = getChild<LLComboBox>("debris_kind_combo");
+    mDebrisDensitySlider = getChild<LLSliderCtrl>("debris_density_slider");
+    mDebrisDensityWord = getChild<LLTextBox>("debris_density_word");
+    mDebrisStreamCheck = getChild<LLCheckBoxCtrl>("debris_stream_check");
+    mTumbleweedsCheck = getChild<LLCheckBoxCtrl>("tumbleweeds_check");
     mWeatherPanel = getChild<LLPanel>("weather_panel");
 
     mPanelHeight = mWeatherPanel->getRect().getHeight();
@@ -361,6 +369,31 @@ bool IDFloaterWeather::postBuild()
         edit([on](IDWeatherSettings& s) { s.mFogFollowsFall = on; });
     });
 
+    mDebrisCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mDebrisCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mDebrisOn = on; });
+    });
+    mDebrisKindCombo->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const S32 index = llclamp(mDebrisKindCombo->getCurrentIndex(), 0, 4);
+        edit([index](IDWeatherSettings& s) { s.mDebrisKind = static_cast<IDDebrisKind>(index); });
+    });
+    mDebrisDensitySlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(llclamp(mDebrisDensitySlider->getValueF32(), 0.f, 1.f), &IDWeatherSettings::mDebrisDensity);
+    });
+    mDebrisStreamCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mDebrisStreamCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mDebrisStream = on; });
+    });
+    mTumbleweedsCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mTumbleweedsCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mTumbleweeds = on; });
+    });
+
     mStateConnection = IDWeather::instance().mChanged.connect([this]() { refreshFromState(); });
 
     refreshSaved();
@@ -496,6 +529,13 @@ void IDFloaterWeather::refreshFromState()
     mFogColourSwatch->set(LLColor4(s.mFogColour, 1.f));
     mFogFollowsFallCheck->setValue(s.mFogFollowsFall);
 
+    mDebrisCheck->setValue(s.mDebrisOn);
+    mDebrisKindCombo->setCurrentByIndex(static_cast<S32>(s.mDebrisKind));
+    mDebrisDensitySlider->setValue(s.mDebrisDensity);
+    mDebrisDensityWord->setText(llformat("%d %%", static_cast<S32>(std::lround(s.mDebrisDensity * 100.f))));
+    mDebrisStreamCheck->setValue(s.mDebrisStream);
+    mTumbleweedsCheck->setValue(s.mTumbleweeds);
+
     mSnowSizeSlider->setVisible(mSnowing);
     mSnowSizeWord->setVisible(mSnowing);
     mThicknessSlider->setVisible(!mSnowing);
@@ -575,6 +615,12 @@ void IDFloaterWeather::updateEnabled()
         ctrl->setEnabled(fog);
     }
     mFogColourSwatch->setEnabled(fog && !s.mFogFollowSky);
+    mDebrisCheck->setEnabled(editable && s.mEnabled);
+    const bool debris = editable && s.mEnabled && s.mDebrisOn;
+    mDebrisKindCombo->setEnabled(debris);
+    mDebrisDensitySlider->setEnabled(debris);
+    mDebrisStreamCheck->setEnabled(debris && s.mDebrisKind == IDDebrisKind::Leaves);
+    mTumbleweedsCheck->setEnabled(editable && s.mEnabled);
 }
 
 void IDFloaterWeather::layoutGround()
