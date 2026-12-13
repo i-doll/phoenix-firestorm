@@ -160,6 +160,12 @@ void LLControlAvatar::matchVolumeTransform()
 {
     if (mRootVolp)
     {
+        // <ID> With RenderDelayCreation an attachment's drawable can still be pending; the next drawable or avatar update matches it.
+        if (mRootVolp->isAttachment() && mRootVolp->mDrawable.isNull())
+        {
+            return;
+        }
+        // </ID>
         LLVector3 new_pos_fixup;
         F32 new_scale_fixup;
         if (mRegionChanged)
@@ -181,6 +187,12 @@ void LLControlAvatar::matchVolumeTransform()
             if (attached_av)
             {
                 LLViewerJointAttachment *attach = attached_av->getTargetAttachmentPoint(mRootVolp);
+                // <ID>
+                if (!attach)
+                {
+                    return;
+                }
+                // </ID>
                 if (getRegion() && !isDead())
                 {
                     setPositionAgent(mRootVolp->getRenderPosition());
