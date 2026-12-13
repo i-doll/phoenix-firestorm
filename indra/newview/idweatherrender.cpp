@@ -11,9 +11,11 @@
 
 #include "fsrender/core/fsframedata.h"
 #include "fsrender/core/fsframehooks.h"
+#include "fsrender/core/fsshaderutil.h"
 #include "fsrender/environment/fsaerialperspective.h"
 #include "fsrender/environment/fsfoginterior.h"
 #include "fsrender/post/fsfsr.h"
+#include "fsglstream.h"
 #include "fsreversez.h"
 #include "idheadless.h"
 #include "idweather.h"
@@ -578,11 +580,17 @@ namespace
     // Raw units outside LLRender's, bound once a frame: idWeatherFogF.glsl's layout bindings
     constexpr GLuint FOG_GROUND_UNIT = 53;
     constexpr GLuint FOG_SHELTER_UNIT = 55;
+    constexpr GLuint FOG_NOISE_UNIT = 50;
+    // The volume's noise (AV fog.rs NOISE_SIZE, NOISE_STRENGTH): made by idWeatherFogNoiseC.glsl in groups of 4^3
+    constexpr GLsizei FOG_NOISE_SIZE = 64;
+    constexpr GLsizei FOG_NOISE_LEVELS = 7;
+    constexpr GLuint FOG_NOISE_GROUP = 4;
+    constexpr F32 FOG_NOISE_STRENGTH = 0.85f;
 
-    void bindFogUnit(GLuint unit, GLuint name)
+    void bindFogUnit(GLuint unit, GLuint name, GLenum target = GL_TEXTURE_2D)
     {
         glActiveTexture(GL_TEXTURE0 + unit);
-        glBindTexture(GL_TEXTURE_2D, name);
+        glBindTexture(target, name);
         glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
     }
 
@@ -616,7 +624,11 @@ namespace
 
     // After the northern lights, before the shadows and everything that draws the fog
     FSFrameHooks::Registration sFogGround(FSFramePoint::BeforeShadows, 10, "ID Weather Fog Ground", FTM_ID_WEATHER_FOG_GROUND,
-                                          [](FSFrameHookContext&) { IDWeatherRender::instance().updateFogGround(); }, &fog_ground_active,
+                                          [](FSFrameHookContext&)
+                                          {
+                                              IDWeatherRender::instance().updateFogGround();
+                                              IDWeatherRender::instance().updateFogNoise();
+                                          }, &fog_ground_active,
                                           true);
 
     // The trail map: 2048 texels over the footprints' reach, its corner snapped to 32 texels
@@ -2381,7 +2393,7 @@ bool IDWeatherRender::fogGroundActive()
     {
         return true;
     }
-    if (mFogGroundTex || mFogGroundValid)
+    if (mFogGroundTex || mFogGroundValid || mFogNoiseTex)
     {
         releaseFogGround();
     }
@@ -2478,6 +2490,67 @@ void IDWeatherRender::updateFogGround()
     bindFogUnit(FOG_SHELTER_UNIT, mValid && mMap.isComplete() ? mMap.getTexture() : 0);
 }
 
+void IDWeatherRender::updateFogNoise()
+{
+    if (!mFogNoiseTex && !mFogNoiseFailed && idWeatherFogWantsVolume())
+    {
+        mFogNoiseFailed = true;
+        const std::string body = FSShaderUtil::readShaderFile("deferred", "idWeatherFogNoiseC.glsl", "Weather fog");
+        if (body.empty() || !glDispatchCompute || !glBindImageTexture || !glTexStorage3D)
+        {
+            return;
+        }
+        FSGLStream::DirectScope direct;
+        const GLuint program = FSShaderUtil::buildComputeProgram("#version 430 core\n" + body, "Weather fog", "the noise",
+                                                                 "the fog has no wisps");
+        if (!program)
+        {
+            return;
+        }
+
+        GLuint textures[2] = { 0, 0 };
+        glGenTextures(2, textures);
+        const GLuint noise = textures[0];
+        const GLuint range = textures[1];
+        const GLuint lowest_highest[2] = { 0xffffffffu, 0u };
+        glActiveTexture(GL_TEXTURE0 + FOG_NOISE_UNIT);
+        glBindTexture(GL_TEXTURE_3D, noise);
+        glTexStorage3D(GL_TEXTURE_3D, FOG_NOISE_LEVELS, GL_R8, FOG_NOISE_SIZE, FOG_NOISE_SIZE, FOG_NOISE_SIZE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, range);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32UI, 2, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 2, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, lowest_highest);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        const GLuint groups = FOG_NOISE_SIZE / FOG_NOISE_GROUP;
+        const GLint pass = glGetUniformLocation(program, "id_fog_noise_pass");
+        glUseProgram(program);
+        glBindImageTexture(0, range, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+        glBindImageTexture(1, noise, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R8);
+        glUniform1i(pass, 0);
+        glDispatchCompute(groups, groups, groups);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        glUniform1i(pass, 1);
+        glDispatchCompute(groups, groups, groups);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+        glBindImageTexture(1, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
+        glUseProgram(LLGLSLShader::sCurBoundShader);
+        glDeleteProgram(program);
+        glGenerateMipmap(GL_TEXTURE_3D);
+        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
+        LLImageGL::deleteTextures(1, &range);
+
+        mFogNoiseTex = noise;
+        mFogNoiseFailed = false;
+    }
+    bindFogUnit(FOG_NOISE_UNIT, mFogNoiseTex, GL_TEXTURE_3D);
+}
+
 F32 IDWeatherRender::fogGroundAt(const LLVector3& agent, F32 water) const
 {
     const S32 n = FOG_GROUND_RES;
@@ -2526,6 +2599,12 @@ void IDWeatherRender::releaseFogGround()
 {
     bindFogUnit(FOG_GROUND_UNIT, 0);
     bindFogUnit(FOG_SHELTER_UNIT, 0);
+    bindFogUnit(FOG_NOISE_UNIT, 0, GL_TEXTURE_3D);
+    if (mFogNoiseTex)
+    {
+        LLImageGL::deleteTextures(1, &mFogNoiseTex);
+        mFogNoiseTex = 0;
+    }
     if (mFogGroundTex)
     {
         LLImageGL::deleteTextures(1, &mFogGroundTex);
@@ -2549,8 +2628,11 @@ bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
     static LLStaticHashedString s_axes_z("id_fog_axes_z");
     static LLStaticHashedString s_ground_rect("id_fog_ground_rect");
     static LLStaticHashedString s_shelter_rect("id_fog_shelter_rect");
+    static LLStaticHashedString s_noise_map("id_fog_noise_map");
+    static LLStaticHashedString s_noise("id_fog_noise");
     shader->uniform1i(s_ground_map, (GLint)FOG_GROUND_UNIT);
     shader->uniform1i(s_shelter_map, (GLint)FOG_SHELTER_UNIT);
+    shader->uniform1i(s_noise_map, (GLint)FOG_NOISE_UNIT);
     if (!idWeatherFogOn())
     {
         shader->uniform4f(s_view, 0.f, 0.f, 0.f, 0.f);
@@ -2590,6 +2672,8 @@ bool idWeatherFogUploadHeightFog(LLGLSLShader* shader)
         IDWeatherRender::instance().fogRects(ground, shelter);
         shader->uniform4f(s_ground_rect, ground.mV[VX], ground.mV[VY], ground.mV[VZ], environment.getWaterHeight());
         shader->uniform4f(s_shelter_rect, shelter.mV[VX], shelter.mV[VY], shelter.mV[VZ], 0.f);
+        shader->uniform4f(s_noise, look.mNoise.mV[VX], look.mNoise.mV[VY], look.mNoise.mV[VZ],
+                          IDWeatherRender::instance().fogNoiseReady() ? FOG_NOISE_STRENGTH : 0.f);
     }
     return true;
 }

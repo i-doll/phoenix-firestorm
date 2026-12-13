@@ -80,6 +80,8 @@ vec3 srgb_to_linear(vec3 col);
 // <ID:Weather>
 #ifdef ID_WEATHER_FOG
 float idWeatherFogOpacity(vec3 view_dir, float dist, float h0, float rise, bool sky, float plain, out float cover); // idWeatherFogF.glsl
+float idWeatherFogStretch(vec3 view_dir, float start, float dist, float h0, float rise, bool sky);
+uniform vec4 id_fog_view;
 #endif
 // </ID:Weather>
 
@@ -247,6 +249,12 @@ uniform vec4 fs_vfog;       // 1 while the grid applies, its range (view depth, 
 uniform vec4 fs_vfog_grid;  // columns, rows, slices, 1 / slices
 uniform vec4 fs_vfog_proj;  // the main camera's projection: P[0][0], P[1][1], P[2][0], P[2][1]
 
+// <ID:Weather>
+#ifdef ID_WEATHER_FOG
+float id_fog_grid_opacity = 0.0;    // the grid's own opacity where fsVolumetricFogLookup last read it
+#endif
+// </ID:Weather>
+
 // Whether the grid applies along view_dir (it is on, there is fog and the ray goes forward); if so, near_color
 // is its colour at dist meters (at the grid's end past it) and depth the view depth at dist
 bool fsVolumetricFogLookup(vec3 view_dir, float dist, float total, out vec3 near_color, out float depth)
@@ -270,7 +278,17 @@ bool fsVolumetricFogLookup(vec3 view_dir, float dist, float total, out vec3 near
     float s = log(max(min(depth, range), fs_vfog.z) / fs_vfog.z) * fs_vfog.w;
     // Texel z holds the value at the far edge of slice z, at s = (z + 1) / slices
     vec3 tc = vec3(clamp(uv, vec2(0.0), vec2(1.0)), clamp(s - 0.5 * fs_vfog_grid.w, 0.0, 1.0));
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    vec4 id_grid = textureLod(fs_vfog_volume, tc, 0.0);
+    near_color = id_grid.rgb;
+    id_fog_grid_opacity = id_grid.a;
+#else
+    // </ID:Weather>
     near_color = textureLod(fs_vfog_volume, tc, 0.0).rgb;
+    // <ID:Weather>
+#endif
+    // </ID:Weather>
     return true;
 }
 
@@ -418,6 +436,22 @@ vec4 fsHeightFog(vec3 pos, bool sky)
     vec3 grid_color;
     float grid_depth;
     bool grid = fsVolumetricFogLookup(view_dir, dist, opacity, grid_color, grid_depth);
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    float grid_near = -1.0;
+    if (grid && id_fog_view.w > 0.5)
+    {
+        if (grid_depth <= fs_vfog.y)
+        {
+            return vec4(grid_color, id_fog_grid_opacity);
+        }
+        grid_near = min(id_fog_grid_opacity, fs_height_fog.w);
+        float far_opacity = idWeatherFogStretch(view_dir, fs_vfog.y / -view_dir.z, dist, h0, rise, sky);
+        opacity = min(1.0 - (1.0 - grid_near) * (1.0 - far_opacity), fs_height_fog.w);
+        fog_cover = 0.0;
+    }
+#endif
+    // </ID:Weather>
     if (grid && grid_depth <= fs_vfog.y)
     {
         return vec4(grid_color, opacity);
@@ -437,6 +471,14 @@ vec4 fsHeightFog(vec3 pos, bool sky)
 #endif
     // </ID:Weather>
 #ifdef FS_VOLUMETRIC_FOG
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    if (grid_near >= 0.0)
+    {
+        return vec4((opacity > 0.0) ? (grid_color * grid_near + color * max(opacity - grid_near, 0.0)) / opacity : color, opacity);
+    }
+#endif
+    // </ID:Weather>
     color = fsVolumetricFogColor(grid, grid_color, grid_depth, view_dir, 0.0, h0, rise, wind, color, opacity);
 #endif
     return vec4(color, opacity);

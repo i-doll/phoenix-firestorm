@@ -94,8 +94,11 @@ public:
     // The ground the weather fog lies on, while it is on: 1 km around the camera in 4 m cells, the terrain and the water
     // as they are and smoothed, on its own texture unit with the shelter map beside it. fogGroundAt() is the smoothed
     // level under an agent position, water off the map. fogRects() gives both maps' agent corners and sides (0 without).
+    // The volume's noise is made once on the GPU when the fog first wants the volume, and kept while the fog is on.
     bool fogGroundActive();
     void updateFogGround();
+    void updateFogNoise();
+    bool fogNoiseReady() const { return mFogNoiseTex != 0; }
     F32 fogGroundAt(const LLVector3& agent, F32 water) const;
     void fogRects(LLVector4& ground, LLVector4& shelter) const;
 
@@ -208,6 +211,8 @@ private:
     bool mFogGroundValid = false;
     LLVector3d mFogGroundOrigin; // global corner
     F64 mFogGroundBuiltAt = -1.0;
+    U32 mFogNoiseTex = 0;       // R8 3D, mipmapped
+    bool mFogNoiseFailed = false;
 };
 
 #endif // ID_WEATHERRENDER_H

@@ -119,6 +119,11 @@ uniform int fs_vfog_light_count;
 void fsHeightFogLight(vec3 view_dir, out vec3 blue_light, out vec3 haze_light, out vec3 cs, out vec3 amb, out float lobe);
 vec3 fsHeightFogColor(vec3 blue_light, vec3 haze_light, vec3 cs, vec3 amb, float lobe, float amb_scale, float sun_scale);
 float fsHeightFogPhase(float cos_theta, float g);
+// <ID:Weather>
+#ifdef ID_WEATHER_FOG
+float idWeatherFogDensity(vec3 view_pos, float footprint, float plain, out float open); // idWeatherFogF.glsl
+#endif
+// </ID:Weather>
 
 // The view space point at view depth 1 through screen coordinate uv (0 to 1) of the main camera
 vec3 fsVFogRay(vec2 uv)
@@ -361,6 +366,12 @@ void main()
         // The fog's extinction at the slice's middle, the height fog's density there
         float h = h0 + rise * t_mid;
         float sigma = fs_height_fog.x * exp(-k * max(h, 0.0));
+        // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+        float fog_open;
+        sigma = idWeatherFogDensity(view_dir * t_mid, max(d_far - d_near, d_mid * froxel_angle), sigma, fog_open);
+#endif
+        // </ID:Weather>
 
         vec3 light = plain_color;
         if (thickness > 0.0 && sigma > 0.0)
@@ -392,6 +403,12 @@ void main()
             bool sheltered = t_mid < shelter;
             float amb_scale = sheltered ? 1.0 - fs_height_fog_interior.z : 1.0;
             float sun_scale = sheltered ? 1.0 - fs_height_fog_interior.w : 1.0;
+            // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+            amb_scale *= mix(0.25, 1.0, fog_open);
+            sheltered = sheltered || fog_open < 1.0;
+#endif
+            // </ID:Weather>
             if (!sheltered && vis >= 1.0)
             {
                 light = lit_color;
@@ -600,6 +617,12 @@ void main()
     float k = max(fs_height_fog.y, 0.0);
     float g = clamp(fs_height_fog_scatter.x, 0.0, 0.95);
     float sigma = fs_height_fog.x * exp(-k * max(h0 + rise * t_mid, 0.0));
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    float fog_open;
+    sigma = idWeatherFogDensity(view_dir * t_mid, max(d_far - d_near, d_mid * 2.0 / (fs_vfog_grid.x * fs_vfog_proj.x)), sigma, fog_open);
+#endif
+    // </ID:Weather>
     bool fog = thickness > 0.0 && sigma > 0.0;
 
     // The sky's light along this column, before shadows: the same terms as the plain fog
@@ -749,6 +772,11 @@ void main()
     bool sheltered = t_mid < shelter;
     float amb_scale = sheltered ? 1.0 - fs_height_fog_interior.z : 1.0;
     float sun_scale = sheltered ? 1.0 - fs_height_fog_interior.w : 1.0;
+    // <ID:Weather>
+#ifdef ID_WEATHER_FOG
+    amb_scale *= mix(0.25, 1.0, fog_open);
+#endif
+    // </ID:Weather>
     vec3 light = fsHeightFogColor(blue_light, haze_light, cs, amb, lobe, amb_scale, sun_scale * fog_vis);
 
     // Ease to the plain fog's light (unshadowed, even ambient) toward the end of the range
