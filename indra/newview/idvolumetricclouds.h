@@ -73,6 +73,7 @@ private:
     U32 mNoiseBase   = 0;
     U32 mNoiseDetail = 0;
     U32 mNoiseWisp   = 0;
+    U32 mNoiseCurl   = 0;
     U32 mWeather     = 0;
 
     // Attachment 0: RGBA16F fogged in-scatter + transmittance. Attachment 1: R32F mean cloud distance.

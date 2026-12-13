@@ -11,6 +11,7 @@
 uniform sampler3D idCloudNoiseBase;
 uniform sampler3D idCloudNoiseDetail;
 uniform sampler3D idCloudNoiseWisp;
+uniform sampler2D idCloudNoiseCurl;
 uniform sampler2D idCloudWeather;
 
 uniform int   id_layer_count;
@@ -395,6 +396,22 @@ float idCloudDensityCheap(vec3 world_pos, int layer, float footprint_m)
     return ch * id_layer_density[layer] * idCloudTypeExtinction(1);
 }
 
+#define ID_CURL_PERIOD_M 3000.0
+#define ID_CURL_WARP_M 120.0
+
+// Swirl offset for the detail lookups, strongest at the cloud base and fading to nothing at the top.
+vec2 idCloudCurlWarp(vec2 xy, float height_fraction)
+{
+    vec2 c = textureLod(idCloudNoiseCurl, xy / ID_CURL_PERIOD_M, 0.0).xy * 2.0 - 1.0;
+    return c * (ID_CURL_WARP_M * (1.0 - height_fraction));
+}
+
+vec2 idCloudCurlStreak(vec2 xy, float height_fraction, vec2 st, float along)
+{
+    vec2 w = idCloudCurlWarp(xy, height_fraction);
+    return vec2(dot(w, st), dot(w, vec2(-st.y, st.x))) * vec2(along, 1.0);
+}
+
 // Primary density for non-storm, non-fog cloud types (no B-spline filtering).
 float idCloudDensitySimpleP(vec3 world_pos, int layer, float footprint_m, bool cheap, out float profile)
 {
@@ -469,7 +486,7 @@ float idCloudDensitySimpleP(vec3 world_pos, int layer, float footprint_m, bool c
             if (!cheap && id_layer_detail[layer] > 0.0)
             {
                 float detail_lod = log2(max(footprint_m / (tp.y / 32.0), 1.0));
-                vec3 dn = textureLod(idCloudNoiseDetail, vec3(nxy, world_pos.z) / tp.y, detail_lod).rgb;
+                vec3 dn = textureLod(idCloudNoiseDetail, vec3(nxy + idCloudCurlStreak(xy, h, st, along), world_pos.z) / tp.y, detail_lod).rgb;
                 detail = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
             }
             float fibre = 1.0 - abs(detail * 2.0 - 1.0);
@@ -489,7 +506,7 @@ float idCloudDensitySimpleP(vec3 world_pos, int layer, float footprint_m, bool c
                 return 0.0;
             }
             float detail_lod = log2(max(footprint_m / (tp.y / 32.0), 1.0));
-            vec3 dn = textureLod(idCloudNoiseDetail, vec3(nxy, world_pos.z) / tp.y, detail_lod).rgb;
+            vec3 dn = textureLod(idCloudNoiseDetail, vec3(nxy + idCloudCurlStreak(xy, h, st, along), world_pos.z) / tp.y, detail_lod).rgb;
             detail = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
         }
         float mottle = mix(worley, detail, detail_w);
@@ -580,7 +597,7 @@ float idCloudDensitySimpleP(vec3 world_pos, int layer, float footprint_m, bool c
             // Detail after Schneider, Nubis Cubed (2023): thin cloud erodes into curly wisps, dense
             // cloud into billows, and within 150 m a folded high-frequency noise adds fine edges.
             float wisp_lod = log2(max(footprint_m, 1.0));
-            vec4 wn = textureLod(idCloudNoiseWisp, vec3(xy, world_pos.z) / 128.0, wisp_lod);
+            vec4 wn = textureLod(idCloudNoiseWisp, vec3(xy + idCloudCurlWarp(xy, h), world_pos.z) / 128.0, wisp_lod);
             float dense = clamp(d, 0.0, 1.0);
             float wispy = mix(wn.r, wn.g, ch);
             float billowy = mix(wn.b, wn.a, sqrt(sqrt(ch))) * 0.3;

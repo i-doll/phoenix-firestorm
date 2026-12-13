@@ -422,6 +422,7 @@ public:
         ID_CLOUD_FROXEL,                    //  "idCloudFroxel"
         ID_CLOUD_NOISE_WISP,                //  "idCloudNoiseWisp"
         ID_CLOUD_LIGHT_CACHE,               //  "idCloudLightCache"
+        ID_CLOUD_NOISE_CURL,                //  "idCloudNoiseCurl"
         // </ID:VolumetricClouds>
 
         END_RESERVED_UNIFORMS

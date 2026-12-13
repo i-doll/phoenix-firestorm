@@ -47,9 +47,11 @@ struct IDCloudNoiseJob
     std::string mBasePath;
     std::string mDetailPath;
     std::string mWispPath;
+    std::string mCurlPath;
     std::vector<U8> mBase;
     std::vector<U8> mDetail;
     std::vector<U8> mWisp;
+    std::vector<U8> mCurl;
     bool mOk = false;
     bool mFromCache = false;
     F32 mSeconds = 0.f;
@@ -74,6 +76,7 @@ namespace
     using idcloudnoise::DETAIL_DIM;
     using idcloudnoise::WEATHER_DIM;
     using idcloudnoise::WISP_DIM;
+    using idcloudnoise::CURL_DIM;
 
     constexpr S32 FULL_STEPS   = 96;
     constexpr S32 LIVE_STEPS   = 48;
@@ -116,6 +119,7 @@ namespace
     const char* CACHE_DIR   = "volumetric_clouds";
     const char* BASE_FILE   = "noise_base_v1_128.raw";
     const char* DETAIL_FILE = "noise_detail_v1_32.raw";
+    const char* CURL_FILE   = "noise_curl_v1_128.raw";
     // Guerrilla's Nubis voxel cloud noise (Nubis Voxel Clouds Pack, 2023): RGBA = wispy low and high
     // frequency, billowy low and high frequency, 128 texels on each side, z-up.
     const char* WISP_FILE   = "nubis_cloud_noise_128.rgba";
@@ -157,6 +161,7 @@ namespace
         const auto start = std::chrono::steady_clock::now();
         const size_t base_size = (size_t)BASE_DIM * BASE_DIM * BASE_DIM * 4;
         const size_t detail_size = (size_t)DETAIL_DIM * DETAIL_DIM * DETAIL_DIM * 3;
+        const size_t curl_size = (size_t)CURL_DIM * CURL_DIM * 2;
         const size_t wisp_size = (size_t)WISP_DIM * WISP_DIM * WISP_DIM * 4;
 
         // Each volume comes from the cache when it is there, so a new one is generated on its own.
@@ -178,7 +183,8 @@ namespace
         };
         job.mFromCache = true;
         job.mOk = load(job.mBasePath, base_size, job.mBase, idcloudnoise::generateBase)
-               && load(job.mDetailPath, detail_size, job.mDetail, idcloudnoise::generateDetail);
+               && load(job.mDetailPath, detail_size, job.mDetail, idcloudnoise::generateDetail)
+               && load(job.mCurlPath, curl_size, job.mCurl, idcloudnoise::generateCurl);
         if (job.mOk && !readCache(job.mWispPath, wisp_size, job.mWisp))
         {
             LL_WARNS("VolumetricClouds") << "Could not read " << job.mWispPath << LL_ENDL;
@@ -207,6 +213,24 @@ namespace
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glGenerateMipmap(GL_TEXTURE_3D);
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE_3D);
+        return tex;
+    }
+
+    U32 uploadCurl(const std::vector<U8>& data)
+    {
+        U32 tex = 0;
+        glGenTextures(1, &tex);
+        if (tex == 0)
+        {
+            return 0;
+        }
+        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, CURL_DIM, CURL_DIM, 0, GL_RG, GL_UNSIGNED_BYTE, data.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
         return tex;
     }
 
@@ -359,7 +383,7 @@ bool IDVolumetricClouds::hasFogLayer() const
 
 bool IDVolumetricClouds::isActive() const
 {
-    return prerequisitesMet() && mNoiseBase && mNoiseDetail && mNoiseWisp && mWeather
+    return prerequisitesMet() && mNoiseBase && mNoiseDetail && mNoiseWisp && mNoiseCurl && mWeather
         && gIDCloudsProgram.isComplete() && gIDCloudsCompositeProgram.isComplete();
 }
 
@@ -470,6 +494,7 @@ void IDVolumetricClouds::updateNoise()
         job->mDir = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR);
         job->mBasePath = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR, BASE_FILE);
         job->mDetailPath = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR, DETAIL_FILE);
+        job->mCurlPath = gDirUtilp->getExpandedFilename(LL_PATH_CACHE, CACHE_DIR, CURL_FILE);
         job->mWispPath = gDirUtilp->getExpandedFilename(LL_PATH_APP_SETTINGS, WISP_FILE);
         if (!queue->post([job]() { runNoiseJob(*job); }))
         {
@@ -497,7 +522,8 @@ void IDVolumetricClouds::updateNoise()
     mNoiseBase = upload3D(job->mBase, BASE_DIM, GL_RGBA8, GL_RGBA);
     mNoiseDetail = upload3D(job->mDetail, DETAIL_DIM, GL_RGB8, GL_RGB);
     mNoiseWisp = upload3D(job->mWisp, WISP_DIM, GL_RGBA8, GL_RGBA);
-    if (!mNoiseBase || !mNoiseDetail || !mNoiseWisp)
+    mNoiseCurl = uploadCurl(job->mCurl);
+    if (!mNoiseBase || !mNoiseDetail || !mNoiseWisp || !mNoiseCurl)
     {
         LL_WARNS("VolumetricClouds") << "Could not create noise textures" << LL_ENDL;
         release();
@@ -591,6 +617,11 @@ void IDVolumetricClouds::release()
     {
         LLImageGL::deleteTextures(1, &mNoiseWisp);
         mNoiseWisp = 0;
+    }
+    if (mNoiseCurl)
+    {
+        LLImageGL::deleteTextures(1, &mNoiseCurl);
+        mNoiseCurl = 0;
     }
     if (mWeather)
     {
@@ -1004,6 +1035,11 @@ void IDVolumetricClouds::setDensityInputs(LLGLSLShader& shader)
     {
         gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE_3D, mNoiseWisp, true);
     }
+    channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_NOISE_CURL, LLTexUnit::TT_TEXTURE);
+    if (channel > -1)
+    {
+        gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mNoiseCurl, true);
+    }
     channel = shader.enableTexture(LLShaderMgr::ID_CLOUD_WEATHER, LLTexUnit::TT_TEXTURE);
     if (channel > -1)
     {
@@ -1105,6 +1141,12 @@ void IDVolumetricClouds::clearDensityInputs(LLGLSLShader& shader)
     {
         gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE_3D);
         shader.disableTexture(LLShaderMgr::ID_CLOUD_NOISE_WISP, LLTexUnit::TT_TEXTURE_3D);
+    }
+    channel = shader.getTextureChannel(LLShaderMgr::ID_CLOUD_NOISE_CURL);
+    if (channel > -1)
+    {
+        gGL.getTexUnit(channel)->unbind(LLTexUnit::TT_TEXTURE);
+        shader.disableTexture(LLShaderMgr::ID_CLOUD_NOISE_CURL, LLTexUnit::TT_TEXTURE);
     }
     channel = shader.getTextureChannel(LLShaderMgr::ID_CLOUD_WEATHER);
     if (channel > -1)

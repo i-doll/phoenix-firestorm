@@ -23,6 +23,7 @@ namespace idcloudnoise
     constexpr int32_t DETAIL_DIM  = 32;
     constexpr int32_t WEATHER_DIM = 512;
     constexpr int32_t WISP_DIM    = 128;
+    constexpr int32_t CURL_DIM    = 128;
     constexpr int32_t MAX_LAYERS  = 4;
 
     constexpr float TWO_PI  = 6.28318530718f;
@@ -283,6 +284,35 @@ namespace idcloudnoise
                     out[i++] = toByte(worleyFbm3(u, v, w, 4, 601));
                     out[i++] = toByte(worleyFbm3(u, v, w, 8, 701));
                 }
+            }
+        }
+        return true;
+    }
+
+    // Divergence-free swirl vectors from the curl of a periodic 2D Perlin slice, as RG8. The 0.6 / sqrt(2)
+    // scale gives this lattice the amplitude of a unit-gradient Perlin noise, which is what the curl is tuned for.
+    inline bool generateCurl(std::vector<uint8_t>& out, const std::atomic<bool>& cancel)
+    {
+        out.assign((size_t)CURL_DIM * CURL_DIM * 2, 0);
+        constexpr int32_t PERIOD = 8;
+        constexpr float E = 0.05f;
+        constexpr float SCALE = 0.6f / 1.41421356f;
+        const auto n = [](float x, float y) { return perlin3(x, y, 0.5f, PERIOD, 0) * SCALE; };
+        size_t i = 0;
+        for (int32_t y = 0; y < CURL_DIM; ++y)
+        {
+            if (cancel.load(std::memory_order_relaxed))
+            {
+                return false;
+            }
+            const float py = ((float)y + 0.5f) / (float)CURL_DIM * (float)PERIOD;
+            for (int32_t x = 0; x < CURL_DIM; ++x)
+            {
+                const float px = ((float)x + 0.5f) / (float)CURL_DIM * (float)PERIOD;
+                const float dx = n(px + E, py) - n(px - E, py);
+                const float dy = n(px, py + E) - n(px, py - E);
+                out[i++] = toByte(dy / (2.f * E) * 0.5f + 0.5f);
+                out[i++] = toByte(-dx / (2.f * E) * 0.5f + 0.5f);
             }
         }
         return true;
