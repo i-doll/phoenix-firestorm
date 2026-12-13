@@ -1800,7 +1800,7 @@ void IDWeatherRender::updateTrail()
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)first_row, PRINTS_PER_ROW * 2, (GLsizei)rows, GL_RGBA, GL_FLOAT,
                             trail.print(first_row * PRINTS_PER_ROW).mV);
         };
-        if (!mPrintsUploaded || epoch != mPrintsEpoch || total - mPrintsTotal >= IDWeatherTrail::MAX_PRINTS)
+        if (!mPrintsUploaded || epoch != mPrintsEpoch || total - mPrintsTotal > IDWeatherTrail::MAX_PRINTS - PRINTS_PER_ROW)
         {
             upload(0, PRINT_ROWS);
         }
