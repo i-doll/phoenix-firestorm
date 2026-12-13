@@ -327,6 +327,7 @@ extern LLGLSLShader         gIDRainProgram;
 extern LLGLSLShader         gIDRainSplashProgram;
 extern LLGLSLShader         gIDRainFarProgram;
 extern LLGLSLShader         gIDRainWetUpdateProgram;
+extern LLGLSLShader         gIDRainWetProgram;
 // </ID:Weather>
 extern LLGLSLShader         gExposureProgram;
 extern LLGLSLShader         gExposureProgramNoFade;

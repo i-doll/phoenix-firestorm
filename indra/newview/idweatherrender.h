@@ -53,6 +53,12 @@ public:
     void updateWet();
     bool bindWet(LLGLSLShader& shader);
 
+    // The wet ground and its puddles, written into the G-buffer once it is drawn, so the lights, reflections and
+    // probes see them. releaseWetSurfaces() frees its copies of the G-buffer when they stop.
+    bool wetSurfacesWanted() const;
+    void renderWetSurfaces(LLPipeline& pipe);
+    void releaseWetSurfaces();
+
 private:
     bool wetWanted() const;
     bool groundWanted(F64 now) const;
@@ -88,6 +94,9 @@ private:
     F32 mWetExtent = 0.f;
     U32 mWetStart = 0;          // IDRainWet::mStart the latest memory was drawn with
     F64 mWetFailedAt = -1.0;
+
+    LLRenderTarget mWetGBuffer[3];  // attachments 0-2 of the G-buffer, read while it is written
+    F64 mWetGBufferFailedAt = -1.0;
 
     LLRenderTarget mGround;
     bool mGroundValid = false;

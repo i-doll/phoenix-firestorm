@@ -573,6 +573,35 @@ namespace
     // After the shelter map, which it reads
     FSFrameHooks::Registration sWet(FSFramePoint::AfterShadows, 10, "ID Weather Wet Memory", FTM_ID_WEATHER_WET,
                                     [](FSFrameHookContext&) { IDWeatherRender::instance().updateWet(); }, &wet_active);
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_WET_SURFACES("ID Weather Wet Ground");
+
+    bool wet_surfaces_active()
+    {
+        IDWeatherRender& render = IDWeatherRender::instance();
+        if (render.wetSurfacesWanted())
+        {
+            return true;
+        }
+        render.releaseWetSurfaces();
+        return false;
+    }
+
+    // After the motion vectors (0 and 10)
+    FSFrameHooks::Registration sWetSurfaces(FSFramePoint::AfterGBuffer, 20, "ID Weather Wet Ground", FTM_ID_WEATHER_WET_SURFACES,
+                                            [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderWetSurfaces(ctx.mPipe); },
+                                            &wet_surfaces_active, true);
+
+    void bindWetTime(LLGLSLShader& shader)
+    {
+        static LLStaticHashedString s_time("id_wet_time");
+
+        const IDWeather& weather = IDWeather::instance();
+        const IDRainLook& look = weather.rainLook();
+        const F32 clock = (F32)fmod(weather.rainClock(), RAIN_CLOCK_WRAP);
+        const F32 liquid = look.mSnowing ? 0.f : llclamp(look.mRain, 0.f, 1.f);
+        shader.uniform4f(s_time, clock, liquid, (F32)look.mQuality, 0.f);
+    }
 }
 
 bool IDWeatherRender::shelterWanted() const
@@ -775,6 +804,7 @@ void IDWeatherRender::release()
     releaseRain();
     releaseWet();
     releaseGround();
+    releaseWetSurfaces();
 }
 
 void IDWeatherRender::releaseShelter()
@@ -1289,6 +1319,135 @@ bool IDWeatherRender::bindWet(LLGLSLShader& shader)
         shader.uniform4f(s_ground_rect, 0.f, 0.f, 0.f, 0.f);
     }
     return valid;
+}
+
+bool IDWeatherRender::wetSurfacesWanted() const
+{
+    const IDRainWet& wet = IDWeather::instance().rainWet();
+    return !gIDHeadless && wet.mActive && wet.mLevel > 0.f && mWetDrawn && mWet[mWetLatest].isComplete() &&
+           gIDRainWetProgram.isComplete();
+}
+
+void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
+{
+    static LLStaticHashedString s_inv_proj("id_wet_inv_proj");
+    static LLStaticHashedString s_view_to_agent("id_wet_view_to_agent");
+    static LLStaticHashedString s_cam("id_wet_cam");
+    static LLStaticHashedString s_anchor("id_wet_anchor");
+    static LLStaticHashedString s_screen("id_wet_screen");
+    static LLStaticHashedString s_look("id_wet_look");
+    static LLStaticHashedString s_tint("id_wet_tint");
+    static LLCachedControl<bool> debug(gSavedSettings, "IDWeatherWetDebug", false);
+
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    LLRenderTarget& gbuffer = pipe.mRT->deferredScreen;
+    if (!camera || !gbuffer.isComplete() || !gbuffer.getDepth() || gbuffer.getNumTextures() < 3 || pipe.mScreenTriangleVB.isNull() ||
+        LLRenderTarget::getCurrentBoundTarget() != &gbuffer)
+    {
+        return;
+    }
+
+    const F64 now = LLFrameTimer::getElapsedSeconds();
+    const U32 width = gbuffer.getWidth();
+    const U32 height = gbuffer.getHeight();
+    for (U32 i = 0; i < 3; ++i)
+    {
+        LLRenderTarget& copy = mWetGBuffer[i];
+        const U32 format = gbuffer.getFSInternalFormat(i);
+        if (!copy.isComplete() || copy.getWidth() != width || copy.getHeight() != height || copy.getFSInternalFormat(0) != format)
+        {
+            if (mWetGBufferFailedAt >= 0.0 && now - mWetGBufferFailedAt < FAILED_RETRY_SECONDS && now >= mWetGBufferFailedAt)
+            {
+                return;
+            }
+            copy.release();
+            if (!copy.allocate(width, height, format))
+            {
+                LL_WARNS("IDWeather") << "Wet ground: the G-buffer copies could not be allocated, the ground stays dry" << LL_ENDL;
+                releaseWetSurfaces();
+                mWetGBufferFailedAt = now;
+                return;
+            }
+            mWetGBufferFailedAt = -1.0;
+        }
+    }
+    for (U32 i = 0; i < 3; ++i)
+    {
+        glCopyImageSubData(gbuffer.getTexture(i), GL_TEXTURE_2D, 0, 0, 0, 0, mWetGBuffer[i].getTexture(), GL_TEXTURE_2D, 0, 0, 0, 0,
+                           (GLsizei)width, (GLsizei)height, 1);
+    }
+
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    FSFrameData::viewJitter(jitter_x, jitter_y);
+    const glm::mat4 inv_proj(
+        glm::inverse(FSFrameData::jittered(glm::dmat4(FSReverseZ::depthProjection(camera->mProj)), jitter_x, jitter_y)));
+    const glm::mat4 view_to_agent = glm::inverse(camera->mView);
+    const LLVector3 cam_agent(view_to_agent[3][0], view_to_agent[3][1], view_to_agent[3][2]);
+    const LLVector3d cam_global = gAgent.getPosGlobalFromAgent(cam_agent);
+    const LLVector3 anchor = gAgent.getPosAgentFromGlobal(LLVector3d(floor(cam_global.mdV[VX] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY,
+                                                                     floor(cam_global.mdV[VY] / RAIN_LATTICE_XY) * RAIN_LATTICE_XY, 0.0));
+
+    const IDWeather& weather = IDWeather::instance();
+    const IDWeatherSettings& settings = weather.inEffect();
+    const IDRainLook& look = weather.rainLook();
+    LLGLSLShader& shader = gIDRainWetProgram;
+    LLGLSLShader* const outer = LLGLSLShader::sCurBoundShaderPtr;
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLDisable scissor(GL_SCISSOR_TEST);
+    LLGLDisable blend(GL_BLEND);
+    gGL.setColorMask(true, true);
+    static const GLenum attachments[4] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3 };
+    glDrawBuffers(3, attachments);
+
+    shader.bind();
+    shader.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, &mWetGBuffer[0], false, LLTexUnit::TFO_POINT);
+    shader.bindTexture(LLShaderMgr::DEFERRED_SPECULAR, &mWetGBuffer[1], false, LLTexUnit::TFO_POINT);
+    shader.bindTexture(LLShaderMgr::NORMAL_MAP, &mWetGBuffer[2], false, LLTexUnit::TFO_POINT);
+    shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, &gbuffer, true, LLTexUnit::TFO_POINT);
+    bindShelter(shader);
+    bindWet(shader);
+    bindRainLook(shader);
+    bindWetTime(shader);
+    shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(inv_proj));
+    shader.uniformMatrix4fv(s_view_to_agent, 1, GL_FALSE, glm::value_ptr(view_to_agent));
+    shader.uniform4f(s_cam, cam_agent.mV[VX], cam_agent.mV[VY], cam_agent.mV[VZ], LLEnvironment::instance().getWaterHeight());
+    shader.uniform2f(s_anchor, anchor.mV[VX], anchor.mV[VY]);
+    shader.uniform4f(s_screen, (F32)width, (F32)height, 1.f / (F32)width, 1.f / (F32)height);
+    shader.uniform4f(s_look, settings.mPuddles ? 1.f : 0.f, settings.mPuddleDistance, look.mThickness, debug ? 1.f : 0.f);
+    shader.uniform4fv(s_tint, 1, look.mRainTint.mV);
+
+    pipe.mScreenTriangleVB->setBuffer();
+    pipe.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+
+    shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
+    shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+    shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+    shader.unbindTexture(LLShaderMgr::DEFERRED_DEPTH);
+    shader.unbindTexture(LLShaderMgr::NORMAL_MAP);
+    shader.unbindTexture(LLShaderMgr::DEFERRED_SPECULAR);
+    shader.unbindTexture(LLShaderMgr::DEFERRED_DIFFUSE);
+    shader.unbind();
+
+    glDrawBuffers((GLsizei)gbuffer.getNumTextures(), attachments);
+    if (outer)
+    {
+        outer->bind();
+    }
+}
+
+void IDWeatherRender::releaseWetSurfaces()
+{
+    for (LLRenderTarget& copy : mWetGBuffer)
+    {
+        if (copy.isComplete())
+        {
+            copy.release();
+        }
+    }
 }
 
 void IDWeatherRender::releaseWet()

@@ -284,6 +284,7 @@ LLGLSLShader            gIDRainProgram;
 LLGLSLShader            gIDRainSplashProgram;
 LLGLSLShader            gIDRainFarProgram;
 LLGLSLShader            gIDRainWetUpdateProgram;
+LLGLSLShader            gIDRainWetProgram;
 // </ID:Weather>
 // </FS:Trish>
 LLGLSLShader            gFSSkinSSSProgram; // <FS:Trish/>
@@ -2379,6 +2380,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDRainSplashProgram.unload();
         gIDRainFarProgram.unload();
         gIDRainWetUpdateProgram.unload();
+        gIDRainWetProgram.unload();
         // </ID:Weather>
 
         for (auto i = 0; i < 4; ++i)
@@ -4802,6 +4804,21 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDRainWetUpdateProgram.mName << " failed to build, the ground stays dry" << LL_ENDL;
             gIDRainWetUpdateProgram.unload();
+        }
+
+        gIDRainWetProgram.mName = "deferred/idRainWetF.glsl";
+        gIDRainWetProgram.mFeatures.hasSrgb = true;
+        gIDRainWetProgram.mFeatures.isDeferred = true;
+        gIDRainWetProgram.mShaderFiles.clear();
+        gIDRainWetProgram.clearPermutations();
+        gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/idRainWetF.glsl", GL_FRAGMENT_SHADER));
+        gIDRainWetProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDRainWetProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDRainWetProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDRainWetProgram.mName << " failed to build, the ground never looks wet" << LL_ENDL;
+            gIDRainWetProgram.unload();
         }
     }
     // </ID:Weather>
