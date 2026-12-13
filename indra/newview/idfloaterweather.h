@@ -103,6 +103,7 @@ private:
     LLCheckBoxCtrl*     mIceCheck = nullptr;
     LLButton*           mCleanUpBtn = nullptr;
     LLCheckBoxCtrl*     mSnowSettlesCheck = nullptr;
+    LLCheckBoxCtrl*     mSnowOnAvatarsCheck = nullptr;
     LLSliderCtrl*       mSnowDistanceSlider = nullptr;
     LLTextBox*          mSnowDistanceWord = nullptr;
     LLCheckBoxCtrl*     mSnowFootprintsCheck = nullptr;

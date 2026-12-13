@@ -479,6 +479,16 @@
          tool_tip="Snow builds up on the ground as it falls."
          top="426"
          width="200" />
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Snow on avatars"
+         layout="topleft"
+         left="220"
+         name="snow_on_avatars_check"
+         tool_tip="Snow gathers on avatars out in the open and melts away under cover or once it stops."
+         top="426"
+         width="200" />
         <slider
          can_edit_text="false"
          decimal_digits="0"
@@ -1153,7 +1163,7 @@
      layout="topleft"
      left="162"
      name="clean_up_btn"
-     tool_tip="Clears lying snow, wet ground, puddles and footprints now."
+     tool_tip="Clears lying snow, wet ground, puddles, footprints and snow on avatars now."
      top="543"
      width="80" />
     <button
