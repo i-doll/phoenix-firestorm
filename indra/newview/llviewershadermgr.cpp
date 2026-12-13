@@ -1273,6 +1273,14 @@ void LLViewerShaderMgr::setShaders()
         loadBasicShaders();
         LLError::setDefaultLevel(lvl);
         gGLManager.printGLInfoString();
+        // <ID:Weather>
+        if (idWeatherFogShaderFailed())
+        {
+            reentrance = false;
+            setShaders();
+            return;
+        }
+        // </ID:Weather>
         LL_ERRS() << "Unable to load basic shader " << shader_name << ", verify graphics driver installed and current." << LL_ENDL;
         reentrance = false; // For hygiene only, re-try probably helps nothing
         return;

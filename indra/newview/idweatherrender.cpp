@@ -576,6 +576,7 @@ namespace
     constexpr F64 FOG_GROUND_CELL_M = FOG_GROUND_EXTENT_M / FOG_GROUND_RES;
     constexpr F64 FOG_GROUND_SNAP_M = 32.0;
     constexpr F64 FOG_GROUND_REFRESH_SECONDS = 4.0;
+    constexpr F64 FOG_GROUND_LAND_SECONDS = 1.0;
     constexpr S32 FOG_GROUND_SMOOTH = 4;
     // Raw units outside LLRender's, bound once a frame: idWeatherFogF.glsl's layout bindings
     constexpr GLuint FOG_GROUND_UNIT = 53;
@@ -2413,7 +2414,10 @@ void IDWeatherRender::updateFogGround()
     const LLVector3d origin(floor(eye.mdV[VX] / FOG_GROUND_SNAP_M) * FOG_GROUND_SNAP_M - FOG_GROUND_EXTENT_M * 0.5,
                             floor(eye.mdV[VY] / FOG_GROUND_SNAP_M) * FOG_GROUND_SNAP_M - FOG_GROUND_EXTENT_M * 0.5, 0.0);
     const bool moved = !mFogGroundValid || origin != mFogGroundOrigin;
-    const bool stale = now - mFogGroundBuiltAt >= FOG_GROUND_REFRESH_SECONDS || now < mFogGroundBuiltAt;
+    const U32 generation = LLSurface::sPatchVisibilityGeneration;
+    const F64 age = now - mFogGroundBuiltAt;
+    const bool stale = age >= FOG_GROUND_REFRESH_SECONDS || now < mFogGroundBuiltAt ||
+                       (generation != mFogGroundGeneration && age >= FOG_GROUND_LAND_SECONDS);
 
     if ((moved || stale) && !mFogGroundTex)
     {
@@ -2484,6 +2488,7 @@ void IDWeatherRender::updateFogGround()
         mFogGroundValid = true;
         mFogGroundOrigin = origin;
         mFogGroundBuiltAt = now;
+        mFogGroundGeneration = generation;
     }
 
     bindFogUnit(FOG_GROUND_UNIT, mFogGroundValid ? mFogGroundTex : 0);

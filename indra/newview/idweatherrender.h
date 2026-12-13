@@ -211,6 +211,7 @@ private:
     bool mFogGroundValid = false;
     LLVector3d mFogGroundOrigin; // global corner
     F64 mFogGroundBuiltAt = -1.0;
+    U32 mFogGroundGeneration = 0;
     U32 mFogNoiseTex = 0;       // R8 3D, mipmapped
     bool mFogNoiseFailed = false;
 };
