@@ -717,7 +717,7 @@ void IDWeatherTrail::pressMover(Mover& mover, bool known, LLViewerObject& root, 
         F32 mUnder;
     };
     std::vector<Prim> prims;
-    auto collect = [&prims](LLViewerObject& prim)
+    auto collect = [&prims](const LLViewerObject& prim)
     {
         const LLVector3& at = prim.getPositionAgent();
         LLMatrix4 m;
