@@ -17,6 +17,8 @@
 #include "llagent.h"
 #include "llagentcamera.h"
 #include "llappviewer.h"
+#include "llavatarjoint.h"
+#include "llcharacter.h"
 #include "llframetimer.h"
 #include "llgl.h"
 #include "llglslshader.h"
@@ -29,6 +31,7 @@
 #include "llviewercontrol.h"
 #include "llviewerregion.h"
 #include "llviewershadermgr.h"
+#include "llvoavatar.h"
 #include "pipeline.h"
 #include "rlvactions.h"
 
@@ -1368,6 +1371,472 @@ void IDWeatherTumbleweeds::step(Weed& w, F32 dt, const LLVector2& wind, F32 gust
     w.mVel = v;
 }
 
+namespace
+{
+    // AV avatar_snow.rs
+    constexpr F32 AVATAR_SNOW_REACH = 64.f;
+    constexpr F32 AVATAR_SNOW_COVER = 60.f;
+    constexpr F32 AVATAR_SNOW_ABOVE = 0.35f;
+    constexpr F64 AVATAR_SNOW_LOOK = 2.0;
+    constexpr F32 AVATAR_SNOW_SHARE = 0.3f;
+    constexpr size_t AVATAR_SNOW_GATHERING = 16;
+    constexpr F32 GATHER_UP = 0.5f;
+    constexpr F32 GATHER_FULL = 0.9f;
+    constexpr F32 SLIDE_UP = 0.17f;
+    constexpr F32 SLIDE_SLOW = 20.f;
+    constexpr F32 SLIDE_FAST = 1.5f;
+    constexpr S32 AVATAR_SNOW_RAYS_PER_FRAME = 12;
+
+    struct AvatarSnowVolume
+    {
+        const char* mName;
+        U32 mRegion;
+        F32 mPad;
+    };
+
+    constexpr AvatarSnowVolume AVATAR_SNOW_VOLUMES[IDWeatherAvatarSnow::VOLUMES] = {
+        { "PELVIS", 0, 0.05f },       { "BUTT", 0, 0.05f },         { "BELLY", 1, 0.05f },        { "LOWER_BACK", 1, 0.05f },
+        { "CHEST", 2, 0.05f },        { "LEFT_PEC", 2, 0.04f },     { "RIGHT_PEC", 2, 0.04f },    { "UPPER_BACK", 2, 0.05f },
+        { "NECK", 3, 0.05f },         { "HEAD", 4, 0.12f },         { "L_CLAVICLE", 5, 0.05f },   { "L_UPPER_ARM", 6, 0.05f },
+        { "L_LOWER_ARM", 7, 0.04f },  { "L_HAND", 8, 0.03f },       { "R_CLAVICLE", 9, 0.05f },   { "R_UPPER_ARM", 10, 0.05f },
+        { "R_LOWER_ARM", 11, 0.04f }, { "R_HAND", 12, 0.03f },      { "L_UPPER_LEG", 13, 0.05f }, { "L_LOWER_LEG", 14, 0.05f },
+        { "L_FOOT", 15, 0.05f },      { "R_UPPER_LEG", 16, 0.05f }, { "R_LOWER_LEG", 17, 0.05f }, { "R_FOOT", 18, 0.05f },
+    };
+
+    struct AvatarSnowFrame
+    {
+        LLVector3 mAxis[3];
+        LLVector3 mOrigin;
+        bool mValid = false;
+    };
+
+    struct Volume
+    {
+        LLVector3 mAxis[3];
+        LLVector3 mCentre;
+    };
+
+    bool volumeFrom(const LLMatrix4& m, Volume& out)
+    {
+        for (S32 r = 0; r < 4; ++r)
+        {
+            for (S32 c = 0; c < 3; ++c)
+            {
+                if (!std::isfinite(m.mMatrix[r][c]))
+                {
+                    return false;
+                }
+            }
+        }
+        for (S32 i = 0; i < 3; ++i)
+        {
+            out.mAxis[i].set(m.mMatrix[i][0], m.mMatrix[i][1], m.mMatrix[i][2]);
+        }
+        out.mCentre.set(m.mMatrix[3][0], m.mMatrix[3][1], m.mMatrix[3][2]);
+        return true;
+    }
+
+    F32 step(F32 amount, F32 dt, F32 up, F32 snow, F32 rain, bool open)
+    {
+        F32 next;
+        if (up < SLIDE_UP)
+        {
+            const F32 t = llclamp((SLIDE_UP - up) / (SLIDE_UP + 0.5f), 0.f, 1.f);
+            next = amount - dt * (1.f / SLIDE_SLOW + t * t * (1.f / SLIDE_FAST - 1.f / SLIDE_SLOW));
+        }
+        else if (snow > 0.f && open && up > GATHER_UP)
+        {
+            const F32 w = llclamp((up - GATHER_UP) / (GATHER_FULL - GATHER_UP), 0.f, 1.f);
+            next = amount + dt * w * (0.2f + snow) / 72.f;
+        }
+        else if (rain > 0.f)
+        {
+            next = amount - dt / 60.f;
+        }
+        else if (open && up > GATHER_UP)
+        {
+            next = amount - dt / 300.f;
+        }
+        else
+        {
+            next = amount - dt / 120.f;
+        }
+        return llclamp(next, 0.f, 1.f);
+    }
+
+    void regionFrames(LLVOAvatar& avatar, const S32* ids, AvatarSnowFrame (&frames)[IDWeatherAvatarSnow::REGIONS])
+    {
+        bool done[IDWeatherAvatarSnow::REGIONS] = {};
+        for (U32 v = 0; v < IDWeatherAvatarSnow::VOLUMES; ++v)
+        {
+            const U32 r = AVATAR_SNOW_VOLUMES[v].mRegion;
+            if (done[r])
+            {
+                continue;
+            }
+            done[r] = true;
+            AvatarSnowFrame& f = frames[r];
+            f.mValid = false;
+            LLJoint* joint = avatar.mCollisionVolumes[ids[v]].getParent();
+            if (!joint)
+            {
+                continue;
+            }
+            Volume m;
+            if (!volumeFrom(joint->getWorldMatrix(), m))
+            {
+                continue;
+            }
+            bool ok = true;
+            for (S32 k = 0; k < 3; ++k)
+            {
+                const F32 len = m.mAxis[k].length();
+                if (!(len >= 1e-6f))
+                {
+                    ok = false;
+                    break;
+                }
+                f.mAxis[k] = m.mAxis[k] / len;
+            }
+            f.mOrigin = m.mCentre;
+            f.mValid = ok;
+        }
+    }
+
+    U64 avatarSnowStagger(const LLUUID& id)
+    {
+        U64 m = 0;
+        for (S32 i = 0; i < UUID_BYTES; ++i)
+        {
+            m = (m * 256 + id.mData[i]) % 2000;
+        }
+        return m;
+    }
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_AVATAR_SNOW("ID Weather Avatar Snow");
+}
+
+F32 IDWeatherAvatarSnow::Snowed::most() const
+{
+    F32 m = 0.f;
+    for (const auto& region : mSides)
+    {
+        for (const F32 side : region)
+        {
+            m = std::max(m, side);
+        }
+    }
+    return m;
+}
+
+void IDWeatherAvatarSnow::clear()
+{
+    mAvatars.clear();
+    mVolumeIds.clear();
+    mCandidates.clear();
+    mTexels.clear();
+    mRows = 0;
+    mLast = -1.0;
+}
+
+bool IDWeatherAvatarSnow::isClear() const
+{
+    for (const auto& entry : mAvatars)
+    {
+        if (entry.second.most() > 0.f)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void IDWeatherAvatarSnow::update(F64 now, F32 snow, F32 rain)
+{
+    LL_RECORD_BLOCK_TIME(FTM_ID_WEATHER_AVATAR_SNOW);
+    const F32 dt = mLast >= 0.0 ? llclamp((F32)(now - mLast), 0.f, 1.f) : 0.f;
+    mLast = now;
+    ++mFrame;
+    const LLVector3 eye = gAgentCamera.getCameraPositionAgent();
+
+    mCandidates.clear();
+    for (LLCharacter* character : LLCharacter::sInstances)
+    {
+        LLVOAvatar* avatar = static_cast<LLVOAvatar*>(character);
+        if (!avatar || avatar->isDead())
+        {
+            continue;
+        }
+        const LLUUID& id = avatar->getID();
+        if (auto found = mAvatars.find(id); found != mAvatars.end())
+        {
+            found->second.mFrame = mFrame;
+        }
+        if (avatar->isUIAvatar() || avatar->isControlAvatar() || avatar->mDrawable.isNull() || !avatar->getRegion() ||
+            avatar->mNumCollisionVolumes <= 0)
+        {
+            continue;
+        }
+        VolumeIds* ids = nullptr;
+        if (auto found = mVolumeIds.find(id); found != mVolumeIds.end())
+        {
+            ids = &found->second;
+        }
+        else
+        {
+            VolumeIds looked;
+            bool all = true;
+            for (U32 v = 0; v < VOLUMES; ++v)
+            {
+                std::string name = AVATAR_SNOW_VOLUMES[v].mName;
+                looked.mId[v] = avatar->getCollisionVolumeID(name);
+                all = all && looked.mId[v] >= 0;
+            }
+            if (!all)
+            {
+                continue;
+            }
+            ids = &mVolumeIds.emplace(id, looked).first->second;
+        }
+        bool complete = true;
+        for (U32 v = 0; v < VOLUMES; ++v)
+        {
+            complete = complete && ids->mId[v] < avatar->mNumCollisionVolumes;
+        }
+        if (!complete)
+        {
+            continue;
+        }
+        ids->mFrame = mFrame;
+        const bool full = !avatar->isImpostor() && avatar->getOverallAppearance() == LLVOAvatar::AOA_NORMAL;
+        mCandidates.push_back({ avatar, ids, dist_vec(avatar->getPositionAgent(), eye), full });
+    }
+    std::sort(mCandidates.begin(), mCandidates.end(),
+              [](const Candidate& a, const Candidate& b) { return a.mDistance < b.mDistance; });
+
+    S32 rays = AVATAR_SNOW_RAYS_PER_FRAME;
+    size_t gathering = 0;
+    for (const Candidate& c : mCandidates)
+    {
+        const LLUUID& id = c.mAvatar->getID();
+        if (!c.mFull || c.mDistance > AVATAR_SNOW_REACH || gathering >= AVATAR_SNOW_GATHERING)
+        {
+            if (snow <= 0.f)
+            {
+                if (auto found = mAvatars.find(id); found != mAvatars.end())
+                {
+                    const F32 melt = dt / (rain > 0.f ? 60.f : 120.f);
+                    for (auto& region : found->second.mSides)
+                    {
+                        for (F32& side : region)
+                        {
+                            side = std::max(side - melt, 0.f);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        ++gathering;
+        auto [it, added] = mAvatars.try_emplace(id);
+        Snowed& s = it->second;
+        s.mFrame = mFrame;
+        if (added)
+        {
+            s.mNextLook = now + (F64)avatarSnowStagger(id) / 1000.0;
+        }
+        s.mGathered = mFrame;
+        if (snow <= 0.f && s.most() <= 0.f)
+        {
+            continue;
+        }
+        AvatarSnowFrame frames[REGIONS];
+        regionFrames(*c.mAvatar, c.mIds->mId, frames);
+        if (snow > 0.f && now >= s.mNextLook && rays > 0)
+        {
+            s.mNextLook = now + AVATAR_SNOW_LOOK;
+            F32 top = -F32_MAX;
+            for (const AvatarSnowFrame& f : frames)
+            {
+                if (f.mValid)
+                {
+                    top = std::max(top, f.mOrigin.mV[VZ]);
+                }
+            }
+            LLVector2 asked_at[REGIONS];
+            bool asked_open[REGIONS] = {};
+            U32 asked = 0;
+            for (U32 r = 0; r < REGIONS; ++r)
+            {
+                s.mOpen[r] = false;
+                if (!frames[r].mValid)
+                {
+                    continue;
+                }
+                const LLVector2 xy(frames[r].mOrigin.mV[VX], frames[r].mOrigin.mV[VY]);
+                bool found = false;
+                for (U32 a = 0; a < asked; ++a)
+                {
+                    if (dist_vec(asked_at[a], xy) <= AVATAR_SNOW_SHARE)
+                    {
+                        s.mOpen[r] = asked_open[a];
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    const bool open = !IDWeatherRays::coveredAbove(LLVector3(xy.mV[VX], xy.mV[VY], top + AVATAR_SNOW_ABOVE),
+                                                                   AVATAR_SNOW_COVER);
+                    --rays;
+                    asked_at[asked] = xy;
+                    asked_open[asked] = open;
+                    ++asked;
+                    s.mOpen[r] = open;
+                }
+            }
+        }
+        for (U32 r = 0; r < REGIONS; ++r)
+        {
+            const AvatarSnowFrame& f = frames[r];
+            if (!f.mValid)
+            {
+                continue;
+            }
+            const F32 up[6] = { f.mAxis[0].mV[VZ], -f.mAxis[0].mV[VZ], f.mAxis[1].mV[VZ],
+                                -f.mAxis[1].mV[VZ], f.mAxis[2].mV[VZ], -f.mAxis[2].mV[VZ] };
+            for (U32 side = 0; side < 6; ++side)
+            {
+                s.mSides[r][side] = step(s.mSides[r][side], dt, up[side], snow, rain, s.mOpen[r]);
+            }
+        }
+    }
+
+    for (auto it = mAvatars.begin(); it != mAvatars.end();)
+    {
+        if (it->second.mFrame != mFrame || (it->second.mGathered != mFrame && it->second.most() <= 0.f))
+        {
+            it = mAvatars.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    for (auto it = mVolumeIds.begin(); it != mVolumeIds.end();)
+    {
+        it = it->second.mFrame != mFrame ? mVolumeIds.erase(it) : std::next(it);
+    }
+
+    mRows = 0;
+    mTexels.clear();
+    for (const Candidate& c : mCandidates)
+    {
+        if (mRows >= ROWS)
+        {
+            break;
+        }
+        if (!c.mFull || !(c.mAvatar->isVisible() || c.mAvatar->isSelf()))
+        {
+            continue;
+        }
+        auto found = mAvatars.find(c.mAvatar->getID());
+        if (found == mAvatars.end())
+        {
+            continue;
+        }
+        const Snowed& s = found->second;
+        const F32 most = s.most();
+        if (most <= 0.f)
+        {
+            continue;
+        }
+
+        const size_t base = mTexels.size();
+        mTexels.resize(base + TEXELS * 4, 0.f);
+        F32* row = mTexels.data() + base;
+        auto texel = [&](U32 t, F32 x, F32 y, F32 z, F32 w)
+        {
+            F32* p = row + t * 4;
+            p[0] = x;
+            p[1] = y;
+            p[2] = z;
+            p[3] = w;
+        };
+
+        AvatarSnowFrame frames[REGIONS];
+        regionFrames(*c.mAvatar, c.mIds->mId, frames);
+        for (U32 r = 0; r < REGIONS; ++r)
+        {
+            const AvatarSnowFrame& f = frames[r];
+            if (!f.mValid)
+            {
+                continue;
+            }
+            const U32 t = 2 + 5 * r;
+            for (U32 k = 0; k < 3; ++k)
+            {
+                texel(t + k, f.mAxis[k].mV[VX], f.mAxis[k].mV[VY], f.mAxis[k].mV[VZ], f.mOrigin.mV[k]);
+            }
+            const F32* a = s.mSides[r];
+            texel(t + 3, a[0], a[1], a[2], a[3]);
+            texel(t + 4, a[4], a[5], 0.f, 0.f);
+        }
+
+        LLVector3 lo(F32_MAX, F32_MAX, F32_MAX);
+        LLVector3 hi(-F32_MAX, -F32_MAX, -F32_MAX);
+        bool any = false;
+        for (U32 v = 0; v < VOLUMES; ++v)
+        {
+            const U32 t = 2 + REGIONS * 5 + 3 * v;
+            LLAvatarJointCollisionVolume& cv = c.mAvatar->mCollisionVolumes[c.mIds->mId[v]];
+            Volume vol;
+            bool ok = volumeFrom(cv.getWorldMatrix(), vol);
+            F32 radius[3] = {};
+            for (U32 k = 0; ok && k < 3; ++k)
+            {
+                radius[k] = vol.mAxis[k].length();
+                ok = radius[k] >= 1e-4f;
+            }
+            if (!ok)
+            {
+                for (U32 k = 0; k < 3; ++k)
+                {
+                    texel(t + k, 0.f, 0.f, 0.f, 1e9f);
+                }
+                continue;
+            }
+            const F32 pad = AVATAR_SNOW_VOLUMES[v].mPad;
+            F32 widest = 0.f;
+            for (U32 k = 0; k < 3; ++k)
+            {
+                const LLVector3 inv = vol.mAxis[k] / (radius[k] * (radius[k] + pad));
+                texel(t + k, inv.mV[VX], inv.mV[VY], inv.mV[VZ], -(inv * vol.mCentre));
+                widest = std::max(widest, radius[k] + pad);
+            }
+            for (S32 i = 0; i < 3; ++i)
+            {
+                lo.mV[i] = std::min(lo.mV[i], vol.mCentre.mV[i] - widest);
+                hi.mV[i] = std::max(hi.mV[i], vol.mCentre.mV[i] + widest);
+            }
+            any = true;
+        }
+        if (!any)
+        {
+            mTexels.resize(base);
+            continue;
+        }
+        texel(0, lo.mV[VX], lo.mV[VY], lo.mV[VZ], 0.f);
+        texel(1, hi.mV[VX], hi.mV[VY], hi.mV[VZ], most);
+        ++mRows;
+    }
+}
+
+void IDWeather::cleanAvatarSnow()
+{
+    mAvatarSnow.clear();
+}
+
 void IDWeather::cleanGround()
 {
     const U32 start = mRainWet.mStart;
@@ -1602,6 +2071,22 @@ void IDWeather::update()
         }
         const LLVector2 region(gWindVec.mV[VX], gWindVec.mV[VY]);
         mWind.advance(dt, s.mWindMin, s.mWindMax, chosen_ptr, region);
+    }
+
+    {
+        const IDWeatherSettings& e = inEffect();
+        if (e.mEnabled && e.mSnowOnAvatars)
+        {
+            const F32 snow = mRainLook.mSnowing ? mRainLook.mFall : 0.f;
+            if (snow > 0.f || !mAvatarSnow.isClear())
+            {
+                mAvatarSnow.update(now, snow, mRainLook.mRain);
+            }
+        }
+        else
+        {
+            mAvatarSnow.clear();
+        }
     }
 
     updateDebrisLook();

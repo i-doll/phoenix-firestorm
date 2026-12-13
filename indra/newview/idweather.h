@@ -11,6 +11,7 @@
 #include "idweathertrail.h"
 #include "llsd.h"
 #include "llsingleton.h"
+#include "lluuid.h"
 #include "v2math.h"
 #include "v3color.h"
 #include "v3dmath.h"
@@ -23,8 +24,11 @@
 #include <boost/signals2.hpp>
 
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
+
+class LLVOAvatar;
 
 enum class IDPrecipitation : U8 { Rain, Snow };
 enum class IDWeatherQuality : U8 { Low, Medium, High };
@@ -290,6 +294,54 @@ private:
     U32 mNextId = 1;
 };
 
+// Snow on the nearest avatars (Aurora avatar_snow.rs): six amounts per body region, one per side of the region's leading
+// joint, and one row of RGBA32F texels per snowy avatar drawn in full for the wet pass, in agent space.
+class IDWeatherAvatarSnow
+{
+public:
+    static constexpr U32 REGIONS = 19;
+    static constexpr U32 VOLUMES = 24;
+    static constexpr U32 ROWS = 16;
+    static constexpr U32 TEXELS = 2 + REGIONS * 5 + VOLUMES * 3;
+
+    void update(F64 now, F32 snow, F32 rain);
+    void clear();
+    bool isClear() const;
+    U32 rows() const { return mRows; }
+    const std::vector<F32>& texels() const { return mTexels; }
+
+private:
+    struct Snowed
+    {
+        F32 mSides[REGIONS][6] = {};
+        bool mOpen[REGIONS] = {};
+        F64 mNextLook = 0.0;
+        U32 mFrame = 0;
+        U32 mGathered = 0;
+        F32 most() const;
+    };
+    struct VolumeIds
+    {
+        S32 mId[VOLUMES];
+        U32 mFrame = 0;
+    };
+    struct Candidate
+    {
+        LLVOAvatar* mAvatar;
+        const VolumeIds* mIds;
+        F32 mDistance;
+        bool mFull;
+    };
+
+    std::unordered_map<LLUUID, Snowed> mAvatars;
+    std::unordered_map<LLUUID, VolumeIds> mVolumeIds;
+    std::vector<Candidate> mCandidates;
+    std::vector<F32> mTexels;
+    U32 mRows = 0;
+    U32 mFrame = 0;
+    F64 mLast = -1.0;
+};
+
 class IDWeather : public LLSingleton<IDWeather>
 {
     LLSINGLETON(IDWeather);
@@ -328,6 +380,8 @@ public:
     const IDFogLook& fogLook() const { return mFogLook; }
     const IDDebrisLook& debrisLook() const { return mDebrisLook; }
     const IDWeatherTumbleweeds& tumbleweeds() const { return mTumbleweeds; }
+    const IDWeatherAvatarSnow& avatarSnow() const { return mAvatarSnow; }
+    void cleanAvatarSnow();
 
     boost::signals2::signal<void()> mChanged;
 
@@ -362,6 +416,7 @@ private:
     IDFogLook mFogLook;
     IDDebrisLook mDebrisLook;
     IDWeatherTumbleweeds mTumbleweeds;
+    IDWeatherAvatarSnow mAvatarSnow;
     F64 mFogDrift[2] = { 0.0, 0.0 };
     U8 mFogDefinesAsked = 0xff;
 };
