@@ -567,6 +567,12 @@ float idAvatarSnowJoint(float d1, int r2, float d2)
     return (r2 < 0 || d2 > 1.0) ? 1.0 : smoothstep(0.0, 0.3, d2 - d1);
 }
 
+float idAvatarSnowBlended(int row, int r1, int r2, float joint, vec3 n)
+{
+    float a1 = idAvatarSnowAmount(row, r1, n);
+    return joint < 1.0 ? mix(0.5 * (a1 + idAvatarSnowAmount(row, r2, n)), a1, joint) : a1;
+}
+
 float idAvatarSnowPatches(vec3 pl)
 {
     return 0.5 + (idAvNoise3(pl * 5.0).w * 0.7 + idAvNoise3(pl * 13.0 + vec3(3.1, 7.7, 1.3)).w * 0.3 - 0.5) * 0.6;
@@ -582,13 +588,11 @@ float idAvatarSnowCover(vec3 agent, vec3 n_raw, float dist, int row, int r1, flo
         return 0.0;
     }
     float joint = idAvatarSnowJoint(d1, r2, d2);
-    float a1 = idAvatarSnowAmount(row, r1, n_raw);
+    float amount = idAvatarSnowBlended(row, r1, r2, joint, n_raw);
     vec3 pl = idAvatarSnowLocal(row, r1, agent);
     float patches = idAvatarSnowPatches(pl);
-    float amount = a1;
     if (joint < 1.0)
     {
-        amount = mix(0.5 * (a1 + idAvatarSnowAmount(row, r2, n_raw)), a1, joint);
         patches = mix(0.5 * (patches + idAvatarSnowPatches(idAvatarSnowLocal(row, r2, agent))), patches, joint);
     }
     if (amount <= 0.001)
@@ -655,9 +659,7 @@ void main()
         if (idAvatarSnowFind(agent, n_raw, row, r1, d1, r2, d2))
         {
             vec3 hue = 0.5 + 0.5 * cos(6.2832 * (float(r1) / 19.0 + vec3(0.0, 0.33, 0.67)));
-            float joint = idAvatarSnowJoint(d1, r2, d2);
-            float amount = idAvatarSnowAmount(row, r1, n_raw);
-            amount = joint < 1.0 ? mix(0.5 * (amount + idAvatarSnowAmount(row, r2, n_raw)), amount, joint) : amount;
+            float amount = idAvatarSnowBlended(row, r1, r2, idAvatarSnowJoint(d1, r2, d2), n_raw);
             shown = hue * (0.3 + 0.7 * clamp(amount, 0.0, 1.0));
         }
         frag_data[0] = vec4(pbr ? shown : linear_to_srgb(shown), albedo.a);
@@ -847,7 +849,7 @@ void main()
     vec4 out_norm = norm;
     if (puddle > 0.01 || shown > 0.002 || av_cover > 0.0)
     {
-        vec3 out_n = puddle > 0.01 ? normalize(mix(n, wet_n, a)) : (av_cover > 0.0 ? n_raw : n);
+        vec3 out_n = av_cover > 0.0 ? n_raw : (puddle > 0.01 ? normalize(mix(n, wet_n, a)) : n);
         out_n = normalize(mix(out_n, sn, shown));
         out_n = normalize(mix(out_n, av_sn, av_cover));
         out_norm.xy = octEncode(transpose(mat3(id_wet_view_to_agent)) * out_n);
