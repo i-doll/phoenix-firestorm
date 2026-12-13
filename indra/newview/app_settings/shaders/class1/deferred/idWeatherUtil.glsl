@@ -178,7 +178,7 @@ float idSnowPile(vec2 xy, float surface, float lee)
     const vec2 dirs[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
     for (int k = 0; k < 4; ++k)
     {
-        // a slanted wall rises bit by bit from the ground where a roof's edge is a jump, so it is no roof
+        // a slanted wall rises gradually from the ground; a roof's edge is a jump
         float a = idShelterHeight(xy + dirs[k] * 0.14) - surface;
         float b = idShelterHeight(xy + dirs[k] * 0.27) - surface;
         if ((a > 0.12 && a < 0.95) || (b > 0.12 && b < 0.95))

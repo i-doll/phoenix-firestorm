@@ -182,7 +182,7 @@ float idWetBuildLevel(vec2 uv, vec3 agent, vec3 n, float dist)
     return zs[count / 2];
 }
 
-// Yellow outside the memory, red assumed open, green wet, blue sheltered or snow lying (half a cover is full blue); brighter, the wetter
+// Yellow outside the memory, red assumed open, green wet, blue sheltered or snow lying (a double cover is full blue); brighter, the wetter
 vec4 idWetDebugColor(vec3 agent)
 {
     float extent = id_wet_rect.z;
