@@ -42,7 +42,7 @@ namespace
     constexpr S32 SAVED_DELETE_W = 70;
     constexpr S32 SAVED_SCROLLBAR_W = 16;
     constexpr F32 DIRECTION_STEP = 5.f;
-    constexpr S32 SNOW_ROWS_H = 52;
+    constexpr S32 SNOW_ROWS_H = 104;
     constexpr F32 FOOTPRINTS_REACH_STEP = 8.f;
     constexpr F32 FOG_HEIGHT_MIN = 1.f;
     constexpr F32 FOG_HEIGHT_MAX = 60.f;
@@ -131,6 +131,9 @@ bool IDFloaterWeather::postBuild()
     mSnowFootprintsCheck = getChild<LLCheckBoxCtrl>("snow_footprints_check");
     mSnowFootprintsReachSlider = getChild<LLSliderCtrl>("snow_footprints_reach_slider");
     mSnowFootprintsReachWord = getChild<LLTextBox>("snow_footprints_reach_word");
+    mSnowDeepCheck = getChild<LLCheckBoxCtrl>("snow_deep_check");
+    mSnowDeepReachSlider = getChild<LLSliderCtrl>("snow_deep_reach_slider");
+    mSnowDeepReachWord = getChild<LLTextBox>("snow_deep_reach_word");
     mMeltsCheck = getChild<LLCheckBoxCtrl>("melts_check");
     mFillSnowBtn = getChild<LLButton>("fill_snow_btn");
     mThunderCheck = getChild<LLCheckBoxCtrl>("thunder_check");
@@ -271,6 +274,15 @@ bool IDFloaterWeather::postBuild()
     {
         const F32 v = std::round(mSnowFootprintsReachSlider->getValueF32() / FOOTPRINTS_REACH_STEP) * FOOTPRINTS_REACH_STEP;
         editFloat(v, &IDWeatherSettings::mSnowFootprintsReach);
+    });
+    mSnowDeepCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        const bool on = mSnowDeepCheck->getValue().asBoolean();
+        edit([on](IDWeatherSettings& s) { s.mSnowDeep = on; });
+    });
+    mSnowDeepReachSlider->setCommitCallback([this](LLUICtrl*, const LLSD&)
+    {
+        editFloat(std::round(mSnowDeepReachSlider->getValueF32()), &IDWeatherSettings::mSnowDeepReach);
     });
     mSnowOnAvatarsCheck->setCommitCallback([this](LLUICtrl*, const LLSD&)
     {
@@ -493,11 +505,16 @@ void IDFloaterWeather::refreshFromState()
     mSnowFootprintsCheck->setValue(s.mSnowFootprints);
     mSnowFootprintsReachSlider->setValue(s.mSnowFootprintsReach);
     mSnowFootprintsReachWord->setText(llformat("%d m", static_cast<S32>(std::lround(s.mSnowFootprintsReach))));
+    mSnowDeepCheck->setValue(s.mSnowDeep);
+    mSnowDeepReachSlider->setValue(s.mSnowDeepReach);
+    mSnowDeepReachWord->setText(llformat("%d m", static_cast<S32>(std::lround(s.mSnowDeepReach))));
     mMeltsCheck->setValue(s.mFallMelts);
     for (LLView* view : { static_cast<LLView*>(mSnowSettlesCheck), static_cast<LLView*>(mSnowOnAvatarsCheck),
                           static_cast<LLView*>(mSnowDistanceSlider),
                           static_cast<LLView*>(mSnowDistanceWord), static_cast<LLView*>(mSnowFootprintsCheck),
                           static_cast<LLView*>(mSnowFootprintsReachSlider), static_cast<LLView*>(mSnowFootprintsReachWord),
+                          static_cast<LLView*>(mSnowDeepCheck), static_cast<LLView*>(mSnowDeepReachSlider),
+                          static_cast<LLView*>(mSnowDeepReachWord),
                           static_cast<LLView*>(mMeltsCheck), static_cast<LLView*>(mFillSnowBtn) })
     {
         view->setVisible(mSnowing);
@@ -604,6 +621,8 @@ void IDFloaterWeather::updateEnabled()
     mSnowDistanceSlider->setEnabled(settles);
     mSnowFootprintsCheck->setEnabled(settles);
     mSnowFootprintsReachSlider->setEnabled(settles && s.mSnowFootprints);
+    mSnowDeepCheck->setEnabled(settles);
+    mSnowDeepReachSlider->setEnabled(settles && s.mSnowDeep);
     mMeltsCheck->setEnabled(editable);
     const bool thunderCard = falling && !mSnowing;
     mThunderCheck->setEnabled(thunderCard);

@@ -109,6 +109,9 @@ private:
     LLCheckBoxCtrl*     mSnowFootprintsCheck = nullptr;
     LLSliderCtrl*       mSnowFootprintsReachSlider = nullptr;
     LLTextBox*          mSnowFootprintsReachWord = nullptr;
+    LLCheckBoxCtrl*     mSnowDeepCheck = nullptr;
+    LLSliderCtrl*       mSnowDeepReachSlider = nullptr;
+    LLTextBox*          mSnowDeepReachWord = nullptr;
     LLCheckBoxCtrl*     mMeltsCheck = nullptr;
     LLButton*           mFillSnowBtn = nullptr;
     LLCheckBoxCtrl*     mThunderCheck = nullptr;

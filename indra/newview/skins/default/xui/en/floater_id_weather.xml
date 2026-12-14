@@ -94,7 +94,7 @@
      width="496">
         <panel
          follows="left|top"
-         height="1532"
+         height="1584"
          layout="topleft"
          left="0"
          name="weather_panel"
@@ -549,6 +549,41 @@
          name="snow_footprints_reach_word"
          top="532"
          width="104" />
+        <check_box
+         follows="left|top"
+         height="20"
+         label="Deep snow (experimental)"
+         layout="topleft"
+         left="10"
+         name="snow_deep_check"
+         tool_tip="Lying snow stands deep on the ground, and feet sink into it."
+         top="556"
+         width="220" />
+        <slider
+         can_edit_text="false"
+         decimal_digits="0"
+         follows="left|top"
+         height="18"
+         increment="1"
+         label="Deep snow reach"
+         label_width="100"
+         layout="topleft"
+         left="10"
+         max_val="40"
+         min_val="10"
+         name="snow_deep_reach_slider"
+         show_text="false"
+         tool_tip="How far around you deep snow is drawn."
+         top="582"
+         width="350" />
+        <text
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="366"
+         name="snow_deep_reach_word"
+         top="584"
+         width="104" />
 
         <text
          follows="left|top"
@@ -557,7 +592,7 @@
          layout="topleft"
          left="10"
          name="fog_label"
-         top="564"
+         top="616"
          width="460">
             Fog
         </text>
@@ -569,7 +604,7 @@
          left="10"
          name="fog_check"
          tool_tip="Fog that pools in low places and drifts with the wind, seen only on this viewer."
-         top="586"
+         top="638"
          width="200" />
         <text
          follows="left|top"
@@ -577,7 +612,7 @@
          layout="topleft"
          left="140"
          name="fog_tier_label"
-         top="616"
+         top="668"
          width="80">
             Look
         </text>
@@ -588,7 +623,7 @@
          left="226"
          name="fog_tier_combo"
          tool_tip="Volume shows sun rays and shadows in the fog; with lights, every lamp glows through it."
-         top="612"
+         top="664"
          width="160">
             <combo_box.item label="Height" name="fog_tier_height" value="0" />
             <combo_box.item label="Volume" name="fog_tier_volume" value="1" />
@@ -609,7 +644,7 @@
          name="fog_density_slider"
          show_text="false"
          tool_tip="From a light mist to a fog you can't see through."
-         top="642"
+         top="694"
          width="220" />
         <text
          follows="left|top"
@@ -617,7 +652,7 @@
          layout="topleft"
          left="366"
          name="fog_density_word"
-         top="644"
+         top="696"
          width="104" />
         <slider
          can_edit_text="false"
@@ -634,7 +669,7 @@
          name="fog_height_slider"
          show_text="false"
          tool_tip="How high the fog rises above the ground before it thins."
-         top="668"
+         top="720"
          width="220" />
         <text
          follows="left|top"
@@ -642,7 +677,7 @@
          layout="topleft"
          left="366"
          name="fog_height_word"
-         top="670"
+         top="722"
          width="104" />
         <slider
          can_edit_text="false"
@@ -659,7 +694,7 @@
          name="fog_drift_slider"
          show_text="false"
          tool_tip="How much of the wind's speed carries the fog."
-         top="694"
+         top="746"
          width="220" />
         <text
          follows="left|top"
@@ -667,7 +702,7 @@
          layout="topleft"
          left="366"
          name="fog_drift_word"
-         top="696"
+         top="748"
          width="104" />
         <slider
          can_edit_text="false"
@@ -684,7 +719,7 @@
          name="fog_glow_slider"
          show_text="false"
          tool_tip="Spreads the light evenly, or gathers it in a tight glow around the sun and lamps."
-         top="720"
+         top="772"
          width="220" />
         <text
          follows="left|top"
@@ -692,7 +727,7 @@
          layout="topleft"
          left="366"
          name="fog_glow_word"
-         top="722"
+         top="774"
          width="104" />
         <check_box
          follows="left|top"
@@ -701,7 +736,7 @@
          layout="topleft"
          left="10"
          name="fog_from_sky_check"
-         top="748"
+         top="800"
          width="300" />
         <check_box
          follows="left|top"
@@ -710,7 +745,7 @@
          layout="topleft"
          left="10"
          name="fog_follow_sky_check"
-         top="772"
+         top="824"
          width="200" />
         <color_swatch
          can_apply_immediately="true"
@@ -721,7 +756,7 @@
          left="226"
          name="fog_colour_swatch"
          tool_tip="The fog's own colour."
-         top="771"
+         top="823"
          width="60" />
         <check_box
          follows="left|top"
@@ -731,7 +766,7 @@
          left="10"
          name="fog_follows_fall_check"
          tool_tip="While rain or snow falls, the fog takes its colour unless it is white."
-         top="798"
+         top="850"
          width="300" />
 
         <check_box
@@ -742,7 +777,7 @@
          layout="topleft"
          left="10"
          name="wind_check"
-         top="830"
+         top="882"
          width="120" />
         <check_box
          follows="left|top"
@@ -752,7 +787,7 @@
          left="10"
          name="follow_check"
          tool_tip="Blows the same way as the region’s own wind."
-         top="852"
+         top="904"
          width="200" />
         <text
          follows="left|top"
@@ -761,7 +796,7 @@
          layout="topleft"
          left="25"
          name="wind_north_label"
-         top="878"
+         top="930"
          width="90">
             N
         </text>
@@ -771,7 +806,7 @@
          layout="topleft"
          left="25"
          name="wind_dial"
-         top="892"
+         top="944"
          width="90" />
         <text
          follows="left|top"
@@ -780,7 +815,7 @@
          layout="topleft"
          left="10"
          name="wind_summary"
-         top="986"
+         top="1038"
          width="120"
          word_wrap="true" />
         <slider
@@ -797,7 +832,7 @@
          min_val="0"
          name="lulls_slider"
          show_text="false"
-         top="892"
+         top="944"
          width="250" />
         <text
          follows="left|top"
@@ -805,7 +840,7 @@
          layout="topleft"
          left="396"
          name="lulls_word"
-         top="894"
+         top="946"
          width="74" />
         <slider
          can_edit_text="false"
@@ -821,7 +856,7 @@
          min_val="0"
          name="gusts_slider"
          show_text="false"
-         top="920"
+         top="972"
          width="250" />
         <text
          follows="left|top"
@@ -829,7 +864,7 @@
          layout="topleft"
          left="396"
          name="gusts_word"
-         top="922"
+         top="974"
          width="74" />
         <slider
          can_edit_text="true"
@@ -845,7 +880,7 @@
          min_val="0"
          name="from_slider"
          show_text="true"
-         top="948"
+         top="1000"
          width="330" />
         <text
          follows="left|top"
@@ -854,7 +889,7 @@
          layout="topleft"
          left="10"
          name="debris_label"
-         top="1024"
+         top="1076"
          width="460">
             Debris
         </text>
@@ -866,7 +901,7 @@
          left="10"
          name="debris_check"
          tool_tip="Leaves, sand, paper, embers or dust carried by the wind, seen only on this viewer."
-         top="1046"
+         top="1098"
          width="200" />
         <text
          follows="left|top"
@@ -874,7 +909,7 @@
          layout="topleft"
          left="140"
          name="debris_kind_label"
-         top="1076"
+         top="1128"
          width="80">
             Kind
         </text>
@@ -884,7 +919,7 @@
          layout="topleft"
          left="226"
          name="debris_kind_combo"
-         top="1072"
+         top="1124"
          width="160">
             <combo_box.item label="Leaves" name="debris_kind_leaves" value="0" />
             <combo_box.item label="Sand" name="debris_kind_sand" value="1" />
@@ -907,7 +942,7 @@
          name="debris_density_slider"
          show_text="false"
          tool_tip="How much the wind carries; more in strong wind and gusts."
-         top="1102"
+         top="1154"
          width="220" />
         <text
          follows="left|top"
@@ -915,7 +950,7 @@
          layout="topleft"
          left="366"
          name="debris_density_word"
-         top="1104"
+         top="1156"
          width="104" />
         <check_box
          follows="left|top"
@@ -925,7 +960,7 @@
          left="140"
          name="debris_stream_check"
          tool_tip="Where no tree is near, a few leaves still come from upwind."
-         top="1130"
+         top="1182"
          width="260" />
         <check_box
          follows="left|top"
@@ -935,7 +970,7 @@
          left="10"
          name="tumbleweeds_check"
          tool_tip="Tumbleweeds roll across open ground with the wind."
-         top="1158"
+         top="1210"
          width="200" />
         <text
          follows="left|top"
@@ -944,7 +979,7 @@
          layout="topleft"
          left="10"
          name="thunder_label"
-         top="1186"
+         top="1238"
          width="460">
             Thunder
         </text>
@@ -956,7 +991,7 @@
          left="10"
          name="thunder_check"
          tool_tip="Thunder and lightning in heavy rain."
-         top="1208"
+         top="1260"
          width="200" />
         <slider
          can_edit_text="false"
@@ -973,7 +1008,7 @@
          name="thunder_frequency_slider"
          show_text="false"
          tool_tip="How often lightning strikes. Heavier rain brings more."
-         top="1234"
+         top="1286"
          width="350" />
         <text
          follows="left|top"
@@ -981,7 +1016,7 @@
          layout="topleft"
          left="366"
          name="thunder_frequency_word"
-         top="1236"
+         top="1288"
          width="104" />
         <text
          follows="left|top"
@@ -989,7 +1024,7 @@
          layout="topleft"
          left="10"
          name="thunder_snow_note"
-         top="1258"
+         top="1310"
          visible="false"
          width="460">
             Thunder rests while it snows.
@@ -1001,7 +1036,7 @@
          layout="topleft"
          left="10"
          name="aurora_label"
-         top="1286"
+         top="1338"
          width="460">
             Northern lights
         </text>
@@ -1013,7 +1048,7 @@
          left="10"
          name="aurora_check"
          tool_tip="Curtains of light in the night sky, seen only on this viewer."
-         top="1308"
+         top="1360"
          width="200" />
         <slider
          can_edit_text="false"
@@ -1030,7 +1065,7 @@
          name="aurora_intensity_slider"
          show_text="false"
          tool_tip="How bright the aurora is, from a faint glow to a strong display."
-         top="1334"
+         top="1386"
          width="220" />
         <text
          follows="left|top"
@@ -1038,7 +1073,7 @@
          layout="topleft"
          left="366"
          name="aurora_intensity_word"
-         top="1336"
+         top="1388"
          width="104" />
         <text
          follows="left|top"
@@ -1047,7 +1082,7 @@
          layout="topleft"
          left="25"
          name="aurora_north_label"
-         top="1362"
+         top="1414"
          width="90">
             N
         </text>
@@ -1058,7 +1093,7 @@
          left="25"
          name="aurora_dial"
          tool_tip="Which way the curtains run across the sky."
-         top="1376"
+         top="1428"
          width="90" />
         <text
          follows="left|top"
@@ -1067,7 +1102,7 @@
          layout="topleft"
          left="10"
          name="aurora_direction_word"
-         top="1470"
+         top="1522"
          width="120"
          word_wrap="true" />
         <slider
@@ -1085,7 +1120,7 @@
          name="aurora_height_slider"
          show_text="false"
          tool_tip="How high its base sits, from the horizon to overhead."
-         top="1388"
+         top="1440"
          width="220" />
         <text
          follows="left|top"
@@ -1093,7 +1128,7 @@
          layout="topleft"
          left="366"
          name="aurora_height_word"
-         top="1390"
+         top="1442"
          width="104" />
         <text
          follows="left|top"
@@ -1101,7 +1136,7 @@
          layout="topleft"
          left="140"
          name="aurora_colours_label"
-         top="1428"
+         top="1480"
          width="80">
             Colours
         </text>
@@ -1112,7 +1147,7 @@
          left="226"
          name="aurora_colours_combo"
          tool_tip="The colour at the top of the curtains."
-         top="1424"
+         top="1476"
          width="120">
             <combo_box.item label="Green" name="aurora_green" value="0" />
             <combo_box.item label="Violet" name="aurora_violet" value="1" />
@@ -1125,7 +1160,7 @@
          layout="topleft"
          left="10"
          name="aurora_note"
-         top="1506"
+         top="1558"
          width="460">
             Seen only after sunset.
         </text>
