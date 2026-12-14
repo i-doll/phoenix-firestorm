@@ -11,16 +11,20 @@
 
 #include "idheadless.h"
 #include "idweather.h"
+#include "idweatheraudio.h"
 #include "llagent.h"
 #include "llavatarjoint.h"
 #include "llcharacter.h"
 #include "llframetimer.h"
+#include "llgltfmaterial.h"
+#include "lltextureentry.h"
 #include "llviewercamera.h"
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"
 #include "llviewerregion.h"
 #include "llvoavatarself.h"
 #include "llworld.h"
+
 
 #include <algorithm>
 #include <array>
@@ -74,6 +78,7 @@ namespace
     constexpr F32 OBJECT_EVERY = 0.15f;
     constexpr F32 OBJECT_DOWN = 0.3f;
     constexpr F32 OBJECT_WIDEST = 2.f;
+    constexpr F32 INVISIBLE_ALPHA = 0.02f;
     constexpr F32 PRINT_EVERY = 0.04f;
     constexpr F32 FOOT_PRESS = 0.8f;
     constexpr F32 FOOT_SCUFF = 0.3f;
@@ -86,6 +91,7 @@ namespace
     constexpr size_t GROUND_VEHICLES = 32;
     constexpr F32 MOVER_JUMP = 1.f;
     constexpr F32 MOVING_SPEED = 0.2f;
+    constexpr F32 RIDER_REACH = 0.35f;
     constexpr F64 BODY_FORGET_SECONDS = 2.0;
 
     struct Volume
@@ -242,6 +248,28 @@ namespace
         return false;
     }
 
+    bool invisible(const LLViewerObject& prim)
+    {
+        const U8 faces = prim.getNumTEs();
+        for (U8 i = 0; i < faces; ++i)
+        {
+            const LLTextureEntry* te = prim.getTE(i);
+            if (!te)
+            {
+                continue;
+            }
+            const LLGLTFMaterial* gltf = te->getGLTFRenderMaterial();
+            const F32 alpha = !gltf ? te->getColor().mV[VALPHA]
+                              : gltf->mAlphaMode != LLGLTFMaterial::ALPHA_MODE_OPAQUE ? gltf->mBaseColor.mV[VALPHA]
+                                                                                      : 1.f;
+            if (alpha >= INVISIBLE_ALPHA)
+            {
+                return false;
+            }
+        }
+        return faces > 0;
+    }
+
     F32 printSpacing(const IDSnowPrint& p)
     {
         return llclamp(p.mV[3] * p.mV[7] * 0.7f, BODY_EVERY_MIN, BODY_EVERY);
@@ -261,11 +289,11 @@ namespace
         return std::nullopt;
     }
 
-    bool dragJoin(const LLVector2& from, const LLVector2& to, F32 half_width, F32 weight, F32 z, F32 fallen, IDSnowPrint& out)
+    bool dragJoin(const LLVector2& from, const LLVector2& to, F32 half_width, F32 weight, F32 z, F32 fallen, F32 longest, IDSnowPrint& out)
     {
         const LLVector2 d = to - from;
         const F32 len = d.length();
-        if (!(len >= 1e-3f && len <= DRAG_JOIN))
+        if (!(len >= 1e-3f && len <= longest))
         {
             return false;
         }
@@ -311,6 +339,28 @@ namespace
             return std::nullopt;
         }
         return footPress(over);
+    }
+
+    std::optional<F32> riderStep(IDWeatherTrail::Foot& foot, const LLVector3& at, std::optional<F32> ground, F64 time)
+    {
+        if (!ground)
+        {
+            foot.mTime = time;
+            foot.mAt = at;
+            foot.mGrounded = false;
+            return std::nullopt;
+        }
+        const std::optional<F32> step = advance(foot, at, ground, time);
+        return foot.mOver < RIDER_REACH ? step : std::nullopt;
+    }
+
+    F32 reachAcross(const IDSnowPrint& p, const LLVector2& across)
+    {
+        const LLVector2 along(std::cos(p.mV[2]), std::sin(p.mV[2]));
+        const LLVector2 side(-along.mV[VY], along.mV[VX]);
+        const F32 a = p.mV[3] * (along * across);
+        const F32 b = p.mV[3] * p.mV[7] * (side * across);
+        return std::sqrt(a * a + b * b);
     }
 
     std::optional<F32> landHeight(const LLVector3& agent)
@@ -476,14 +526,14 @@ void IDWeatherTrail::press(F32 dt, bool on, F32 snowing)
         {
             continue;
         }
-        if (dist2D(avatar->getPositionAgent(), middle) > radius || ridesSomethingMoving(*avatar))
+        if (dist2D(avatar->getPositionAgent(), middle) > radius)
         {
             continue;
         }
         Body& body = mBodies[avatar->getID()];
         body.mSeen = now;
         body.mFrame = mFrame;
-        pressAvatar(body, *avatar, now);
+        pressAvatar(body, *avatar, now, ridesSomethingMoving(*avatar));
     }
 
     for (auto it = mBodies.begin(); it != mBodies.end();)
@@ -514,7 +564,7 @@ void IDWeatherTrail::press(F32 dt, bool on, F32 snowing)
     add();
 }
 
-void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
+void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now, bool riding)
 {
     if (!body.mLookedUp)
     {
@@ -536,6 +586,12 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
         cv.updateWorldMatrix();
         return volumeFrom(cv.getXform()->getWorldMatrix(), out);
     };
+
+    if (riding && (body.mRideGroundAt < 0.0 || now < body.mRideGroundAt || now - body.mRideGroundAt >= 0.25))
+    {
+        body.mRideGround = IDWeatherRays::groundBelow(avatar.getPositionAgent(), 4.f);
+        body.mRideGroundAt = now;
+    }
 
     const F32 fallen = mFallen;
     const bool standing = !avatar.mInAir || avatar.isSitting();
@@ -559,7 +615,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
             foot.mLow = at.mV[VZ];
             foot.mAt = at;
         }
-        const std::optional<F32> step = advance(foot, at, landHeight(at), now);
+        const std::optional<F32> step = riding ? riderStep(foot, at, body.mRideGround, now) : advance(foot, at, landHeight(at), now);
         if (!step || !standing)
         {
             foot.mDragging = false;
@@ -574,7 +630,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
         const F32 half_length = llclamp(forward.length() * 1.1f, 0.08f, 0.2f);
         IDSnowPrint join;
         if (foot.mDragging && foot.mPrinted &&
-            dragJoin(foot.mPrintAt, at2, half_length * SOLE_WIDTH, llmin(weight, foot.mPrintWeight), at.mV[VZ], fallen, join))
+            dragJoin(foot.mPrintAt, at2, half_length * SOLE_WIDTH, llmin(weight, foot.mPrintWeight), at.mV[VZ], fallen, DRAG_JOIN, join))
         {
             mPressed.push_back(join);
         }
@@ -601,7 +657,7 @@ void IDWeatherTrail::pressAvatar(Body& body, LLVOAvatar& avatar, F64 now)
             ground = ground ? llmin(*ground, body.mFeet[k].mLow) : body.mFeet[k].mLow;
         }
     }
-    if (ground && standing)
+    if (ground && standing && !riding)
     {
         auto pressPart = [&](S32 k, const Volume& v, F32 press)
         {
@@ -712,6 +768,7 @@ void IDWeatherTrail::pressMover(Mover& mover, bool known, LLViewerObject& root, 
 {
     struct Prim
     {
+        LLUUID mID;
         Volume mVolume;
         F32 mLand;
         F32 mUnder;
@@ -723,14 +780,14 @@ void IDWeatherTrail::pressMover(Mover& mover, bool known, LLViewerObject& root, 
         LLMatrix4 m;
         m.initAll(prim.getScale() * 0.5f, prim.getRotationRegion(), at);
         Volume v;
-        if (!volumeFrom(m, v) || tooWide(v))
+        if (!volumeFrom(m, v) || tooWide(v) || invisible(prim))
         {
             return;
         }
         const std::optional<F32> land = landHeight(at);
         if (land)
         {
-            prims.push_back({ v, *land, v.mCentre.mV[VZ] - halfHeight(v) });
+            prims.push_back({ prim.getID(), v, *land, v.mCentre.mV[VZ] - halfHeight(v) });
         }
     };
     collect(root);
@@ -750,6 +807,12 @@ void IDWeatherTrail::pressMover(Mover& mover, bool known, LLViewerObject& root, 
     mover.mTurned = root.getRotationRegion();
     mover.mFrame = mFrame;
     mover.mTime = now;
+    std::unordered_map<LLUUID, IDSnowPrint> last;
+    last.swap(mover.mLast);
+    if (fresh)
+    {
+        last.clear();
+    }
     if (prims.empty())
     {
         mover.mGrounded = false;
@@ -763,10 +826,28 @@ void IDWeatherTrail::pressMover(Mover& mover, bool known, LLViewerObject& root, 
     for (const Prim& prim : prims)
     {
         IDSnowPrint print;
-        if (ovalPrint(prim.mVolume, prim.mLand + mover.mOver, OBJECT_DOWN, 0.f, OBJECT_PRESS, OBJECT_WIDEST, mFallen, print))
+        if (!ovalPrint(prim.mVolume, prim.mLand + mover.mOver, OBJECT_DOWN, 0.f, OBJECT_PRESS, OBJECT_WIDEST, mFallen, print))
         {
-            mPressed.push_back(print);
+            continue;
         }
+        auto before = last.find(prim.mID);
+        if (before != last.end())
+        {
+            const IDSnowPrint& was = before->second;
+            const LLVector2 from(was.mV[0], was.mV[1]);
+            const LLVector2 to(print.mV[0], print.mV[1]);
+            const LLVector2 across(from.mV[VY] - to.mV[VY], to.mV[VX] - from.mV[VX]);
+            const F32 across_len = across.length();
+            IDSnowPrint join;
+            if (across_len > 1e-3f &&
+                dragJoin(from, to, llmin(reachAcross(was, across / across_len), reachAcross(print, across / across_len)),
+                         llmin(was.mV[6], print.mV[6]), print.mV[4], mFallen, MOVER_JUMP, join))
+            {
+                mPressed.push_back(join);
+            }
+        }
+        mover.mLast[prim.mID] = print;
+        mPressed.push_back(print);
     }
 }
 

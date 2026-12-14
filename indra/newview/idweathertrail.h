@@ -15,6 +15,7 @@
 #include "v3math.h"
 
 #include <deque>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -80,6 +81,8 @@ private:
         U32 mFrame = 0;
         Foot mFeet[FEET];
         PartTrail mParts[BODY + JOINTS];
+        std::optional<F32> mRideGround;
+        F64 mRideGroundAt = -1.0;
     };
 
     struct Mover
@@ -90,10 +93,11 @@ private:
         F64 mTime = 0.0;
         F32 mOver = 0.f;
         bool mGrounded = false;
+        std::unordered_map<LLUUID, IDSnowPrint> mLast;
     };
 
     void forget();
-    void pressAvatar(Body& body, LLVOAvatar& avatar, F64 now);
+    void pressAvatar(Body& body, LLVOAvatar& avatar, F64 now, bool riding);
     void pressObjects(const LLVector3& middle, F32 radius, F64 now);
     void pressMover(Mover& mover, bool known, LLViewerObject& root, F64 now);
     void add();
