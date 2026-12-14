@@ -1993,6 +1993,7 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     static LLStaticHashedString s_snow_sun("id_snow_sun");
     static LLStaticHashedString s_snow_tint("id_rain_tint_snow");
     static LLStaticHashedString s_sand("id_sand_level");
+    static LLStaticHashedString s_cover("id_wet_cover");
     static LLCachedControl<bool> debug(gSavedSettings, "IDWeatherWetDebug", false);
 
     ViewTerms terms;
@@ -2055,6 +2056,14 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, &gbuffer, true, LLTexUnit::TFO_POINT);
     bindShelter(shader);
     bindWet(shader);
+    const bool deep = mDeepDrawnView && mDeepBase.isComplete();
+    mDeepDrawnView = false;
+    if (deep)
+    {
+        const IDRainWet& wet = weather.rainWet();
+        bindDeepSnowBase(shader);
+        shader.uniform4f(s_cover, wet.mSnowRate, wet.mSnow, wet.mFlags + 4.f, 0.f);
+    }
     bindRainLook(shader);
     bindWetTime(shader);
     shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(terms.mInvProj));
@@ -2081,6 +2090,10 @@ void IDWeatherRender::renderWetSurfaces(LLPipeline& pipe)
     pipe.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
     unbindAvatarSnow(shader);
+    if (deep)
+    {
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_BASE_MAP);
+    }
     shader.unbindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP);
     if (snow_detail)
     {
@@ -2347,6 +2360,7 @@ void IDWeatherRender::updateTrail()
 {
     static LLStaticHashedString s_trail("id_snow_trail");
     static LLStaticHashedString s_first("id_snow_print_first");
+    static LLStaticHashedString s_cover("id_wet_cover");
 
     const IDWeather& weather = IDWeather::instance();
     const IDWeatherSettings& effect = weather.inEffect();
@@ -2455,6 +2469,12 @@ void IDWeatherRender::updateTrail()
 
         shader.bind();
         bindShelter(shader);
+        bindWet(shader);
+        if (deepSnowWanted())
+        {
+            const IDRainWet& wet = weather.rainWet();
+            shader.uniform4f(s_cover, wet.mSnowRate, wet.mSnow, wet.mFlags + 4.f, 0.f);
+        }
         const S32 channel = shader.enableTexture(LLShaderMgr::ID_SNOW_PRINTS_MAP, LLTexUnit::TT_TEXTURE);
         if (channel > -1)
         {
@@ -2468,6 +2488,8 @@ void IDWeatherRender::updateTrail()
         glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)held);
 
         shader.unbindTexture(LLShaderMgr::ID_SNOW_PRINTS_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
         shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
         shader.unbind();
         glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);

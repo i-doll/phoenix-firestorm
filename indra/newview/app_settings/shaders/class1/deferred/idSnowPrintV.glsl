@@ -10,6 +10,7 @@
 uniform sampler2D id_snow_prints_map;   // two RGBA32F texels a print, as IDSnowPrint holds it
 uniform int id_snow_print_first;        // the ring slot of instance 0
 uniform vec4 id_snow_trail;             // xy map corner (agent), z extent (m), w fallen now
+uniform vec4 id_wet_cover;
 
 flat out vec4 vary_print_stamp;
 flat out float vary_print_oval;
@@ -18,6 +19,7 @@ flat out float vary_print_depth;
 out vec2 vary_print_world;
 
 float idShelterHeight(vec2 agent_xy);
+float idRainSnowMemory(vec2 agent_xy);
 
 const int ID_SNOW_PRINTS = 16384;
 const int ID_SNOW_PRINTS_PER_ROW = 128;
@@ -40,6 +42,15 @@ void main()
     if (surface > -1.0e8 && (b.x - surface > 0.45 || b.x - surface < -0.5))
     {
         depth = 0.0;
+    }
+    if ((uint(id_wet_cover.z + 0.5) & 4u) != 0u && b.w > 0.0 && surface > -1.0e8 && depth > 0.0)
+    {
+        float stands = idRainSnowMemory(a.xy) * 0.25 * 0.8;
+        if (stands > 0.01)
+        {
+            float down = clamp((surface + stands - b.x) / stands, 0.0, 1.0);
+            depth = max(depth, down * kept);
+        }
     }
 
     vec2 c = ID_PRINT_CORNERS[gl_VertexID % 6];

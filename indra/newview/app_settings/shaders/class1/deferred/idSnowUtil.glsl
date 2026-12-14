@@ -76,6 +76,7 @@ const float ID_SNOW_BASE_NEAR = 0.3;
 float idRainTerrain(vec2 agent_xy);
 vec3 idRainTerrainNormal(vec2 xy);
 float idRainTerrainBend(vec2 xy, float terrain);
+float idRainSnowMemory(vec2 agent_xy);
 
 bool idSnowBaseOpen(vec4 v)
 {
@@ -532,6 +533,7 @@ vec2 idSnowGroundTilt(vec2 xy, float z, bool terrain)
 uniform vec4 id_shelter_rect;
 uniform int id_shelter_valid;
 uniform vec4 id_wet_rect;
+uniform vec4 id_wet_cover;
 
 const float ID_SNOW_DEEP_TOP = 0.25;
 const float ID_SNOW_MESH_SOLID = 0.65;
@@ -568,4 +570,80 @@ float idSnowDeepMapsInside(vec2 xy)
     float shelter = min(min(u.x, 1.0 - u.x), min(u.y, 1.0 - u.y)) * id_shelter_rect.z;
     float memory = min(min(m.x, 1.0 - m.x), min(m.y, 1.0 - m.y)) * id_wet_rect.z;
     return min(shelter, memory);
+}
+
+// 0 the ground, 0.4 within a few centimetres of it (deep snow's thin edge, or bare ground), 1 deep snow's own surface
+float idDeepSnowOver(vec3 world, vec3 cam)
+{
+    if ((uint(id_wet_cover.z + 0.5) & 4u) == 0u)
+    {
+        return 0.0;
+    }
+    if (idSnowDeepMapsInside(world.xy) < 3.0)
+    {
+        return 0.0;
+    }
+    vec2 d = abs(world.xy - id_snow_mesh.xy);
+    if (max(d.x, d.y) > id_snow_mesh.z * ID_SNOW_MESH_EDGE_FROM)
+    {
+        return 0.0;
+    }
+    vec4 base = idSnowBaseAt(world.xy);
+    if (base.w < -0.5)
+    {
+        return 0.0;
+    }
+    float base_z = idSnowBaseOwn(base);
+    if (base_z < -1.0e8)
+    {
+        return 0.0;
+    }
+    float surface = idSnowMeshSurface(world.xy);
+    if (surface < -1.0e8 || abs(base_z - surface) > 0.15 + 0.5 * max(world.z - surface, 0.0))
+    {
+        return 0.0;
+    }
+    if (idSnowBaseOn(world.xy) < 0.5 && world.z - surface < 0.35)
+    {
+        return 0.0;
+    }
+    float up = world.z - surface;
+    if (up > 0.35)
+    {
+        vec2 side[4] = vec2[4](vec2(0.1, 0.0), vec2(-0.1, 0.0), vec2(0.0, 0.1), vec2(0.0, -0.1));
+        for (int k = 0; k < 4; ++k)
+        {
+            float beside = world.z - idSnowMeshSurface(world.xy + side[k]);
+            if (beside > -0.02 && beside < ID_SNOW_DEEP_TOP && idRainSnowMemory(world.xy + side[k]) > ID_SNOW_MESH_SOLID)
+            {
+                return 1.0;
+            }
+        }
+    }
+    const float pile_max = 2.0;
+    if (!(up > 0.005 && up < ID_SNOW_DEEP_TOP * pile_max + 0.02))
+    {
+        return 0.0;
+    }
+    float lying = idRainSnowMemory(world.xy);
+    if (lying <= ID_SNOW_MESH_SOLID)
+    {
+        return 0.0;
+    }
+    float pressed = idSnowPrintAt(world.xy);
+    if (pressed < 0.2)
+    {
+        float terrain = idRainTerrain(world.xy);
+        float bend = idRainTerrainBend(world.xy, terrain);
+        float far_off = clamp((distance(world, cam) - 15.0) * 0.012, 0.0, 0.4);
+        if (bend >= 0.0 && abs(world.z - terrain) < 0.03 + bend + far_off)
+        {
+            return 0.0;
+        }
+    }
+    if (lying * smoothstep(0.55, 0.85, idSnowMeshGround(world.xy).z) <= ID_SNOW_MESH_SOLID)
+    {
+        return 0.0;
+    }
+    return (up < 0.07 && pressed < 0.2) ? 0.4 : 1.0;
 }

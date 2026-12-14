@@ -52,6 +52,7 @@ float idSnowPillow(vec2 xy);
 float idShelterHeight(vec2 agent_xy);
 vec4 idSnowCover(vec3 at, vec3 lies_at, vec3 n, vec3 lit, vec2 q, float dist, vec3 cam, float px,
                  float known, float shaped, float sunk, out vec3 sn);
+float idDeepSnowOver(vec3 world, vec3 cam);
 
 uniform vec4 id_wet_cover;
 uniform vec4 id_snow_far;              // x snow distance (0: no snow), y 1 with the detail textures
@@ -457,6 +458,12 @@ void main()
     {
         discard;
     }
+    float deep = (idRainSnowing() || id_wet_cover.y > 1e-4) ? idDeepSnowOver(agent, id_wet_cam.xyz) : 0.0;
+    if (deep > 0.5)
+    {
+        discard;
+    }
+    bool thin = deep > 0.1;
 
     vec4 albedo = texelFetch(diffuseRect, pixel, 0);
     vec4 spec = texelFetch(specularRect, pixel, 0);
@@ -501,6 +508,7 @@ void main()
     {
         snow_on = false;
         sand_on = false;
+        thin = false;
     }
     if (dist > far && !snow_on && !sand_on && !on_avatar)
     {
@@ -513,7 +521,7 @@ void main()
     float reach = 0.0;
     float open = 0.0;
     float level = 0.0;
-    if (dist <= far && heavy > 0.0 && n.z + 0.1 >= 0.5)
+    if (!thin && dist <= far && heavy > 0.0 && n.z + 0.1 >= 0.5)
     {
         open = idRainWetMemory(agent + n * 0.05);
         if (open < 0.0)
