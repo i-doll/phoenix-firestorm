@@ -293,6 +293,9 @@ LLGLSLShader            gIDWeatherTumbleweedProgram;
 LLGLSLShader            gIDWeatherTumbleweedMotionProgram;
 LLGLSLShader            gIDSnowPrintProgram;
 LLGLSLShader            gIDSnowBaseProgram;
+LLGLSLShader            gIDSnowPointsProgram;
+LLGLSLShader            gIDSnowShapeProgram;
+LLGLSLShader            gIDSnowCellsProgram;
 LLGLSLShader            gIDLightningProgram;
 LLGLSLShader            gIDAuroraFieldProgram;
 LLGLSLShader            gIDAuroraLightProgram;
@@ -2435,6 +2438,9 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDWeatherTumbleweedMotionProgram.unload();
         gIDSnowPrintProgram.unload();
         gIDSnowBaseProgram.unload();
+        gIDSnowPointsProgram.unload();
+        gIDSnowShapeProgram.unload();
+        gIDSnowCellsProgram.unload();
         gIDLightningProgram.unload();
         gIDAuroraFieldProgram.unload();
         gIDAuroraLightProgram.unload();
@@ -4989,6 +4995,50 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDSnowBaseProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
             gIDSnowBaseProgram.unload();
+        }
+
+        gIDSnowPointsProgram.mName = "deferred/idSnowGridF.glsl (points)";
+        gIDSnowPointsProgram.mShaderFiles.clear();
+        gIDSnowPointsProgram.clearPermutations();
+        gIDSnowPointsProgram.addPermutation("ID_SNOW_POINTS", "1");
+        gIDSnowPointsProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDSnowPointsProgram.mShaderFiles.push_back(make_pair("deferred/idSnowGridF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowPointsProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowPointsProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowPointsProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDSnowPointsProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDSnowPointsProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
+            gIDSnowPointsProgram.unload();
+        }
+
+        gIDSnowShapeProgram.mName = "deferred/idSnowGridF.glsl (shape)";
+        gIDSnowShapeProgram.mShaderFiles.clear();
+        gIDSnowShapeProgram.clearPermutations();
+        gIDSnowShapeProgram.addPermutation("ID_SNOW_SHAPE", "1");
+        gIDSnowShapeProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDSnowShapeProgram.mShaderFiles.push_back(make_pair("deferred/idSnowGridF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowShapeProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowShapeProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowShapeProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDSnowShapeProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDSnowShapeProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
+            gIDSnowShapeProgram.unload();
+        }
+
+        gIDSnowCellsProgram.mName = "deferred/idSnowGridF.glsl";
+        gIDSnowCellsProgram.mShaderFiles.clear();
+        gIDSnowCellsProgram.clearPermutations();
+        gIDSnowCellsProgram.mShaderFiles.push_back(make_pair("deferred/postDeferredNoTCV.glsl", GL_VERTEX_SHADER));
+        gIDSnowCellsProgram.mShaderFiles.push_back(make_pair("deferred/idSnowGridF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowCellsProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowCellsProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowCellsProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDSnowCellsProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDSnowCellsProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
+            gIDSnowCellsProgram.unload();
         }
 
         gIDLightningProgram.mName = "deferred/idLightningV.glsl";

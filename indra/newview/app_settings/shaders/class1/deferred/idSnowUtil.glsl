@@ -208,3 +208,323 @@ vec2 idSnowBaseTerrain(float z, vec2 xy)
     }
     return vec2(t, 1.0);
 }
+
+const float ID_SNOW_MESH_FIRST = 7.68;
+const float ID_SNOW_MESH_EDGE_FROM = 0.85;
+const float ID_SNOW_MESH_EDGE_END = 0.98;
+const float ID_SNOW_MESH_MORPH_FROM = 0.7;
+const float ID_SNOW_MESH_MORPH_TO = 0.9;
+
+struct IDShelterPlane
+{
+    float h;
+    vec2 g;
+    vec2 c;
+};
+
+vec3 idShelterTexel(vec2 agent_xy);
+float idShelterHeightAt(ivec2 at);
+float idShelterHeight(vec2 agent_xy);
+IDShelterPlane idShelterFit(vec2 st);
+float idShelterPlaneAt(IDShelterPlane plane, vec2 p);
+bool idShelterPlanar(IDShelterPlane plane, ivec2 s0, vec4 h);
+float idSnowNoise(vec2 p);
+
+struct IDSnowSquare
+{
+    vec2 me;
+    float s;
+    float half_;
+    vec2 origin;
+    bool last;
+};
+
+// x cells a side, y reach (m), z levels
+vec3 idSnowMeshGrid()
+{
+    uint grid = uint(id_snow_mesh.w + 0.5);
+    return vec3(float(max(grid / 16u, 2u)), id_snow_mesh.z, float(max(grid % 16u, 1u)));
+}
+
+float idSnowMeshEdge(vec2 xy, vec2 me, float reach)
+{
+    return 1.0 - smoothstep(ID_SNOW_MESH_EDGE_FROM, ID_SNOW_MESH_EDGE_END, max(abs(xy.x - me.x), abs(xy.y - me.y)) / reach);
+}
+
+vec2 idSnowMeshMorph(vec2 g, float s, float half_, vec2 me, bool last)
+{
+    if (last)
+    {
+        return g * s;
+    }
+    vec2 d = abs(g * s - me);
+    float k = smoothstep(ID_SNOW_MESH_MORPH_FROM, ID_SNOW_MESH_MORPH_TO, max(d.x, d.y) / half_);
+    vec2 odd = g - 2.0 * floor(g * 0.5);
+    return (g - odd * k) * s;
+}
+
+IDSnowSquare idSnowSquare(uint level, uint n, uint levels)
+{
+    vec2 me = id_snow_mesh.xy;
+    float s = ID_SNOW_MESH_FIRST / float(n) * float(1u << level);
+    return IDSnowSquare(me, s, float(n / 2u) * s, floor(me / (2.0 * s)) * 2.0 - vec2(float(n / 2u)), level + 1u == levels);
+}
+
+bool idSnowCellSkipped(IDSnowSquare q, uint n, float reach, uint level, ivec2 cell)
+{
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(int(n)))))
+    {
+        return true;
+    }
+    vec2 lo = (q.origin + vec2(cell)) * q.s;
+    bool skip = max(abs(lo.x + 0.5 * q.s - q.me.x), abs(lo.y + 0.5 * q.s - q.me.y)) - 0.5 * q.s > reach;
+    if (level > 0u)
+    {
+        float fine = 0.5 * q.s;
+        vec2 hole = floor(q.me / (2.0 * fine)) * 2.0 * fine - vec2(float(n / 2u)) * fine;
+        vec2 inside = lo - hole;
+        float span = float(n) * fine;
+        skip = skip || (all(greaterThanEqual(inside, vec2(-0.001))) && all(lessThanEqual(inside + vec2(q.s), vec2(span + 0.001))));
+    }
+    return skip;
+}
+
+bool idSnowPointUsed(IDSnowSquare q, uint n, float reach, uint level, uvec2 point)
+{
+    ivec2 p = ivec2(point);
+    for (int k = 0; k < 4; ++k)
+    {
+        if (!idSnowCellSkipped(q, n, reach, level, p - ivec2(k & 1, k >> 1)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+float idSnowMeshSurfaceMapped(vec2 xy)
+{
+    vec3 st = idShelterTexel(xy);
+    if (st.z < 0.5)
+    {
+        return -1.0e9;
+    }
+    vec2 sp = st.xy - vec2(0.5);
+    ivec2 s0 = ivec2(floor(sp));
+    vec2 f = fract(sp);
+    float a = idShelterHeightAt(s0);
+    float b = idShelterHeightAt(s0 + ivec2(1, 0));
+    float c = idShelterHeightAt(s0 + ivec2(0, 1));
+    float d = idShelterHeightAt(s0 + ivec2(1, 1));
+    float lo = min(min(a, b), min(c, d));
+    float hi = max(max(a, b), max(c, d));
+    float blend = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    if (lo > -1.0e8 && hi - lo < 0.1)
+    {
+        return blend;
+    }
+    IDShelterPlane plane = idShelterFit(st.xy);
+    if (plane.h > -1.0e8 && lo > -1.0e8 && idShelterPlanar(plane, s0, vec4(a, b, c, d)))
+    {
+        return blend;
+    }
+    float mid = 0.5 * (lo + hi);
+    vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    vec4 up = step(vec4(mid), vec4(a, b, c, d));
+    bool high = dot(w, up) >= 0.5;
+    vec4 on = w * (high ? up : vec4(1.0) - up);
+    float most = max(max(on.x, on.y), max(on.z, on.w));
+    ivec2 pick = ivec2(1, 1);
+    if (on.x >= most)
+    {
+        pick = ivec2(0, 0);
+    }
+    else if (on.y >= most)
+    {
+        pick = ivec2(1, 0);
+    }
+    else if (on.z >= most)
+    {
+        pick = ivec2(0, 1);
+    }
+    IDShelterPlane side = idShelterFit(vec2(s0 + pick) + vec2(0.5));
+    if (side.h < -1.0e8)
+    {
+        return -1.0e9;
+    }
+    return idShelterPlaneAt(side, sp);
+}
+
+// x the surface deep snow stands on (-1e9 none), y 1 where it is the terrain's own height
+vec2 idSnowMeshSurfaceEx(vec2 xy)
+{
+    float mapped = idSnowMeshSurfaceMapped(xy);
+    float terrain = idRainTerrain(xy);
+    if (mapped > -1.0e8 && terrain > -1.0e8 && abs(mapped - terrain) < 0.35)
+    {
+        return vec2(terrain, 1.0);
+    }
+    return vec2(mapped, 0.0);
+}
+
+float idSnowMeshSurface(vec2 xy)
+{
+    return idSnowMeshSurfaceEx(xy).x;
+}
+
+float idSnowMeshSide(float back, float ahead, bool back_none, bool ahead_none)
+{
+    if (back_none && ahead_none)
+    {
+        return 0.0;
+    }
+    if (back_none)
+    {
+        return ahead;
+    }
+    if (ahead_none)
+    {
+        return back;
+    }
+    bool crease = back * ahead < 0.0 && min(abs(back), abs(ahead)) > 0.03 && max(abs(back), abs(ahead)) < 0.31;
+    if (crease)
+    {
+        return abs(back) > abs(ahead) ? back : ahead;
+    }
+    if (abs(back - ahead) > 0.1)
+    {
+        return abs(back) < abs(ahead) ? back : ahead;
+    }
+    return 0.5 * (back + ahead);
+}
+
+vec3 idSnowMeshGround(vec2 xy)
+{
+    float c = idSnowMeshSurface(xy);
+    float e = idSnowMeshSurface(xy + vec2(0.3, 0.0));
+    float w = idSnowMeshSurface(xy - vec2(0.3, 0.0));
+    float n = idSnowMeshSurface(xy + vec2(0.0, 0.3));
+    float s = idSnowMeshSurface(xy - vec2(0.0, 0.3));
+    if (c < -1.0e8)
+    {
+        return vec3(0.0, 0.0, 1.0);
+    }
+    float sx = idSnowMeshSide(c - w, e - c, w < -1.0e8, e < -1.0e8);
+    float sy = idSnowMeshSide(c - s, n - c, s < -1.0e8, n < -1.0e8);
+    return normalize(vec3(-sx, -sy, 0.3));
+}
+
+float idSnowPrintAt(vec2 xy)
+{
+    return idSnowPressedSmooth(xy);
+}
+
+// x the snow a trail pushed aside (0..1), yz its slope (per m); gap m between the blur's taps
+vec3 idSnowBank(vec2 xy, float gap)
+{
+    float extent = id_snow_trail.z;
+    if (extent <= 0.0)
+    {
+        return vec3(0.0);
+    }
+    float weight[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);
+    float sum = 0.0;
+    vec2 slope = vec2(0.0);
+    float push = 0.0;
+    vec2 push_slope = vec2(0.0);
+    for (int j = 0; j < 5; ++j)
+    {
+        for (int i = 0; i < 5; ++i)
+        {
+            vec2 o = vec2(float(i - 2), float(j - 2)) * gap;
+            vec2 uv = (xy + o - id_snow_trail.xy) / extent;
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))
+            {
+                continue;
+            }
+            vec2 t = weight[i] * weight[j] * textureLod(id_snow_trail_map, uv, 0.0).rg * id_snow_trail_kept;
+            float p = t.x;
+            push += t.y;
+            push_slope += t.y * o;
+            sum += p;
+            slope += p * o;
+        }
+    }
+    float u = clamp(sum / 0.65, 0.0, 1.0);
+    float h = u * u * (3.0 - 2.0 * u);
+    float dh = 6.0 * u * (1.0 - u) / 0.65;
+    vec3 by_print = vec3(4.0 * h * (1.0 - h), (4.0 - 8.0 * h) * dh * slope / (gap * gap));
+    vec3 pushed = vec3(push * (1.0 - h), (push_slope * (1.0 - h) - push * dh * slope) / (gap * gap));
+    return by_print * 0.3 + pushed * 1.3;
+}
+
+float idSnowClumps(vec2 xy)
+{
+    return 0.6 + 0.6 * idSnowNoise(xy * 5.0 + vec2(11.7, 4.3));
+}
+
+// x the highest surface at xy, the terrain's where nothing stands there; y 1 where it is known
+vec2 idSnowFloorAt(vec2 xy)
+{
+    if (idShelterTexel(xy).z < 0.5)
+    {
+        return vec2(0.0);
+    }
+    float ground = idRainTerrain(xy);
+    float held = idShelterHeight(xy);
+    if (ground < -1.0e8 && held < -1.0e8)
+    {
+        return vec2(0.0);
+    }
+    return vec2(max(ground, held), 1.0);
+}
+
+vec2 idSnowFloorSmooth(vec2 xy)
+{
+    vec3 st = idShelterTexel(xy);
+    if (st.z < 0.5)
+    {
+        return vec2(0.0);
+    }
+    vec2 sp = st.xy - vec2(0.5);
+    ivec2 i = ivec2(floor(sp));
+    vec2 f = fract(sp);
+    float ground = idRainTerrain(xy);
+    float h[4];
+    for (int k = 0; k < 4; ++k)
+    {
+        float t = idShelterHeightAt(i + ivec2(k % 2, k / 2));
+        h[k] = max(t, ground);
+        if (h[k] < -1.0e8)
+        {
+            return idSnowFloorAt(xy);
+        }
+    }
+    return vec2(mix(mix(h[0], h[1], f.x), mix(h[2], h[3], f.x), f.y), 1.0);
+}
+
+// The ground's rise a metre along x and y under deep snow on the surface at z
+vec2 idSnowGroundTilt(vec2 xy, float z, bool terrain)
+{
+    vec2 tilt = vec2(0.0);
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        vec2 along = axis == 0 ? vec2(0.12, 0.0) : vec2(0.0, 0.12);
+        vec4 p = idSnowBaseAt(xy + along);
+        vec4 q = idSnowBaseAt(xy - along);
+        float ahead = abs(p.x - z) < abs(p.y - z) ? p.x : p.y;
+        float back = abs(q.x - z) < abs(q.y - z) ? q.x : q.y;
+        if (terrain)
+        {
+            ahead = idRainTerrain(xy + along);
+            back = idRainTerrain(xy - along);
+        }
+        bool ahead_on = ahead > -1.0e8 && abs(ahead - z) < 0.25;
+        bool back_on = back > -1.0e8 && abs(z - back) < 0.25;
+        float da = ahead_on ? ahead - z : 0.0;
+        float db = back_on ? z - back : 0.0;
+        float span = 0.12 * ((ahead_on ? 1.0 : 0.0) + (back_on ? 1.0 : 0.0));
+        tilt[axis] = (da + db) / max(span, 0.12);
+    }
+    return tilt;
+}

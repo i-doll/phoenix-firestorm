@@ -3956,7 +3956,8 @@ namespace
 
 bool IDWeatherRender::deepSnowWanted() const
 {
-    if (gIDHeadless || !gIDSnowBaseProgram.isComplete())
+    if (gIDHeadless || !gIDSnowBaseProgram.isComplete() || !gIDSnowPointsProgram.isComplete() || !gIDSnowShapeProgram.isComplete() ||
+        !gIDSnowCellsProgram.isComplete())
     {
         return false;
     }
@@ -4065,6 +4066,90 @@ void IDWeatherRender::updateDeepSnow()
         mDeepBaseDrawn = true;
     }
 
+    const U32 n = grid.mCells;
+    const U32 points_w = n + 1;
+    const U32 points_h = (n + 1) * grid.mLevels;
+    const U32 cells_w = 2 * n;
+    const U32 cells_h = n * grid.mLevels;
+    if (!mDeepPoints.isComplete() || mDeepPoints.getNumTextures() < 2 || mDeepPoints.getWidth() != points_w ||
+        mDeepPoints.getHeight() != points_h || !mDeepShape.isComplete() || mDeepShape.getNumTextures() < 2 ||
+        mDeepShape.getWidth() != points_w || mDeepShape.getHeight() != points_h || !mDeepCells.isComplete() ||
+        mDeepCells.getWidth() != cells_w || mDeepCells.getHeight() != cells_h)
+    {
+        mDeepPoints.release();
+        mDeepShape.release();
+        mDeepCells.release();
+        if (!mDeepPoints.allocate(points_w, points_h, GL_RGBA32F) || !mDeepPoints.addColorAttachment(GL_RGBA32F) ||
+            !mDeepShape.allocate(points_w, points_h, GL_RGBA32F) || !mDeepShape.addColorAttachment(GL_RGBA32F) ||
+            !mDeepCells.allocate(cells_w, cells_h, GL_RGBA32F))
+        {
+            LL_WARNS("IDWeather") << "Deep snow: the grid's targets could not be allocated, the snow lies flat" << LL_ENDL;
+            releaseDeepSnow();
+            mDeepFailedAt = now;
+            return;
+        }
+    }
+
+    gGL.flush();
+    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
+    LLGLDisable cull(GL_CULL_FACE);
+    LLGLDisable scissor(GL_SCISSOR_TEST);
+    LLGLDisable blend(GL_BLEND);
+    gGL.setColorMask(true, true);
+
+    auto draw = []()
+    {
+        gPipeline.mScreenTriangleVB->setBuffer();
+        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+    };
+
+    {
+        LLGLSLShader& shader = gIDSnowPointsProgram;
+        mDeepPoints.bindTarget();
+        shader.bind();
+        bindShelter(shader);
+        bindWet(shader);
+        bindDeepSnowBase(shader);
+        draw();
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_BASE_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+        shader.unbind();
+        mDeepPoints.flush();
+    }
+    {
+        LLGLSLShader& shader = gIDSnowShapeProgram;
+        mDeepShape.bindTarget();
+        shader.bind();
+        bindWet(shader);
+        bindTrail(shader, true);
+        setDeepSnowGrid(shader);
+        draw();
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
+        shader.unbind();
+        mDeepShape.flush();
+    }
+    {
+        LLGLSLShader& shader = gIDSnowCellsProgram;
+        mDeepCells.bindTarget();
+        shader.bind();
+        bindShelter(shader);
+        bindWet(shader);
+        bindDeepSnowBase(shader);
+        shader.bindTexture(LLShaderMgr::ID_SNOW_POINTS_MAP, &mDeepPoints, false, LLTexUnit::TFO_POINT, 0);
+        draw();
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_POINTS_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_BASE_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+        shader.unbind();
+        mDeepCells.flush();
+    }
+
     mDeepReady = mDeepBaseDrawn;
 }
 
@@ -4089,6 +4174,9 @@ void IDWeatherRender::bindDeepSnowBase(LLGLSLShader& shader)
 void IDWeatherRender::releaseDeepSnow()
 {
     mDeepBase.release();
+    mDeepPoints.release();
+    mDeepShape.release();
+    mDeepCells.release();
     mDeepCentre.setZero();
     mDeepCells = 0;
     mDeepLevels = 0;
