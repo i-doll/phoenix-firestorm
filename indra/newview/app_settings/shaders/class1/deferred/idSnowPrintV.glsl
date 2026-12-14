@@ -20,6 +20,7 @@ out vec2 vary_print_world;
 
 float idShelterHeight(vec2 agent_xy);
 float idRainSnowMemory(vec2 agent_xy);
+float idRainTerrain(vec2 agent_xy);
 
 const int ID_SNOW_PRINTS = 16384;
 const int ID_SNOW_PRINTS_PER_ROW = 128;
@@ -39,16 +40,17 @@ void main()
     float kept = exp(-max(id_snow_trail.w - b.y, 0.0) / ID_SNOW_PRINT_AGE);
     float depth = kept * clamp(b.z, 0.0, 1.0);
     float surface = idShelterHeight(a.xy);
-    if (surface > -1.0e8 && (b.x - surface > 0.45 || b.x - surface < -0.5))
+    if (surface > -1.0e8 && b.x - surface > 0.45)
     {
         depth = 0.0;
     }
     if ((uint(id_wet_cover.z + 0.5) & 4u) != 0u && b.w > 0.0 && surface > -1.0e8 && depth > 0.0)
     {
+        float under = surface - b.x <= 0.5 ? surface : idRainTerrain(a.xy);
         float stands = idRainSnowMemory(a.xy) * 0.25 * 0.8;
-        if (stands > 0.01)
+        if (stands > 0.01 && under > -1.0e8 && under - b.x <= 0.5)
         {
-            float down = clamp((surface + stands - b.x) / stands, 0.0, 1.0);
+            float down = clamp((under + stands - b.x) / stands, 0.0, 1.0);
             depth = max(depth, down * kept);
         }
     }

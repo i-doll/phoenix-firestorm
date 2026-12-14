@@ -796,6 +796,9 @@ namespace
     constexpr U32 TRAIL_SIZE = 2048;
     constexpr F32 TRAIL_SNAP_TEXELS = 32.f;
     constexpr F64 TRAIL_REDRAW_SECONDS = 0.5;
+    // Each sole is kept over a base near the avatar to keep its half-float steps small
+    constexpr F32 TRAIL_REBASE_M = 100.f;
+    constexpr F32 TRAIL_NO_SOLE = -1.0e4f;
     // Fallen snow (s at full fall) that leaves a print 1/e of its depth (idSnowPrintV.glsl)
     constexpr F32 TRAIL_PRINT_AGE = 240.f;
     constexpr U32 PRINTS_PER_ROW = 128;
@@ -2359,6 +2362,7 @@ void IDWeatherRender::releaseSnowTextures()
 void IDWeatherRender::updateTrail()
 {
     static LLStaticHashedString s_trail("id_snow_trail");
+    static LLStaticHashedString s_base("id_snow_trail_base");
     static LLStaticHashedString s_first("id_snow_print_first");
     static LLStaticHashedString s_cover("id_wet_cover");
 
@@ -2381,7 +2385,7 @@ void IDWeatherRender::updateTrail()
             return;
         }
         releaseTrail();
-        if (mTrail.allocate(TRAIL_SIZE, TRAIL_SIZE, GL_RG16F))
+        if (mTrail.allocate(TRAIL_SIZE, TRAIL_SIZE, GL_RGBA16F))
         {
             glGenTextures(1, &mPrintsTex);
         }
@@ -2443,10 +2447,15 @@ void IDWeatherRender::updateTrail()
     const F32 snap = extent / (F32)TRAIL_SIZE * TRAIL_SNAP_TEXELS;
     const LLVector3 at = trail.centre();
     const LLVector2 corner(floorf((at.mV[VX] - extent * 0.5f) / snap) * snap, floorf((at.mV[VY] - extent * 0.5f) / snap) * snap);
-    if (mTrailDrawn && epoch == mTrailEpoch && total == mTrailTotal && held == mTrailHeld && corner == mTrailCorner &&
+    const bool rebase = !mTrailDrawn || std::fabs(at.mV[VZ] - mTrailBase) > TRAIL_REBASE_M;
+    if (mTrailDrawn && !rebase && epoch == mTrailEpoch && total == mTrailTotal && held == mTrailHeld && corner == mTrailCorner &&
         extent == mTrailExtent && (held == 0 || (now >= mTrailDrawnAt && now - mTrailDrawnAt < TRAIL_REDRAW_SECONDS)))
     {
         return;
+    }
+    if (rebase)
+    {
+        mTrailBase = at.mV[VZ];
     }
 
     const F32 fallen = trail.fallen();
@@ -2460,7 +2469,7 @@ void IDWeatherRender::updateTrail()
     gGL.setColorMask(true, true);
 
     mTrail.bindTarget();
-    const GLfloat nothing[4] = { 0.f, 0.f, 0.f, 0.f };
+    const GLfloat nothing[4] = { 0.f, 0.f, TRAIL_NO_SOLE, 0.f };
     glClearBufferfv(GL_COLOR, 0, nothing);
     if (held > 0)
     {
@@ -2481,6 +2490,7 @@ void IDWeatherRender::updateTrail()
             gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mPrintsTex);
         }
         shader.uniform4f(s_trail, corner.mV[VX], corner.mV[VY], extent, fallen);
+        shader.uniform1f(s_base, mTrailBase);
         shader.uniform1i(s_first, (S32)((total - held) % IDWeatherTrail::MAX_PRINTS));
 
         mTrailVB->setBuffer();
@@ -2511,6 +2521,7 @@ void IDWeatherRender::bindTrail(LLGLSLShader& shader, bool snow)
 {
     static LLStaticHashedString s_trail("id_snow_trail");
     static LLStaticHashedString s_kept("id_snow_trail_kept");
+    static LLStaticHashedString s_base("id_snow_trail_base");
 
     if (!snow || !mTrailDrawn || !mTrail.isComplete())
     {
@@ -2525,6 +2536,7 @@ void IDWeatherRender::bindTrail(LLGLSLShader& shader, bool snow)
     const F32 fallen = IDWeather::instance().trail().fallen();
     shader.uniform4f(s_trail, mTrailCorner.mV[VX], mTrailCorner.mV[VY], mTrailExtent, fallen);
     shader.uniform1f(s_kept, expf(-llmax(fallen - mTrailFallen, 0.f) / TRAIL_PRINT_AGE));
+    shader.uniform1f(s_base, mTrailBase);
 }
 
 void IDWeatherRender::releaseTrail()
@@ -2545,6 +2557,7 @@ void IDWeatherRender::releaseTrail()
     mTrailHeld = 0;
     mTrailExtent = 0.f;
     mTrailFallen = 0.f;
+    mTrailBase = 0.f;
     mTrailDrawnAt = -1.0;
 }
 
@@ -4159,8 +4172,9 @@ void IDWeatherRender::updateDeepSnow()
         shader.bind();
         bindWet(shader);
         bindTrail(shader, true);
-        setDeepSnowGrid(shader);
+        bindDeepSnowBase(shader);
         draw();
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_BASE_MAP);
         shader.unbindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP);
         shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
         shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);

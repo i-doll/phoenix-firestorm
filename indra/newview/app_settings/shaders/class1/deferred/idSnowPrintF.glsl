@@ -10,6 +10,8 @@
 
 out vec4 frag_color;
 
+uniform float id_snow_trail_base;
+
 flat in vec4 vary_print_stamp;  // xy agent, z heading, w half length
 flat in float vary_print_oval;
 flat in float vary_print_sole;
@@ -17,8 +19,6 @@ flat in float vary_print_depth;
 in vec2 vary_print_world;
 
 float idSnowNoise(vec2 p);
-vec3 idShelterTexel(vec2 agent_xy);
-float idShelterHeightAt(ivec2 at);
 
 const float ID_SNOW_PUSH_WIDE = 0.36;
 
@@ -84,18 +84,8 @@ void main()
     float pushed = idSnowPrintPush(xy, vary_print_stamp, vary_print_oval) * vary_print_depth;
     if (d == 0.0 && pushed == 0.0)
     {
-        frag_color = vec4(0.0, 0.0, 0.0, 1.0);
+        frag_color = vec4(0.0, 0.0, -1.0e4, 1.0);
         return;
     }
-    vec3 st = idShelterTexel(xy);
-    if (st.z > 0.5)
-    {
-        float top = idShelterHeightAt(ivec2(floor(st.xy)));
-        if (top > -1.0e8 && top - vary_print_sole > 0.5)
-        {
-            d = 0.0;
-            pushed = 0.0;
-        }
-    }
-    frag_color = vec4(d, pushed, 0.0, 1.0);
+    frag_color = vec4(d, pushed, clamp(vary_print_sole - id_snow_trail_base, -5.0e3, 5.0e3), 1.0);
 }

@@ -51,7 +51,7 @@ float idSnowBaseOwn(vec4 v);
 vec4 idSnowBaseAt(vec2 xy);
 vec2 idSnowFloorSmooth(vec2 xy);
 float idSnowStepOpen(float rise, float cap);
-float idSnowPrintAt(vec2 xy);
+float idSnowPrintAt(vec2 xy, float z);
 vec4 idSnowCover(vec3 at, vec3 lies_at, vec3 n, vec3 lit, vec2 q, float dist, vec3 cam, float px,
                  float known, float shaped, float sunk, out vec3 sn);
 
@@ -63,14 +63,14 @@ vec3 idSnowMeshCarve(vec3 top, float base, vec3 n, vec2 pixel, float dip, vec3 c
     {
         return top;
     }
-    if (idSnowPrintAt(top.xy) < 0.002)
+    if (idSnowPrintAt(top.xy, top.z) < 0.002)
     {
         return top;
     }
     vec3 d = normalize(top - cam);
     vec2 g = -n.xy / max(n.z, 0.3);
     float sink = dot(d.xy, g) - d.z;
-    if (deepest * idSnowPrintAt(top.xy) <= dip)
+    if (deepest * idSnowPrintAt(top.xy, top.z) <= dip)
     {
         return top;
     }
@@ -87,7 +87,7 @@ vec3 idSnowMeshCarve(vec3 top, float base, vec3 n, vec2 pixel, float dip, vec3 c
     int steps = clamp(int(ceil(reach * along * 1.5 / ID_SNOW_CARVE_STEP)), 6, ID_SNOW_CARVE_STEPS);
     float jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
     float lo = 0.0;
-    float above_lo = deepest * idSnowPrintAt(top.xy) - dip;
+    float above_lo = deepest * idSnowPrintAt(top.xy, top.z) - dip;
     float hi = reach;
     float above_hi = 0.0;
     bool hit = false;
@@ -95,7 +95,7 @@ vec3 idSnowMeshCarve(vec3 top, float base, vec3 n, vec2 pixel, float dip, vec3 c
     {
         float u = min((float(i) + jitter + 0.001) / float(steps), 1.0);
         float t = reach * u * (1.0 + 2.0 * u) / 3.0;
-        float above = deepest * idSnowPrintAt((top + d * t).xy) - dip - t * sink;
+        float above = deepest * idSnowPrintAt((top + d * t).xy, top.z) - dip - t * sink;
         if (above <= 0.0)
         {
             hi = t;
@@ -117,7 +117,7 @@ vec3 idSnowMeshCarve(vec3 top, float base, vec3 n, vec2 pixel, float dip, vec3 c
     for (int k = 0; k < ID_SNOW_CARVE_REFINE; ++k)
     {
         float t = 0.5 * (lo + hi);
-        float above = deepest * idSnowPrintAt((top + d * t).xy) - dip - t * sink;
+        float above = deepest * idSnowPrintAt((top + d * t).xy, top.z) - dip - t * sink;
         if (above <= 0.0)
         {
             hi = t;

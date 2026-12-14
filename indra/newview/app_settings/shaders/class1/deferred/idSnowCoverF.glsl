@@ -12,7 +12,7 @@ uniform vec4 id_rain_tint_snow;        // linear rgb, a opacity
 uniform sampler2D id_snow_detail_map;  // rgb normal, a height
 uniform sampler2D id_snow_color_map;   // rgb colour, a roughness
 uniform sampler2D id_snow_rough_map;   // rgb normal, a height, of snow broken up by prints
-uniform sampler2D id_snow_trail_map;   // r how deep the snow is pressed, g the snow pushed aside
+uniform sampler2D id_snow_trail_map;   // r how deep the snow is pressed, g the snow pushed aside, b the sole
 uniform vec4 id_snow_trail;            // xy map corner (agent), z extent (0 = no trail), w fallen now
 uniform float id_snow_trail_kept;      // how much of the map's depth is kept since it was drawn
 
@@ -27,8 +27,9 @@ float idRainTerrainBend(vec2 xy, float terrain);
 vec3 idRainTerrainNormal(vec2 xy);
 float idSnowNoise(vec2 p);
 float idSnowPillow(vec2 xy);
-vec3 idSnowPressed(vec2 xy);
-float idSnowPressedSmooth(vec2 xy);
+vec3 idSnowPressed(vec2 xy, float z);
+float idSnowPressedSmooth(vec2 xy, float z);
+float idSnowTrailNear(float sole, float z);
 
 struct IDSnowLies
 {
@@ -126,12 +127,12 @@ vec4 idSnowCover(vec3 at, vec3 lies_at, vec3 n, vec3 lit, vec2 q, float dist, ve
             height = mix(height, height * (0.7 + 0.6 * gt.w), near);
         }
     }
-    vec3 print = idSnowPressed(at.xy);
+    vec3 print = idSnowPressed(at.xy, lies_at.z);
     if (shaped > 0.5 && print.x > 0.002 && dist < 12.0)
     {
         float o = 0.02;
-        print.y = (idSnowPressedSmooth(at.xy + vec2(o, 0.0)) - idSnowPressedSmooth(at.xy - vec2(o, 0.0))) / (2.0 * o) * 0.03125;
-        print.z = (idSnowPressedSmooth(at.xy + vec2(0.0, o)) - idSnowPressedSmooth(at.xy - vec2(0.0, o))) / (2.0 * o) * 0.03125;
+        print.y = (idSnowPressedSmooth(at.xy + vec2(o, 0.0), lies_at.z) - idSnowPressedSmooth(at.xy - vec2(o, 0.0), lies_at.z)) / (2.0 * o) * 0.03125;
+        print.z = (idSnowPressedSmooth(at.xy + vec2(0.0, o), lies_at.z) - idSnowPressedSmooth(at.xy - vec2(0.0, o), lies_at.z)) / (2.0 * o) * 0.03125;
     }
     float pressed = print.x * slope;
     if (pressed > 0.001)
@@ -144,7 +145,8 @@ vec4 idSnowCover(vec3 at, vec3 lies_at, vec3 n, vec3 lit, vec2 q, float dist, ve
         vec2 tuv = (at.xy - id_snow_trail.xy) / id_snow_trail.z;
         if (all(greaterThanEqual(tuv, vec2(0.0))) && all(lessThanEqual(tuv, vec2(1.0))))
         {
-            float pushed = textureLod(id_snow_trail_map, tuv, 0.0).g * id_snow_trail_kept;
+            vec4 trail = textureLod(id_snow_trail_map, tuv, 0.0);
+            float pushed = trail.g * id_snow_trail_kept * idSnowTrailNear(trail.b, lies_at.z);
             float much = clamp(max(pushed * 2.2, pressed * 1.8), 0.0, 1.0) * min(lying, 1.0) * (1.0 - smoothstep(25.0, 45.0, dist));
             if (much > 0.01)
             {

@@ -5,12 +5,26 @@
  * Part of Five's custom Firestorm fork.
  */
 
-uniform sampler2D id_snow_trail_map;   // r how deep the snow is pressed, g the snow pushed aside
+uniform sampler2D id_snow_trail_map;   // r how deep the snow is pressed, g the snow pushed aside, b the sole over id_snow_trail_base (-1e4 none)
 uniform vec4 id_snow_trail;            // xy map corner (agent), z extent (0 = no trail), w fallen now
 uniform float id_snow_trail_kept;      // how much of the map's depth is kept since it was drawn
+uniform float id_snow_trail_base;      // agent z the map's soles are kept from
 
-// x how far the snow is pressed down, yz its tilt
-vec3 idSnowPressed(vec2 xy)
+// 1 where a print whose sole is sole (map b) belongs to the surface at agent z
+float idSnowTrailNear(float sole, float z)
+{
+    float up = z - (id_snow_trail_base + sole);
+    return (up >= -0.5 && up <= 0.95) ? 1.0 : 0.0;
+}
+
+float idSnowTrailDepth(vec2 uv, float z)
+{
+    vec4 t = textureLod(id_snow_trail_map, uv, 0.0);
+    return t.r * idSnowTrailNear(t.b, z);
+}
+
+// x how far the snow on the surface at z is pressed down, yz its tilt
+vec3 idSnowPressed(vec2 xy, float z)
 {
     float extent = id_snow_trail.z;
     if (extent <= 0.0)
@@ -24,16 +38,16 @@ vec3 idSnowPressed(vec2 xy)
     }
     float size = float(textureSize(id_snow_trail_map, 0).x);
     float o = 0.75 / size;
-    float ll = textureLod(id_snow_trail_map, uv + vec2(-o, -o), 0.0).r;
-    float rl = textureLod(id_snow_trail_map, uv + vec2(o, -o), 0.0).r;
-    float lh = textureLod(id_snow_trail_map, uv + vec2(-o, o), 0.0).r;
-    float rh = textureLod(id_snow_trail_map, uv + vec2(o, o), 0.0).r;
+    float ll = idSnowTrailDepth(uv + vec2(-o, -o), z);
+    float rl = idSnowTrailDepth(uv + vec2(o, -o), z);
+    float lh = idSnowTrailDepth(uv + vec2(-o, o), z);
+    float rh = idSnowTrailDepth(uv + vec2(o, o), z);
     float per = 0.03125 * size / extent / 3.0;
     return vec3((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per) * id_snow_trail_kept;
 }
 
-// How deep the footprints' map is pressed, read as a cubic B-spline
-float idSnowPressedSmooth(vec2 xy)
+// How deep the footprints' map is pressed on the surface at z, read as a cubic B-spline
+float idSnowPressedSmooth(vec2 xy, float z)
 {
     float extent = id_snow_trail.z;
     if (extent <= 0.0)
@@ -59,10 +73,10 @@ float idSnowPressedSmooth(vec2 xy)
     vec2 g1 = w2 + w3;
     vec2 h0 = (i - vec2(0.5) + w1 / g0) / size;
     vec2 h1 = (i + vec2(1.5) + w3 / g1) / size;
-    float a = textureLod(id_snow_trail_map, vec2(h0.x, h0.y), 0.0).r;
-    float b = textureLod(id_snow_trail_map, vec2(h1.x, h0.y), 0.0).r;
-    float c = textureLod(id_snow_trail_map, vec2(h0.x, h1.y), 0.0).r;
-    float d = textureLod(id_snow_trail_map, vec2(h1.x, h1.y), 0.0).r;
+    float a = idSnowTrailDepth(vec2(h0.x, h0.y), z);
+    float b = idSnowTrailDepth(vec2(h1.x, h0.y), z);
+    float c = idSnowTrailDepth(vec2(h0.x, h1.y), z);
+    float d = idSnowTrailDepth(vec2(h1.x, h1.y), z);
     return (g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d)) * id_snow_trail_kept;
 }
 
@@ -415,13 +429,13 @@ vec3 idSnowMeshGround(vec2 xy)
     return normalize(vec3(-sx, -sy, 0.3));
 }
 
-float idSnowPrintAt(vec2 xy)
+float idSnowPrintAt(vec2 xy, float z)
 {
-    return idSnowPressedSmooth(xy);
+    return idSnowPressedSmooth(xy, z);
 }
 
-// x the snow a trail pushed aside (0..1), yz its slope (per m); gap m between the blur's taps
-vec3 idSnowBank(vec2 xy, float gap)
+// x the snow a trail pushed aside on the surface at z (0..1), yz its slope (per m); gap m between the blur's taps
+vec3 idSnowBank(vec2 xy, float z, float gap)
 {
     float extent = id_snow_trail.z;
     if (extent <= 0.0)
@@ -443,7 +457,8 @@ vec3 idSnowBank(vec2 xy, float gap)
             {
                 continue;
             }
-            vec2 t = weight[i] * weight[j] * textureLod(id_snow_trail_map, uv, 0.0).rg * id_snow_trail_kept;
+            vec4 m = textureLod(id_snow_trail_map, uv, 0.0);
+            vec2 t = weight[i] * weight[j] * m.rg * id_snow_trail_kept * idSnowTrailNear(m.b, z);
             float p = t.x;
             push += t.y;
             push_slope += t.y * o;
@@ -630,7 +645,7 @@ float idDeepSnowOver(vec3 world, vec3 cam)
     {
         return 0.0;
     }
-    float pressed = idSnowPrintAt(world.xy);
+    float pressed = idSnowPrintAt(world.xy, world.z);
     if (pressed < 0.2)
     {
         float terrain = idRainTerrain(world.xy);

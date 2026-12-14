@@ -43,8 +43,8 @@ float idSnowBaseOwn(vec4 v);
 float idSnowBaseOn(vec2 xy);
 vec2 idSnowBaseTerrain(float z, vec2 xy);
 vec2 idSnowGroundTilt(vec2 xy, float z, bool terrain);
-float idSnowPrintAt(vec2 xy);
-vec3 idSnowBank(vec2 xy, float gap);
+float idSnowPrintAt(vec2 xy, float z);
+vec3 idSnowBank(vec2 xy, float z, float gap);
 float idSnowClumps(vec2 xy);
 vec2 idSnowFloorAt(vec2 xy);
 float idShelterHeight(vec2 agent_xy);
@@ -128,18 +128,19 @@ void main()
     frag_data[0] = vec4(b0, vec2(idSnowPillow(xy + vec2(0.03, 0.0)) - b0, idSnowPillow(xy + vec2(0.0, 0.03)) - b0) / 0.03, rim);
     if (id_snow_trail.z > 0.0)
     {
-        vec3 bank = idSnowBank(xy, clamp(span * 0.7, 0.09, 0.22)) * (1.0 - smoothstep(0.35, 0.64, span));
+        float z = idSnowBaseOwn(idSnowBaseAt(xy));
+        vec3 bank = idSnowBank(xy, z, clamp(span * 0.7, 0.09, 0.22)) * (1.0 - smoothstep(0.35, 0.64, span));
         float c0 = idSnowClumps(xy);
         vec2 slope = bank.yz * c0 + bank.x * vec2(
             idSnowClumps(xy + vec2(0.03, 0.0)) - c0,
             idSnowClumps(xy + vec2(0.0, 0.03)) - c0) / 0.03;
         float least = 0.0;
-        if (idSnowPrintAt(xy) > 0.05)
+        if (idSnowPrintAt(xy, z) > 0.05)
         {
             least = 1.0;
             for (int k = 0; k < 9; ++k)
             {
-                least = min(least, idSnowPrintAt(xy + vec2(float(k % 3 - 1), float(k / 3 - 1)) * span));
+                least = min(least, idSnowPrintAt(xy + vec2(float(k % 3 - 1), float(k / 3 - 1)) * span, z));
             }
         }
         frag_data[1] = vec4(bank.x * c0, slope, least);

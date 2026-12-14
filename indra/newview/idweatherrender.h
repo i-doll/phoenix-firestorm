@@ -232,7 +232,7 @@ private:
     bool mSnowMipped[SNOW_TEXTURES] = {};
     bool mSnowTexReady = false;
 
-    LLRenderTarget mTrail;          // RG16F: r how deep the snow is pressed, g the snow pushed aside
+    LLRenderTarget mTrail;          // RGBA16F: r how deep the snow is pressed, g the snow pushed aside, b the sole over mTrailBase
     LLPointer<LLVertexBuffer> mTrailVB;
     U32 mPrintsTex = 0;             // RGBA32F, the trail's ring of prints, two texels each
     bool mPrintsUploaded = false;
@@ -245,6 +245,7 @@ private:
     LLVector2 mTrailCorner;         // agent
     F32 mTrailExtent = 0.f;
     F32 mTrailFallen = 0.f;         // the trail's fallen() when the map was drawn
+    F32 mTrailBase = 0.f;           // agent z the map's soles are kept from
     F64 mTrailDrawnAt = -1.0;
     F64 mTrailFailedAt = -1.0;
 
