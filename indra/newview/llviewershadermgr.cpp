@@ -296,6 +296,7 @@ LLGLSLShader            gIDSnowBaseProgram;
 LLGLSLShader            gIDSnowPointsProgram;
 LLGLSLShader            gIDSnowShapeProgram;
 LLGLSLShader            gIDSnowCellsProgram;
+LLGLSLShader            gIDSnowDeepProgram;
 LLGLSLShader            gIDLightningProgram;
 LLGLSLShader            gIDAuroraFieldProgram;
 LLGLSLShader            gIDAuroraLightProgram;
@@ -2441,6 +2442,7 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gIDSnowPointsProgram.unload();
         gIDSnowShapeProgram.unload();
         gIDSnowCellsProgram.unload();
+        gIDSnowDeepProgram.unload();
         gIDLightningProgram.unload();
         gIDAuroraFieldProgram.unload();
         gIDAuroraLightProgram.unload();
@@ -5039,6 +5041,24 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         {
             LL_WARNS("ShaderLoading") << gIDSnowCellsProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
             gIDSnowCellsProgram.unload();
+        }
+
+        gIDSnowDeepProgram.mName = "deferred/idSnowDeepF.glsl";
+        gIDSnowDeepProgram.mFeatures.hasSrgb = true;
+        gIDSnowDeepProgram.mShaderFiles.clear();
+        gIDSnowDeepProgram.clearPermutations();
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idSnowDeepV.glsl", GL_VERTEX_SHADER));
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_VERTEX_SHADER));
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_VERTEX_SHADER));
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idSnowDeepF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idWeatherUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idSnowUtil.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowDeepProgram.mShaderFiles.push_back(make_pair("deferred/idSnowCoverF.glsl", GL_FRAGMENT_SHADER));
+        gIDSnowDeepProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        if (!gIDSnowDeepProgram.createShader())
+        {
+            LL_WARNS("ShaderLoading") << gIDSnowDeepProgram.mName << " failed to build, the snow never lies deep" << LL_ENDL;
+            gIDSnowDeepProgram.unload();
         }
 
         gIDLightningProgram.mName = "deferred/idLightningV.glsl";

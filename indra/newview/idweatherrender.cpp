@@ -3952,12 +3952,25 @@ namespace
     FSFrameHooks::Registration sDeepSnowGrid(FSFramePoint::AfterShadows, 12, "ID Weather Deep Snow Grid", FTM_ID_WEATHER_DEEP_SNOW_GRID,
                                              [](FSFrameHookContext&) { IDWeatherRender::instance().updateDeepSnow(); },
                                              &deep_snow_grid_active);
+
+    LLTrace::BlockTimerStatHandle FTM_ID_WEATHER_DEEP_SNOW("ID Weather Deep Snow");
+
+    bool deep_snow_draw_active()
+    {
+        const IDWeatherRender& render = IDWeatherRender::instance();
+        return render.deepSnowWanted() && render.deepSnowReady();
+    }
+
+    // Before the motion vectors (0), which read its depth, and the wet ground (20), which leaves it alone
+    FSFrameHooks::Registration sDeepSnow(FSFramePoint::AfterGBuffer, -10, "ID Weather Deep Snow", FTM_ID_WEATHER_DEEP_SNOW,
+                                         [](FSFrameHookContext& ctx) { IDWeatherRender::instance().renderDeepSnow(ctx.mPipe); },
+                                         &deep_snow_draw_active, true);
 }
 
 bool IDWeatherRender::deepSnowWanted() const
 {
     if (gIDHeadless || !gIDSnowBaseProgram.isComplete() || !gIDSnowPointsProgram.isComplete() || !gIDSnowShapeProgram.isComplete() ||
-        !gIDSnowCellsProgram.isComplete())
+        !gIDSnowCellsProgram.isComplete() || !gIDSnowDeepProgram.isComplete())
     {
         return false;
     }
@@ -4153,6 +4166,107 @@ void IDWeatherRender::updateDeepSnow()
     mDeepReady = mDeepBaseDrawn;
 }
 
+void IDWeatherRender::renderDeepSnow(LLPipeline& pipe)
+{
+    static LLStaticHashedString s_view("id_snow_deep_view");
+    static LLStaticHashedString s_proj("id_snow_deep_proj");
+    static LLStaticHashedString s_cam("id_wet_cam");
+    static LLStaticHashedString s_anchor("id_wet_anchor");
+    static LLStaticHashedString s_screen("id_wet_screen");
+    static LLStaticHashedString s_snow_far("id_snow_far");
+    static LLStaticHashedString s_snow_sun("id_snow_sun");
+    static LLStaticHashedString s_snow_tint("id_rain_tint_snow");
+    static LLStaticHashedString s_debug("id_snow_deep_debug");
+    static LLCachedControl<bool> debug(gSavedSettings, "IDWeatherWetDebug", false);
+
+    const FSFrameData::Camera* camera = FSFrameData::viewCamera();
+    LLRenderTarget& gbuffer = pipe.mRT->deferredScreen;
+    ViewTerms terms;
+    if (!camera || !gbuffer.isComplete() || !gbuffer.getDepth() || LLRenderTarget::getCurrentBoundTarget() != &gbuffer ||
+        !viewTerms(terms, true))
+    {
+        return;
+    }
+    if (mDeepVB.isNull())
+    {
+        mDeepVB = quadVertices();
+        if (mDeepVB.isNull())
+        {
+            return;
+        }
+    }
+
+    F32 jitter_x = 0.f;
+    F32 jitter_y = 0.f;
+    FSFrameData::viewJitter(jitter_x, jitter_y);
+    const glm::mat4 proj(FSFrameData::jittered(glm::dmat4(FSReverseZ::rasterProjection(camera->mProj)), jitter_x, jitter_y));
+
+    const IDWeather& weather = IDWeather::instance();
+    const IDWeatherSettings& settings = weather.inEffect();
+    const IDRainLook& look = weather.rainLook();
+    const U32 width = gbuffer.getWidth();
+    const U32 height = gbuffer.getHeight();
+    LLVector3 sun = LLEnvironment::instance().getLightDirection();
+    sun.normalize();
+    static const LLColor4 SAND_LINEAR(0.62f, 0.49f, 0.32f, 1.f);
+
+    LLGLSLShader* const outer = LLGLSLShader::sCurBoundShaderPtr;
+    gGL.flush();
+    {
+        LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_LEQUAL);
+        LLGLDisable cull(GL_CULL_FACE);
+        LLGLDisable blend(GL_BLEND);
+        gGL.setColorMask(true, true);
+
+        LLGLSLShader& shader = gIDSnowDeepProgram;
+        shader.bind();
+        shader.uniformMatrix4fv(s_view, 1, GL_FALSE, glm::value_ptr(camera->mView));
+        shader.uniformMatrix4fv(s_proj, 1, GL_FALSE, glm::value_ptr(proj));
+        shader.uniform4f(s_cam, terms.mCamAgent.mV[VX], terms.mCamAgent.mV[VY], terms.mCamAgent.mV[VZ], LLEnvironment::instance().getWaterHeight());
+        shader.uniform2f(s_anchor, terms.mAnchorAgent.mV[VX], terms.mAnchorAgent.mV[VY]);
+        shader.uniform4f(s_screen, (F32)width, (F32)height, 1.f / (F32)width, 1.f / (F32)height);
+        shader.uniform1f(s_debug, debug ? 1.f : 0.f);
+        bindShelter(shader);
+        bindWet(shader);
+        bindTrail(shader, true);
+        const bool snow_detail = bindSnowTextures(shader);
+        shader.uniform4f(s_snow_far, settings.mSnowDistance, snow_detail ? 1.f : 0.f, 0.f, 0.f);
+        shader.uniform3f(s_snow_sun, sun.mV[VX], sun.mV[VY], sun.mV[VZ]);
+        shader.uniform4fv(s_snow_tint, 1, weather.lyingSand() ? SAND_LINEAR.mV : look.mSnowTint.mV);
+        bindDeepSnowBase(shader);
+        shader.bindTexture(LLShaderMgr::ID_SNOW_POINTS_MAP, &mDeepPoints, false, LLTexUnit::TFO_POINT, 0);
+        shader.bindTexture(LLShaderMgr::ID_SNOW_POINT_GROUND_MAP, &mDeepPoints, false, LLTexUnit::TFO_POINT, 1);
+        shader.bindTexture(LLShaderMgr::ID_SNOW_CELLS_MAP, &mDeepCellMap, false, LLTexUnit::TFO_POINT, 0);
+        shader.bindTexture(LLShaderMgr::ID_SNOW_PILLOW_MAP, &mDeepShape, false, LLTexUnit::TFO_POINT, 0);
+        shader.bindTexture(LLShaderMgr::ID_SNOW_BANK_MAP, &mDeepShape, false, LLTexUnit::TFO_POINT, 1);
+
+        mDeepVB->setBuffer();
+        gGL.syncMatrices();
+        glDrawArraysInstanced(GL_TRIANGLES, 0, (GLsizei)(mDeepLevels * mDeepCells * mDeepCells * 6), 2);
+
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_BANK_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_PILLOW_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_CELLS_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_POINT_GROUND_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_POINTS_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_BASE_MAP);
+        if (snow_detail)
+        {
+            unbindSnowTextures(shader);
+        }
+        shader.unbindTexture(LLShaderMgr::ID_SNOW_TRAIL_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_WET_MAP);
+        shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
+        shader.unbind();
+    }
+    if (outer)
+    {
+        outer->bind();
+    }
+    mDeepDrawnView = true;
+}
+
 void IDWeatherRender::setDeepSnowGrid(LLGLSLShader& shader) const
 {
     static LLStaticHashedString s_mesh("id_snow_mesh");
@@ -4173,6 +4287,7 @@ void IDWeatherRender::bindDeepSnowBase(LLGLSLShader& shader)
 
 void IDWeatherRender::releaseDeepSnow()
 {
+    mDeepVB = nullptr;
     mDeepBase.release();
     mDeepPoints.release();
     mDeepShape.release();

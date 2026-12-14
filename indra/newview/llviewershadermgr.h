@@ -338,6 +338,7 @@ extern LLGLSLShader         gIDSnowBaseProgram;
 extern LLGLSLShader         gIDSnowPointsProgram;
 extern LLGLSLShader         gIDSnowShapeProgram;
 extern LLGLSLShader         gIDSnowCellsProgram;
+extern LLGLSLShader         gIDSnowDeepProgram;
 extern LLGLSLShader         gIDLightningProgram;
 extern LLGLSLShader         gIDAuroraFieldProgram;
 extern LLGLSLShader         gIDAuroraLightProgram;

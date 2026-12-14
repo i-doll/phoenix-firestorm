@@ -135,6 +135,8 @@ public:
     // shelter map; drawn into the G-buffer before the motion vectors. releaseDeepSnow() frees all of it.
     bool deepSnowWanted() const;
     void updateDeepSnow();
+    void renderDeepSnow(LLPipeline& pipe);
+    bool deepSnowReady() const { return mDeepReady; }
     void releaseDeepSnow();
 
 private:
@@ -323,6 +325,7 @@ private:
     LLRenderTarget mDeepPoints;     // RGBA32F, (n+1) x (n+1)*levels: 0 the base map at each point, 1 the ground under it
     LLRenderTarget mDeepShape;      // RGBA32F, the same size: 0 pillows, 1 banks
     LLRenderTarget mDeepCellMap;    // RGBA32F, 2n x n*levels: x how bent, y 1 where it cannot lie
+    LLPointer<LLVertexBuffer> mDeepVB;
     U32 mShelterDrawn = 0;          // counts shelter map redraws
     LLVector3d mDeepCentre;         // global, the avatar the grid is built round
     U32 mDeepCells = 0;

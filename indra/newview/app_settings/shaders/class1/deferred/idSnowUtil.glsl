@@ -528,3 +528,44 @@ vec2 idSnowGroundTilt(vec2 xy, float z, bool terrain)
     }
     return tilt;
 }
+
+uniform vec4 id_shelter_rect;
+uniform int id_shelter_valid;
+uniform vec4 id_wet_rect;
+
+const float ID_SNOW_DEEP_TOP = 0.25;
+const float ID_SNOW_MESH_SOLID = 0.65;
+const float ID_SNOW_FILL_STEP = 0.42;
+const float ID_SNOW_FILL_SLOPE = 0.8;
+
+// Deep snow's shoulder edge m from where it stops, over shoulder m: x how much of its height stands, y how fast that falls (per m)
+vec2 idSnowShoulder(float edge, float shoulder)
+{
+    float u = clamp(edge / shoulder, 0.0, 1.0);
+    return vec2(1.0 - (1.0 - u) * (1.0 - u), 2.0 * (1.0 - u) / shoulder);
+}
+
+// How much of an edge a step of rise m is to snow that fills steps up to cap (0 filled over, 1 a drop)
+float idSnowStepOpen(float rise, float cap)
+{
+    return smoothstep(cap * 0.85, cap, rise);
+}
+
+// Metres from xy to the nearer edge of the shelter map or the wet memory; 0 outside either
+float idSnowDeepMapsInside(vec2 xy)
+{
+    if (id_shelter_valid == 0 || id_wet_rect.z <= 0.0)
+    {
+        return 0.0;
+    }
+    vec2 u = (xy - id_shelter_rect.xy) * id_shelter_rect.w;
+    vec2 m = (xy - id_wet_rect.xy) / id_wet_rect.z;
+    if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0))) || any(lessThan(m, vec2(0.0))) ||
+        any(greaterThan(m, vec2(1.0))))
+    {
+        return 0.0;
+    }
+    float shelter = min(min(u.x, 1.0 - u.x), min(u.y, 1.0 - u.y)) * id_shelter_rect.z;
+    float memory = min(min(m.x, 1.0 - m.x), min(m.y, 1.0 - m.y)) * id_wet_rect.z;
+    return min(shelter, memory);
+}
