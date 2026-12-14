@@ -4201,6 +4201,7 @@ void IDWeatherRender::renderDeepSnow(LLPipeline& pipe)
     static LLStaticHashedString s_debug("id_snow_deep_debug");
     static LLCachedControl<bool> debug(gSavedSettings, "IDWeatherWetDebug", false);
 
+    mDeepDrawnView = false;
     const FSFrameData::Camera* camera = FSFrameData::viewCamera();
     LLRenderTarget& gbuffer = pipe.mRT->deferredScreen;
     ViewTerms terms;
