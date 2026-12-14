@@ -4073,15 +4073,15 @@ void IDWeatherRender::updateDeepSnow()
     const U32 cells_h = n * grid.mLevels;
     if (!mDeepPoints.isComplete() || mDeepPoints.getNumTextures() < 2 || mDeepPoints.getWidth() != points_w ||
         mDeepPoints.getHeight() != points_h || !mDeepShape.isComplete() || mDeepShape.getNumTextures() < 2 ||
-        mDeepShape.getWidth() != points_w || mDeepShape.getHeight() != points_h || !mDeepCells.isComplete() ||
-        mDeepCells.getWidth() != cells_w || mDeepCells.getHeight() != cells_h)
+        mDeepShape.getWidth() != points_w || mDeepShape.getHeight() != points_h || !mDeepCellMap.isComplete() ||
+        mDeepCellMap.getWidth() != cells_w || mDeepCellMap.getHeight() != cells_h)
     {
         mDeepPoints.release();
         mDeepShape.release();
-        mDeepCells.release();
+        mDeepCellMap.release();
         if (!mDeepPoints.allocate(points_w, points_h, GL_RGBA32F) || !mDeepPoints.addColorAttachment(GL_RGBA32F) ||
             !mDeepShape.allocate(points_w, points_h, GL_RGBA32F) || !mDeepShape.addColorAttachment(GL_RGBA32F) ||
-            !mDeepCells.allocate(cells_w, cells_h, GL_RGBA32F))
+            !mDeepCellMap.allocate(cells_w, cells_h, GL_RGBA32F))
         {
             LL_WARNS("IDWeather") << "Deep snow: the grid's targets could not be allocated, the snow lies flat" << LL_ENDL;
             releaseDeepSnow();
@@ -4134,7 +4134,7 @@ void IDWeatherRender::updateDeepSnow()
     }
     {
         LLGLSLShader& shader = gIDSnowCellsProgram;
-        mDeepCells.bindTarget();
+        mDeepCellMap.bindTarget();
         shader.bind();
         bindShelter(shader);
         bindWet(shader);
@@ -4147,7 +4147,7 @@ void IDWeatherRender::updateDeepSnow()
         shader.unbindTexture(LLShaderMgr::ID_GROUND_MAP);
         shader.unbindTexture(LLShaderMgr::ID_SHELTER_MAP);
         shader.unbind();
-        mDeepCells.flush();
+        mDeepCellMap.flush();
     }
 
     mDeepReady = mDeepBaseDrawn;
@@ -4176,7 +4176,7 @@ void IDWeatherRender::releaseDeepSnow()
     mDeepBase.release();
     mDeepPoints.release();
     mDeepShape.release();
-    mDeepCells.release();
+    mDeepCellMap.release();
     mDeepCentre.setZero();
     mDeepCells = 0;
     mDeepLevels = 0;

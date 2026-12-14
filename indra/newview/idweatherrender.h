@@ -322,7 +322,7 @@ private:
     LLRenderTarget mDeepBase;       // RGBA32F 1024²: x upper surface, y lower (-1e9 none), z inset from the upper's edge (m), w 1 own / 0.5 carried / 0 none
     LLRenderTarget mDeepPoints;     // RGBA32F, (n+1) x (n+1)*levels: 0 the base map at each point, 1 the ground under it
     LLRenderTarget mDeepShape;      // RGBA32F, the same size: 0 pillows, 1 banks
-    LLRenderTarget mDeepCells;      // RGBA32F, 2n x n*levels: x how bent, y 1 where it cannot lie
+    LLRenderTarget mDeepCellMap;    // RGBA32F, 2n x n*levels: x how bent, y 1 where it cannot lie
     U32 mShelterDrawn = 0;          // counts shelter map redraws
     LLVector3d mDeepCentre;         // global, the avatar the grid is built round
     U32 mDeepCells = 0;
