@@ -53,12 +53,7 @@
 #include "llglcommonfunc.h"
 #include "llvoavatar.h"
 #include "llviewershadermgr.h"
-// <FS:Trish> Fade-in
-#include "llappviewer.h" // gFrameTimeSeconds
-#include "llframetimer.h"
-#include "fsrender/geometry/fsskinpalettebuffer.h" // <FS:Trish/>
-#include "fsrender/geometry/fsskinonce.h" // <FS:Trish/>
-// </FS:Trish>
+#include "fsrender/geometry/fsdrawpool.h" // <FS:Trish/> the fork's draw pool code, moved out of this file
 
 S32 LLDrawPool::sNumDrawPools = 0;
 
@@ -574,126 +569,8 @@ void LLRenderPass::applyModelMatrix(const LLDrawInfo& params)
     applyModelMatrix(params.mModelMatrix);
     fsApplyFadeIn(params); // <FS:Trish/>
     fsApplySkinExclude(params); // <FS:Trish/>
+    fsApplyAvatarWeather(params); // <FS:Trish/>
 }
-
-// <FS:Trish> Skin SSS (FSRenderSkinSSS): which rigged batches don't mark their pixels as avatar skin. An
-// animesh (attached ears, tails, wings) never does; with FSRenderSkinBakesOnly only faces showing one of
-// the avatar's bakes (Bakes on Mesh) do, so mesh clothing, hair and jewellery stay out whatever their colour.
-// static
-bool LLRenderPass::fsSkinExcluded(const LLDrawInfo& params)
-{
-    static LLCachedControl<bool> skin_sss(gSavedSettings, "FSRenderSkinSSS", false);
-    static LLCachedControl<bool> bakes_only(gSavedSettings, "FSRenderSkinBakesOnly", true);
-    if (!skin_sss)
-    {
-        return false;
-    }
-    const LLVOAvatar* avatar = params.mAvatar.get();
-    if (avatar && avatar->isControlAvatar())
-    {
-        return true;
-    }
-    return bakes_only && !params.mFSSkinBake;
-}
-
-// The rigged g-buffer programs take the skin bias back off through fs_skin_exclude (LLShaderMgr::loadShaderFile).
-// Set for every rigged batch, so no value is left over from another batch of the same palette or program.
-// static
-void LLRenderPass::fsApplySkinExclude(const LLDrawInfo& params)
-{
-    static LLCachedControl<bool> skin_sss(gSavedSettings, "FSRenderSkinSSS", false);
-    if (!skin_sss || params.mAvatar.isNull())
-    {
-        return;
-    }
-    LLGLSLShader* shader = LLGLSLShader::sCurBoundShaderPtr;
-    if (!shader)
-    {
-        return;
-    }
-    const F32 exclude = fsSkinExcluded(params) ? 1.f : 0.f;
-
-    // Runs of batches share the value, so the program is only touched when the value or the program
-    // changes (once a frame at least, in case a program was rebuilt and lost it)
-    static LLGLSLShader* last_shader = nullptr;
-    static F32 last_exclude = 0.f;
-    static U32 last_frame = 0;
-    const U32 frame = LLFrameTimer::getFrameCount();
-    if (shader == last_shader && exclude == last_exclude && frame == last_frame)
-    {
-        return;
-    }
-    last_shader = shader;
-    last_exclude = exclude;
-    last_frame = frame;
-    static LLStaticHashedString s_skin_exclude("fs_skin_exclude");
-    shader->uniform1f(s_skin_exclude, exclude);
-}
-// </FS:Trish>
-
-// <FS:Trish> Fade-in (FSRenderFadeIn): an object's batches carry the time its faces were first
-// batched for as long as it fades in (LLVolumeGeometryManager::registerFace); the world programs
-// dissolve it into view with a screen-door pattern (fsFadeInF.glsl) as this falls from 1 to 0
-// static
-F32 LLRenderPass::fsFadeInHidden(const LLDrawInfo& params)
-{
-    if (params.mFSFadeStart < 0.f)
-    {
-        return 0.f;
-    }
-    static LLCachedControl<F32> fade_time(gSavedSettings, "FSRenderFadeInTime", 0.6f);
-    const F32 duration = fade_time;
-    const F32 elapsed = (F32)gFrameTimeSeconds - params.mFSFadeStart;
-    // FSRenderFadeLOD: a batch of an object's old shape shows where its new shape is still hidden, given
-    // as minus that part (never 0, which would show it whole)
-    if (params.mFSFadeOut)
-    {
-        if (duration <= 0.f || elapsed >= duration)
-        {
-            return -1.e-4f;
-        }
-        const F32 x = llmax(elapsed, 0.f) / duration;
-        return -llmax(1.f - x * x * (3.f - 2.f * x), 1.e-4f);
-    }
-    if (duration <= 0.f || elapsed >= duration)
-    {
-        return 0.f;
-    }
-    const F32 x = llmax(elapsed, 0.f) / duration;
-    return 1.f - x * x * (3.f - 2.f * x); // smoothstep: eases in and out of the dissolve
-}
-
-// static
-void LLRenderPass::fsApplyFadeIn(const LLDrawInfo& params)
-{
-    static LLCachedControl<bool> fade_in(gSavedSettings, "FSRenderFadeIn", false);
-    if (!fade_in)
-    {
-        return;
-    }
-    LLGLSLShader* shader = LLGLSLShader::sCurBoundShaderPtr;
-    if (!shader)
-    {
-        return;
-    }
-    const F32 hidden = fsFadeInHidden(params);
-
-    // Nearly every batch leaves it at 0, so the program is only touched when the value or the
-    // program changes (once a frame at least, in case a program was rebuilt and lost it)
-    static LLGLSLShader* last_shader = nullptr;
-    static F32 last_hidden = 0.f;
-    static U32 last_frame = 0;
-    const U32 frame = LLFrameTimer::getFrameCount();
-    if (shader == last_shader && hidden == last_hidden && frame == last_frame)
-    {
-        return;
-    }
-    last_shader = shader;
-    last_hidden = hidden;
-    last_frame = frame;
-    shader->uniform1f(LLShaderMgr::FS_FADE_HIDE, hidden);
-}
-// </FS:Trish>
 
 void LLRenderPass::applyModelMatrix(const LLMatrix4* model_matrix)
 {
@@ -788,42 +665,6 @@ void LLRenderPass::pushUntexturedBatch(LLDrawInfo& params)
 }
 
 // static
-// <FS:Trish> Whether the bound program already has palette build `serial` (LLGLSLShader::mFSPaletteSerial);
-// records it as uploaded otherwise. Serials are unique per build and kept while the joints don't move.
-static inline bool fs_palette_uploaded(U32 serial)
-{
-    LLGLSLShader* shader = LLGLSLShader::sCurBoundShaderPtr;
-    if (serial != 0 && shader->mFSPaletteSerial == serial)
-    {
-        return true;
-    }
-    shader->mFSPaletteSerial = serial;
-    return false;
-}
-
-// Uploads a palette to the bound program unless it has this build already, or with
-// FSPerfRiggedPaletteBuffer writes it into this frame's palette buffer (once) and binds its range
-static inline void fs_upload_palette(const LLVOAvatar::MatrixPaletteCache& mpc, U32 count, const LLVOAvatar* avatar,
-                                     const LLMeshSkinInfo* skin)
-{
-    FSSkinOnce::noteSkin(avatar, skin, mpc.mFSBuildSerial); // FSRenderSkinOnce: the palette the next draws use
-    if (FSSkinPaletteBuffer::active())
-    {
-        FSSkinPaletteBuffer::bind(mpc.mFSBuildSerial, mpc.mGLMp.data(), count, mpc.mSkinOrigin);
-        return;
-    }
-    if (!fs_palette_uploaded(mpc.mFSBuildSerial))
-    {
-        LLGLSLShader::sCurBoundShaderPtr->uniformMatrix3x4fv(LLViewerShaderMgr::AVATAR_MATRIX,
-            count,
-            false,
-            (GLfloat*)&(mpc.mGLMp[0]));
-        LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLViewerShaderMgr::AVATAR_MATRIX_SIZE, count);
-        LLGLSLShader::sCurBoundShaderPtr->uniform3fv(LLViewerShaderMgr::SKIN_ORIGIN, 1, mpc.mSkinOrigin.mV);
-    }
-}
-// </FS:Trish>
-
 bool LLRenderPass::uploadMatrixPalette(LLDrawInfo& params)
 {
     // upload matrix palette to shader

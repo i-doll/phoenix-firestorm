@@ -84,6 +84,8 @@ namespace FSVBOIT
 
     // The per pass uniforms, on a program built with FS_VBOIT (it is bound)
     void applyUniforms(LLGLSLShader& shader);
+    // The same, deferred to the program's next bind (LLGLSLShader::fsDeferUniform4f), with this pass's values
+    void deferUniforms(LLGLSLShader& shader);
 
     // The splat programs. A fragment shader holding image stores or atomics loses early depth testing, so the
     // splat (fsVBOITF.glsl's fsVBOITSplat) is compiled only into copies of the programs built with FS_VBOIT, with

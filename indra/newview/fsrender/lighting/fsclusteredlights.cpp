@@ -199,7 +199,7 @@ U32 FSClusteredLights::chooseGlowLights(U32 max_lights)
 
     // The view's side planes (projection rows 3 +- 0 and 3 +- 1; reverse-Z only changes row 2),
     // for a sphere test in eye space
-    glm::vec4 planes[4];
+    glm::vec4 planes[4] = {};
     F32 plane_scale[4] = { 0.f, 0.f, 0.f, 0.f };
     const bool frustum_test = LLViewerCamera::getInstance()->getZoomFactor() <= 1.f;
     if (frustum_test)
@@ -714,6 +714,7 @@ void FSClusteredLights::flush(LLVertexBuffer* screen_tri)
     shader.uniform1i(s_debug, debug ? 1 : 0);
     // The shadow maps take the unit after the two buffer textures (begin() checked it is there)
     const bool maps_bound = gFSPointLightShadows.bind(shader, mUnits[1] + 1);
+    fs_bind_light_snow(shader); // Weather: the rain and the lying cover, the weather pass's layer
     if (maps_bound)
     {
         GLint index[FSPointLightShadows::MAX_LIGHTS] = {};

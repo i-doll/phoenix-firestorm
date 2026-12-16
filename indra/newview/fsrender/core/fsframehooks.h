@@ -32,6 +32,9 @@
 #include "llfasttimer.h"
 
 #include <functional>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
 class LLPipeline;
 class LLRenderTarget;
@@ -78,8 +81,40 @@ struct FSFrameHookContext
     void swap();
 };
 
+// The frame's shared images, by name, for what a pass declares it reads and writes. Names, not objects: the
+// targets are reallocated on resize and some exist only while their feature is on.
+namespace FSFrameResource
+{
+    constexpr const char* DEPTH = "depth";                 // the G-buffer's depth (deferredScreen)
+    constexpr const char* MOTION = "motion";               // FSMotionVectors::current(), RG16F screen velocity
+    constexpr const char* SCENE = "scene";                 // *mSource at a Post* point
+    constexpr const char* POST_TARGET = "post_target";     // *mTarget at a Post* point (a pass that swaps writes it)
+    constexpr const char* PRE_ALPHA = "pre_alpha";         // the opaque scene before alpha (FSTAA::preAlphaThisFrame)
+    constexpr const char* HAIR_MASK = "hair_mask";         // rigged alpha coverage (FSMotionVectors::riggedAlphaMask)
+    constexpr const char* MEDIA_MASK = "media_mask";       // FSR's playing media mask
+    constexpr const char* REACTIVE = "reactive";           // FSR's reactive mask
+    constexpr const char* REACTIVE_HISTORY = "reactive_history"; // the reactive pass's own ping-pong pair
+    constexpr const char* DEBUG_VIEW = "debug_view";       // a pass's private view, copied into POST_TARGET
+    constexpr const char* BACK_BUFFER = "back_buffer";
+    constexpr const char* TEXTURES = "textures";           // the texture pool (uploads, compression)
+}
+
+// What a pass does with a resource: FSGPU::Access bits for its reads and its writes. On OpenGL nothing acts on
+// it yet; the passes still place their own barriers. It is the dependency list a Vulkan backend's frame graph
+// needs (layout transitions, barriers, which passes can overlap), kept next to the pass that knows it.
+struct FSPassUse
+{
+    const char* mResource;
+    U32 mRead = 0;
+    U32 mWrite = 0;
+};
+
 namespace FSFrameHooks
 {
+    inline FSPassUse reads(const char* resource, U32 access) { return FSPassUse{ resource, access, 0 }; }
+    inline FSPassUse writes(const char* resource, U32 access) { return FSPassUse{ resource, 0, access }; }
+    inline FSPassUse readsWrites(const char* resource, U32 read, U32 write) { return FSPassUse{ resource, read, write }; }
+
     typedef std::function<void(FSFrameHookContext&)> run_t;
 
     // Registers a pass, normally from a file-scope static:
@@ -92,14 +127,28 @@ namespace FSFrameHooks
     {
         // active (optional): whether the pass runs this frame, asked before its timer and GPU zone open, so a pass
         // whose feature is off costs one call
+        // uses: the frame resources it reads and writes (FSFrameResource names, FSGPU::Access bits)
         Registration(FSFramePoint point, S32 order, const char* name, LLTrace::BlockTimerStatHandle& timer, run_t run,
-                     bool (*active)() = nullptr);
+                     bool (*active)() = nullptr, std::initializer_list<FSPassUse> uses = {});
     };
 
     // Runs the passes at point. main_view: this is the main view (not a reflection probe, mirror, impostor,
     // snapshot or avatars only render); nothing runs otherwise. One empty check when nothing is registered.
     void run(FSFramePoint point, LLPipeline& pipe, bool main_view,
              LLRenderTarget** source = nullptr, LLRenderTarget** target = nullptr);
+
+    // Every registered pass in frame order with its point and declared uses, for a frame graph to be built from
+    struct PassInfo
+    {
+        FSFramePoint mPoint;
+        S32 mOrder;
+        const char* mName;
+        const std::vector<FSPassUse>* mUses;
+    };
+    std::vector<PassInfo> passes();
+
+    // Logs a pass that reads what a later pass writes (once, with the startup list); the declared uses only
+    void checkOrder();
 
     // The frame's points and what is registered at each, for the log (once at startup) and docs
     std::string describe();

@@ -123,12 +123,13 @@ void LLPipeline::doWaterHaze()
 
     if (RenderDeferredAtmospheric)
     {
-        // <FS:Trish> FSNameTagIgnoreAlpha took the same depth a moment ago (fs_take_tag_depth): read that copy.
+        // <FS:Trish> The pre-alpha depth snapshot (fs_take_tag_depth: name tags, soft particles, the reactive mask)
+        // took the same depth a moment ago: read that copy.
         // Only with transparent water, whose pass copies its own depth into the water target before reading
         // it; opaque water reads what this copy left there.
         LLRenderTarget* fs_haze_depth = &getWaterDisTarget();
         if (LLPipeline::sRenderTransparentWater &&
-            sFSTagDepthHazeFrame == LLFrameTimer::getFrameCount() && mFSTagDepthFrame == sFSTagDepthHazeFrame &&
+            sFSTagDepthHazeFrame == LLFrameTimer::getFrameCount() &&
             mFSTagDepth.isComplete() && mFSTagDepth.getWidth() == mRT->screen.getWidth() &&
             mFSTagDepth.getHeight() == mRT->screen.getHeight())
         {
@@ -605,6 +606,12 @@ void LLPipeline::bindReflectionProbes(LLGLSLShader& shader)
     {
         // Screen-space indirect light (fsIndirectHalfF.glsl) reads the lit scene itself
         const bool fs_reads_scene = (&shader == &gFSIndirectHalfProgram);
+        // <FS:Trish> A program that reads the SSR buffer, which isn't there this frame (it failed to allocate): the
+        // scene map bound below in its place is no reflection, and the program is told so (reflectionProbeF.glsl)
+        static LLStaticHashedString s_ssr_none("fs_ssr_none");
+        shader.uniform1i(s_ssr_none, (RenderScreenSpaceReflections && !inSSRTracePass && !fs_reads_scene && !gCubeSnapshot &&
+                                      !mSSRBuffer.isComplete()) ? 1 : 0);
+        // </FS:Trish>
         if (RenderScreenSpaceReflections && !inSSRTracePass && !fs_reads_scene && mSSRBuffer.isComplete() && !gCubeSnapshot)
         {
             // Lighting pass: bind pre-computed SSR buffer with trilinear for mip sampling
@@ -693,6 +700,17 @@ void LLPipeline::bindReflectionProbes(LLGLSLShader& shader)
             fs_jitter_u += fs_frame.mPrevJitterX * 0.5f;
             fs_jitter_v += fs_frame.mPrevJitterY * 0.5f;
             shader.uniform2f(sSSRJitterOffset, fs_jitter_u, fs_jitter_v);
+            // Last frame's projection for the trace through the scene map (screenSpaceReflUtil.glsl), in the form
+            // projection_matrix takes: this frame's jitter and depth convention, which the offset above corrects
+            static LLStaticHashedString s_prev_proj("fs_ssr_prev_proj");
+            static LLStaticHashedString s_prev_inv_proj("fs_ssr_prev_inv_proj");
+            const glm::mat4 fs_cur_proj = get_current_projection();
+            const glm::mat4 fs_prev_plain = fs_frame.mActive && fs_frame.mHasPrevCamera ? fs_frame.mPrevCamera.mProj : fs_cur_proj;
+            // the matrix projection_matrix comes from (gGL's, jittered under TAA or FSR) with this frame's plain
+            // projection swapped for last frame's: jitter and depth convention are applied on the left
+            const glm::mat4 fs_prev_proj = FSReverseZ::rasterProjection(gGL.getProjectionMatrix() * glm::inverse(fs_cur_proj) * fs_prev_plain);
+            shader.uniformMatrix4fv(s_prev_proj, 1, GL_FALSE, glm::value_ptr(fs_prev_proj));
+            shader.uniformMatrix4fv(s_prev_inv_proj, 1, GL_FALSE, glm::value_ptr(glm::inverse(fs_prev_proj)));
             // </FS:Trish>
 
             static LLStaticHashedString sHiZMipCount("hizMipCount");

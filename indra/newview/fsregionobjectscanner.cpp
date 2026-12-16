@@ -634,7 +634,7 @@ FSRegionObjectScanner::ContentsResult FSRegionObjectScanner::fetchContents(const
                             break;
                         }
                         LLInventoryObject::object_list_t inventory;
-                        // <FS:Trish> The fetch waits: cancelled (the caller's window closed) is checked again before
+                        // The fetch waits: cancelled (the caller's window closed) is checked again before
                         // the callbacks, which use the caller
                         //if (fetchInventory(gObjectList.findObject(id), inventory, force_server || retry_pass))
                         const bool fetched = fetchInventory(gObjectList.findObject(id), inventory, force_server || retry_pass);
@@ -643,7 +643,6 @@ FSRegionObjectScanner::ContentsResult FSRegionObjectScanner::fetchContents(const
                             break;
                         }
                         if (fetched)
-                        // </FS:Trish>
                         {
                             if (on_contents)
                             {

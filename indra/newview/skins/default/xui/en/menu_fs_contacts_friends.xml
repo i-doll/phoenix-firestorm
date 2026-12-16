@@ -191,6 +191,15 @@
             <menu_item_check.on_check
              control="FSFriendListColumnShowPermissions"/>
         </menu_item_check>
+        <menu_item_check
+         label="Show last seen column"
+         name="show_last_seen">
+            <menu_item_check.on_click
+             function="ToggleControl"
+             parameter="FSFriendListColumnShowLastSeen"/>
+            <menu_item_check.on_check
+             control="FSFriendListColumnShowLastSeen"/>
+        </menu_item_check>
         <menu_item_separator/>
         <menu_item_check
          label="Sort by username"

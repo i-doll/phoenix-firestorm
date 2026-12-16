@@ -13,6 +13,7 @@
 // half-resolution samples), the closest match is taken alone.
 
 uniform sampler2D occlusionMap; // half-resolution GTAO: r visibility, g view depth, ba normal
+uniform float fs_gtao_up_phase;   // full pixel offset of each texel's sample in its block: 1 GTAO pass, 0.5 indirect walk
 
 // Relative depth difference counted as one unit of mismatch, face-on and at grazing angles,
 // where the depth changes fastest across the two-pixel footprint of a texel
@@ -41,8 +42,9 @@ float fsCalcGTAO(vec3 pos, vec3 norm, vec2 pos_screen)
 {
     ivec2 lo_max = textureSize(occlusionMap, 0) - 1;
 
-    // Texel t covers full pixels 2t and 2t+1, so its centre sits at full coordinate 2t + 1
-    vec2 c = gl_FragCoord.xy * 0.5 - 0.5;
+    // Texel t covers full pixels 2t and 2t+1. The GTAO pass's centre sits at full coordinate 2t + 1 (phase 1);
+    // the indirect walk's AO (FSRenderGTAOFromSSGI) was taken at pixel 2t, centred at 2t + 0.5 (phase 0.5)
+    vec2 c = (gl_FragCoord.xy - fs_gtao_up_phase) * 0.5;
     vec2 base_f = floor(c);
     vec2 f = c - base_f;
     ivec2 base = ivec2(base_f);

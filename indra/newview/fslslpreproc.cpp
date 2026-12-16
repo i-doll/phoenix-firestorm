@@ -139,6 +139,18 @@ using namespace boost::regex_constants;
 #define rCMNT_OR_STR rCMNT "|\"(?:[^\"\\\\]|\\\\[^\\n])*+\"" // skip over strings as a block too
 #define rDOT_MATCHES_NEWLINE "(?s)"
 
+static void sanitize_filename(std::string& name)
+{
+    constexpr std::string_view invalidChars = ".\\/:*?\"<>|";
+    for (char& c : name)
+    {
+        if (invalidChars.find(c) != std::string::npos)
+        {
+            c = '_';
+        }
+    }
+}
+
 std::string FSLSLPreprocessor::encode(const std::string& script)
 {
     std::string otext = FSLSLPreprocessor::decode(script);
@@ -848,6 +860,7 @@ void FSLSLPreprocessor::preprocess_script(bool close, bool sync, bool defcache)
             mMainScriptName = "(Unknown)";
         }
     }
+    sanitize_filename(mMainScriptName);
     cached_assetids[mMainScriptName] = LLUUID::null;
     cache_script(mMainScriptName, mCore->mEditor->getText());
     //start the party
@@ -884,6 +897,7 @@ void FSLSLPreprocessor::preprocess_script(const LLUUID& asset_id, LLScriptQueueD
         mMainScriptName = "(Unknown)";
     }
 
+    sanitize_filename(mMainScriptName);
     cached_assetids[mMainScriptName] = LLUUID::null;
     cache_script(mMainScriptName, script);
     //start the party

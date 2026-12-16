@@ -891,6 +891,16 @@ void LLVOCacheEntry::updateDebugSettings()
     // video memory target (or the bias is up), fewer out-of-view objects are kept and their textures can go.
     //const F32 adjust_factor = (high_mem_bound_MB - clamped_memory) / adjust_range; // [0, 1]
     F32 adjust_factor = (high_mem_bound_MB - clamped_memory) / adjust_range; // [0, 1]
+    // FSObjectRetentionFollowsFreeMemory: the bounds above are fixed sizes for the viewer's own memory, and a
+    // viewer in a busy scene is past the high one on any machine, which drops the factor to 0: objects out of
+    // view are then loaded only within 2 m of the camera and pop in as it turns. While the system still has
+    // plenty of free memory that is no reason to drop them: full retention from 6 GB free, none below 2 GB.
+    static LLCachedControl<bool> follow_free_memory(gSavedSettings, "FSObjectRetentionFollowsFreeMemory", true);
+    if (follow_free_memory)
+    {
+        const F32 free_mb = LLMemory::getAvailableMemKB().value() * KB_to_MB;
+        adjust_factor = llmax(adjust_factor, llclamp((free_mb - 2048.f) / 4096.f, 0.f, 1.f));
+    }
     static LLCachedControl<bool> follow_texture_budget(gSavedSettings, "FSObjectRetentionFollowsTextureBudget", true);
     if (follow_texture_budget)
     {

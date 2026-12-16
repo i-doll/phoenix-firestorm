@@ -249,7 +249,13 @@ float fsWaterFoam(vec2 screen_tc, vec3 pos, vec3 up, vec2 view_offset)
                + fsFoamValueNoise(w * 0.47 + vec2(-t * 0.018, 4.1)) * 0.35;
     float swash = 0.5 + 0.5 * sin(t * 0.42 + fsFoamValueNoise(w * 0.06 + vec2(9.2, 0.0)) * 12.0);
     float reach = width * (0.4 + 0.9 * vary) * (0.7 + 0.45 * swash);
-    float band = 1.0 - clamp(gap / reach, 0.0, 1.0);
+    // The band's edges wander in lobes a metre or so across, drifting slowly, so neither the
+    // water's edge nor the band's outer edge runs as an even line along the shore (or along the
+    // triangle edges of the mesh it meets); where a lobe pulls back, the water touches the shore
+    // with no foam at all for a stretch
+    float wander = fsFoamValueNoise(w * 0.9 + vec2(t * 0.009, 2.9)) * 0.7
+                 + fsFoamValueNoise(w * 2.6 + vec2(-t * 0.014, 6.3)) * 0.3;
+    float band = 1.0 - clamp(gap / reach + (wander - 0.45) * 0.5, 0.0, 1.0);
     if (!(band > 0.0))
     {
         return 0.0;
@@ -272,9 +278,11 @@ float fsWaterFoam(vec2 screen_tc, vec3 pos, vec3 up, vec2 view_offset)
         cover = clamp(cover * smoothstep(0.0, 0.3, band), 0.0, 1.0);
         // The strength thins the foam out, but where the water touches stays dense: thicker as the
         // swash comes in, and broken into pieces along the shore rather than one even ribbon
-        float contact = smoothstep(0.86, 0.99, band);
-        float contact_pieces = smoothstep(0.25, 0.65, fsFoamValueNoise(w * 0.7 + vec2(t * 0.015, 8.4)));
-        contact *= mix(0.35, 1.0, contact_pieces) * mix(0.7, 1.0, swash);
+        // (a soft ramp, not a thin bright rim, and broken right down to a faint film between pieces)
+        float contact = smoothstep(0.7, 0.99, band);
+        float contact_pieces = smoothstep(0.3, 0.7, fsFoamValueNoise(w * 0.7 + vec2(t * 0.015, 8.4)) * 0.65
+                                                   + fsFoamValueNoise(w * 2.1 + vec2(-t * 0.01, 3.7)) * 0.35);
+        contact *= mix(0.1, 1.0, contact_pieces) * mix(0.7, 1.0, swash);
         cover = max(cover * sqrt(strength), contact * (0.75 + 0.25 * strength));
         return cover * far_fade;
     }

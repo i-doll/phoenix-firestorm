@@ -54,6 +54,7 @@ uniform int fs_wboit; // 1 while accumulating, 0 for the stock sorted output
 // splat pass) add the extinction instead; only they hold the image atomics, which turn early depth testing off.
 #ifdef FS_VBOIT
 float fsVBOITTransmittance();       // fsVBOITF.glsl
+float fsVBOITCheapBelow();          // fsVBOITF.glsl
 #endif
 #ifdef FS_VBOIT_SPLAT
 void fsVBOITSplat(float alpha);     // fsVBOITF.glsl
@@ -75,6 +76,8 @@ out vec4 frag_color;
 // 2 soft fringe only (coverage < fs_hair_cut, depth tested only), 3 depth only.
 uniform int fs_hair_pass;
 uniform float fs_hair_cut;
+// FSPerfAlphaCorePrepassAtCut: 1 while the hybrid's prepass (4) takes every core fragment, not only the fully opaque
+uniform int fs_hair_opaque_at_cut;
 #endif
 
 uniform mat3 env_mat;
@@ -114,6 +117,18 @@ vec3 linear_to_srgb(vec3 c);
 
 vec4 applySkyAndWaterFog(vec3 pos, vec3 additive, vec3 atten, vec4 color);
 vec4 fsApplySkyAndWaterFog(vec3 pos, vec3 additive, vec3 atten, vec4 color); // <FS:Trish/> FSRenderAerialPerspectiveLUT (waterFogF.glsl)
+// <FS:Trish> Weather: the haze of rain, snow, fog and dust on this surface at its own distance (fsWeatherHazeF.glsl,
+// attached with waterFogF.glsl while the weather is loaded); the full screen haze pass before the alpha hazes only
+// what is behind it
+#ifdef FS_WEATHER
+bool fsWeatherHazeAbove(vec3 pos);
+void fsWeatherHazeLight(vec3 ray, out vec3 light_dir, out vec3 sunlit, out vec3 amblit);
+void fsWeatherHazeLightFrom(vec3 ray, vec3 sky_sunlit, vec3 amb_srgb, out vec3 light_dir, out vec3 sunlit, out vec3 amblit);
+void fsCalcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit,
+                                 out vec3 additive, out vec3 atten, out vec3 amb_srgb); // atmosphericsFuncs.glsl
+vec3 fsWeatherHazeOver(vec3 color, vec3 pos, vec3 light_dir, vec3 sunlit, vec3 amblit);
+#endif
+// </FS:Trish>
 // <FS:Trish> The out parameters named in the definition's order (atmosphericsFuncs.glsl): the calls
 // pass them by position, and the swapped names would mislead the next caller
 //void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 atten, out vec3 additive);
@@ -126,6 +141,26 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen);
 
 float getAmbientClamp();
 vec3 fsScrubNaN(vec3 c); // <FS:Trish/> deferredUtil.glsl
+// <FS:Trish> Weather: snow and wetness on avatars (fsAvatarWeatherF.glsl). No specular of its own here: the wet
+// sheen brings one, lit as class3 materialF lights its blended specular
+#ifdef FS_AVATAR_WEATHER
+#if defined(FS_GDD) || defined(FS_GDD_MATERIAL) || defined(FS_GDD_LEGACY)
+flat in int fs_av_slot_v; // GPU-driven draws: the draw record's slot, passed on by the vertex shader
+#define fs_av_slot fs_av_slot_v
+#else
+uniform int fs_av_slot; // the avatar's slot, LLRenderPass::fsApplyAvatarWeather
+#endif
+in vec2 fs_av_uv;
+bool fs_avatar_weather_skin();
+void fs_avatar_weather_legacy(inout vec4 diffuse, inout vec4 spec, inout float env, inout vec3 n, vec3 pos, vec2 uv, int slot, bool skin, out float cover);
+void fs_avatar_weather_derivs(vec3 pos, vec2 uv);
+void calcHalfVectors(vec3 lv, vec3 n, vec3 v, out vec3 h, out vec3 l, out float nh, out float nl, out float nv, out float vh, out float lightDist);
+float blinnPhongLobe(float nh, float glossiness);
+void applyGlossEnv(inout vec3 color, vec3 glossenv, vec4 spec, vec3 pos, vec3 norm);
+void fsSampleReflectionProbesLegacyCheap(inout vec3 ambenv, inout vec3 glossenv, inout vec3 legacyenv,
+        vec3 pos, vec3 norm, float glossiness, float envIntensity, vec3 amblit); // reflectionProbeF.glsl
+#endif
+// </FS:Trish>
 
 void mirrorClip(vec3 pos);
 
@@ -177,6 +212,14 @@ const float FS_FROXEL_LOCAL_NL = 0.5;
 
 void main()
 {
+    // <FS:Trish> Weather: the avatar snow's derivatives, before any clip, fade-in or alpha discard
+#ifdef FS_AVATAR_WEATHER
+    if (fs_av_slot > 0)
+    {
+        fs_avatar_weather_derivs(vary_position, fs_av_uv);
+    }
+#endif
+    // </FS:Trish>
 #ifdef FS_FADE_IN
     fsFadeIn();
 #endif
@@ -277,7 +320,7 @@ void main()
     // <FS:Trish> FSRenderAlphaCorePrepass: 4, depth only, the core's fully opaque fragments
     //if ((fs_hair_pass == 1 && final_alpha < fs_hair_cut) || (fs_hair_pass == 2 && final_alpha >= fs_hair_cut))
     if ((fs_hair_pass == 1 && final_alpha < fs_hair_cut) || (fs_hair_pass == 2 && final_alpha >= fs_hair_cut) ||
-        (fs_hair_pass == 4 && final_alpha < max(fs_hair_cut, 0.998)))
+        (fs_hair_pass == 4 && (final_alpha < fs_hair_cut || (fs_hair_opaque_at_cut == 0 && final_alpha < 0.998))))
     // </FS:Trish>
     {
         discard;
@@ -293,6 +336,10 @@ void main()
 #ifdef FS_VBOIT_SPLAT
     // <FS:Trish> FSRenderAlphaVBOIT splat (fsVBOITF.glsl): a splat program, at the grid's resolution with the
     // colour masked off. The alpha is known, nothing past here counts, so none of it is compiled in.
+    // A particle adds only what its soft fade leaves, as the colour pass draws it.
+#ifdef FS_SOFT_PARTICLES
+    final_alpha *= fsSoftParticleFade(vary_position);
+#endif
     fsVBOITSplat(final_alpha);
     frag_color = vec4(0.0);
     fs_wboit_weight = vec4(0.0);
@@ -310,6 +357,16 @@ void main()
     }
 #endif
     bool fs_cheap = (fs_particle & 2) != 0;
+#ifdef FS_VBOIT
+    // FSPerfAlphaVBOITCheapHidden: a layer the ones in front of it nearly hide takes the cheap tier's lighting,
+    // as it shows too faintly for its shadows to matter; the accumulation weight below reuses this read
+    float fs_vboit_t = 1.0;
+    if (fs_wboit == 3)
+    {
+        fs_vboit_t = fsVBOITTransmittance();
+        fs_cheap = fs_cheap || fs_vboit_t < fsVBOITCheapBelow();
+    }
+#endif
     // </FS:Trish>
     // <FS:Trish> FSRenderAlphaFroxelLighting: the cheap tier within the froxel grid's range takes the sun's
     // visibility (a) and the local lights' irradiance (rgb) from it
@@ -319,6 +376,26 @@ void main()
     if (fs_cheap)
     {
         fs_froxel_lit = fsFroxelSurfaceLight(pos.xyz, fs_froxel);
+    }
+#endif
+    // </FS:Trish>
+
+    // <FS:Trish> Weather: snow and wetness on avatars, the alpha kept (a veil stays a veil, just whiter). fs_av_spec:
+    // the wet sheen's specular colour (linear) and glossiness, 0 without one
+    vec4 fs_av_spec = vec4(0.0);
+#ifdef FS_AVATAR_WEATHER
+    if (fs_av_slot > 0)
+    {
+        vec4 fs_av_diffuse = vec4(diffuse_srgb.rgb, 0.0);
+        float fs_av_env = 0.0;
+        float fs_av_cover;
+#ifdef IS_AVATAR_SKIN
+        bool fs_av_skin = false; // the system avatar's blended parts: hair and clothes
+#else
+        bool fs_av_skin = fs_avatar_weather_skin();
+#endif
+        fs_avatar_weather_legacy(fs_av_diffuse, fs_av_spec, fs_av_env, norm, vary_position, fs_av_uv, fs_av_slot, fs_av_skin, fs_av_cover);
+        diffuse_linear.rgb = srgb_to_linear(fs_av_diffuse.rgb);
     }
 #endif
     // </FS:Trish>
@@ -345,7 +422,16 @@ void main()
     vec3 additive;
     vec3 atten;
 
+    // <FS:Trish> Weather: the sky's sunlight and its ambient before the normal's part kept for the haze below, which
+    // lights itself from them instead of working the sky's light out a second time (fsWeatherHazeLightFrom)
+#ifdef FS_WEATHER
+    vec3 fs_amb_srgb;
+    fsCalcAtmosphericVarsLinear(pos.xyz, norm, light_dir, sunlit, amblit, additive, atten, fs_amb_srgb);
+    vec3 fs_sky_sunlit = sunlit;
+#else
     calcAtmosphericVarsLinear(pos.xyz, norm, light_dir, sunlit, amblit, additive, atten);
+#endif
+    // </FS:Trish>
     if (classic_mode > 0)
         sunlit *= 1.35;
     vec3 sunlit_linear = sunlit;
@@ -394,6 +480,36 @@ void main()
 
     color.rgb *= diffuse_linear.rgb;
 
+    // <FS:Trish> Weather: the wet sheen, the sun's highlight and the environment as class3 materialF adds them; the
+    // environment from one sky probe tap, so the probe walk and the reflection trace stay out of these programs
+#ifdef FS_AVATAR_WEATHER
+    if (fs_av_spec.a > 0.0 && any(greaterThan(fs_av_spec.rgb, vec3(0.0))))
+    {
+        vec3 h, l, v = -normalize(pos.xyz);
+        float nh, nl, nv, vh, lightDist;
+        calcHalfVectors(light_dir, norm, v, h, l, nh, nl, nv, vh, lightDist);
+        if (nl > 0.0 && nh > 0.0)
+        {
+            float f = 1.0 - vh;
+            float f2 = f * f;
+            float fres = (f2 * f2 * f) * 0.4 + 0.5;
+            float gtdenom = 2.0 * nh;
+            float fs_av_vh = max(vh, 1e-6);
+            float gt = max(0.0, min(gtdenom * nv / fs_av_vh, gtdenom * nl / fs_av_vh));
+            float scol = shadow * fres * blinnPhongLobe(nh, fs_av_spec.a) * gt / (nh * max(nl, 1e-6));
+            color.rgb += min(nl * 6.0, 1.0) * scol * sunlit_linear * fs_av_spec.rgb;
+        }
+        vec3 fs_av_amb = vec3(0.0);
+        vec3 fs_av_gloss = vec3(0.0);
+        vec3 fs_av_legacy = vec3(0.0);
+        fsSampleReflectionProbesLegacyCheap(fs_av_amb, fs_av_gloss, fs_av_legacy, pos.xyz, norm, fs_av_spec.a, 0.0, amblit_linear);
+        vec3 fs_av_color = color.rgb;
+        applyGlossEnv(fs_av_color, fs_av_gloss, fs_av_spec, pos.xyz, norm);
+        color.rgb = fs_av_color;
+    }
+#endif
+    // </FS:Trish>
+
     vec4 light = vec4(0,0,0,0);
 
     vec3 npos = normalize(-pos.xyz);
@@ -439,6 +555,20 @@ void main()
     //color.rgb = applySkyAndWaterFog(pos.xyz, additive, atten, color).rgb;
     color.rgb = fsApplySkyAndWaterFog(pos.xyz, additive, atten, color).rgb;
     // </FS:Trish>
+    // <FS:Trish> Weather: the haze at this surface's distance, lit as the haze pass lights it
+#ifdef FS_WEATHER
+    if (fsWeatherHazeAbove(pos.xyz))
+    {
+        vec3 fs_haze_ray = normalize(pos.xyz);
+        vec3 fs_haze_light_dir;
+        vec3 fs_haze_sunlit;
+        vec3 fs_haze_amblit;
+        fsWeatherHazeLightFrom(fs_haze_ray, fs_sky_sunlit, fs_amb_srgb, fs_haze_light_dir, fs_haze_sunlit, fs_haze_amblit);
+        fs_haze_amblit = fsSampleProbeAmbientCheap(fs_haze_ray * 20.0, -fs_haze_ray, fs_haze_amblit);
+        color.rgb = fsWeatherHazeOver(color.rgb, pos.xyz, fs_haze_light_dir, fs_haze_sunlit, fs_haze_amblit);
+    }
+#endif
+    // </FS:Trish>
 
 #endif // #else // FOR_IMPOSTOR
     float final_scale = 1;
@@ -481,7 +611,7 @@ void main()
         // layer reads as hidden (the grid is coarser than the screen) an even blend instead of black
         if (fs_wboit == 3)
         {
-            wboit_w = fsVBOITTransmittance() + 1e-4;
+            wboit_w = fs_vboit_t + 1e-4; // read once, where the lighting picks its tier
         }
         // </FS:Trish>
 #endif

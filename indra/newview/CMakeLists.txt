@@ -145,6 +145,17 @@ set(viewer_SOURCE_FILES
     fscutoutgltf.cpp # <FS:Trish/> Snapshot paper cutout
     fscutoutmesh.cpp # <FS:Trish/> Snapshot paper cutout
     fscutoutviewer.cpp # <FS:Trish/> Snapshot paper cutout
+    fsprecipitation.cpp # <FS:Trish/> Weather
+    fsshelter.cpp # <FS:Trish/> Weather
+    fssnowmemory.cpp # <FS:Trish/> Weather
+    fssnowtrails.cpp # <FS:Trish/> Weather
+    fsdeepsnow.cpp # <FS:Trish/> Weather
+    fsavatarweather.cpp # <FS:Trish/> Weather: avatars gather snow and get wet
+    fsthunder.cpp # <FS:Trish/> Weather: thunder
+    fsweathersound.cpp # <FS:Trish/> Weather: the rain heard and thunder after the lightning
+    fsweather.cpp # <FS:Trish/> Weather
+    fsweathermath.cpp # <FS:Trish/> Weather math
+    fsweatherscript.cpp # <FS:Trish/> Weather: script control
     fsavatarrenderpersistence.cpp
     fsavatarsearchmenu.cpp
     fsblocklistmenu.cpp
@@ -184,6 +195,7 @@ set(viewer_SOURCE_FILES
     fsfloatercontactsetconfiguration.cpp
     fsfloaterexport.cpp
     fsfloaterfinduses.cpp
+    fsfloaterweather.cpp # <FS:Trish/> Weather
     fsfloatergroup.cpp
     fsfloatergrouptitles.cpp
     fsgrouptitleregionmgr.cpp
@@ -211,6 +223,8 @@ set(viewer_SOURCE_FILES
     fsfloatervramusage.cpp
     fsfloaterwearablefavorites.cpp
     fsfloaterwhitelisthelper.cpp
+    fsfriendslastseen.cpp
+    fshovermanager.cpp
     fsjointpose.cpp
     fskeywords.cpp
     fslinknumbers.cpp
@@ -223,6 +237,7 @@ set(viewer_SOURCE_FILES
     fsmaniptranslatejoint.cpp
     fsmassobjectedit.cpp
     fsmoneytracker.cpp
+    fsmouselookcursor.cpp
     fsregionluascripts.cpp
     fsregionobjectscanner.cpp
     fsscriptrepos.cpp
@@ -1040,12 +1055,17 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/budget/fsvrampaging.cpp
     fsrender/core/fsframedata.cpp
     fsrender/core/fsframehooks.cpp
+    fsrender/core/fsgpu.cpp
     fsrender/core/fsblockpoolcontrol.cpp
+    fsrender/core/fspipeline.cpp
     fsrender/core/fsrenderlifecycle.cpp
     fsrender/core/fstemporalfilter.cpp
     fsrender/core/fsrenderthread.cpp
     fsrender/core/fsshaderutil.cpp
+    fsrender/core/fsviewerdisplay.cpp
+    fsrender/core/fsviewershaders.cpp
     fsrender/core/fstargetutil.cpp
+    fsrender/core/fsviewerwindow.cpp
     fsrender/core/pipeline_rendertypes.cpp
     fsrender/debug/fsgpuworkdiag.cpp
     fsrender/debug/fssettingstuner.cpp
@@ -1054,7 +1074,9 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/debug/pipeline_debug.cpp
     fsrender/debug/pipeline_pick.cpp
     fsrender/environment/fsaerialperspective.cpp
+    fsrender/environment/fsdrawpoolwater.cpp
     fsrender/environment/fsfoginterior.cpp
+    fsrender/environment/fspuddleripples.cpp
     fsrender/environment/fsshoreswells.cpp
     fsrender/environment/fsvolumetricfog.cpp
     fsrender/environment/fswaterobstacles.cpp
@@ -1066,6 +1088,7 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/gbuffer/fsvrs.cpp
     fsrender/gbuffer/pipeline_drawobjects.cpp
     fsrender/gbuffer/pipeline_gbuffer.cpp
+    fsrender/geometry/fsdrawpool.cpp
     fsrender/geometry/fsgpuocclusion.cpp
     fsrender/geometry/fslodfade.cpp
     fsrender/geometry/fsmeshlodrebuild.cpp
@@ -1073,8 +1096,11 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/geometry/fsparallelgeometry.cpp
     fsrender/geometry/fssceneimpostors.cpp
     fsrender/geometry/fsskinonce.cpp
+    fsrender/geometry/fsspatialpartition.cpp
     fsrender/geometry/fsskinpalettebuffer.cpp
+    fsrender/geometry/fsvoavatar.cpp
     fsrender/geometry/fsvolumeprebuild.cpp
+    fsrender/geometry/fsvovolume.cpp
     fsrender/geometry/pipeline_cull.cpp
     fsrender/geometry/pipeline_objects.cpp
     fsrender/geometry/pipeline_pools.cpp
@@ -1089,11 +1115,15 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/gpudriven/fsgpudrivenpbr.cpp
     fsrender/gpudriven/fsgpudrivenshadowalpha.cpp
     fsrender/lighting/fsclusteredlights.cpp
+    fsrender/lighting/fsheroprobemanager.cpp
     fsrender/lighting/fslightcaustics.cpp
     fsrender/lighting/fsmirrorplanar.cpp
     fsrender/lighting/fspointlightbatch.cpp
     fsrender/lighting/fsprobeblend.cpp
+    fsrender/lighting/fsreflectionmap.cpp
+    fsrender/lighting/fsreflectionmapmanager.cpp
     fsrender/lighting/fsproberelight.cpp
+    fsrender/lighting/fssnowpass.cpp
     fsrender/lighting/fsspd.cpp
     fsrender/lighting/fsspotlightbatch.cpp
     fsrender/lighting/fstiledsoften.cpp
@@ -1102,10 +1132,12 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/lighting/pipeline_lightingsupport.cpp
     fsrender/lighting/pipeline_lights.cpp
     fsrender/lighting/pipeline_ssr.cpp
+    fsrender/post/fshudnametag.cpp
     fsrender/post/fslensflare.cpp
     fsrender/post/fsfsr.cpp
     fsrender/post/fspostchain.cpp
     fsrender/post/fstaa.cpp
+    fsrender/post/fsuicap.cpp
     fsrender/post/pipeline_effects.cpp
     fsrender/post/pipeline_exposure.cpp
     fsrender/post/pipeline_postchain.cpp
@@ -1126,11 +1158,14 @@ set(viewer_FSRENDER_SOURCE_FILES
     fsrender/textures/fsparalleltexture.cpp
     fsrender/textures/fstexturecompress.cpp
     fsrender/textures/fstexturerelease.cpp
+    fsrender/textures/fsviewertexture.cpp
+    fsrender/textures/fsviewertexturelist.cpp
     fsrender/transparency/fsavataralpha.cpp
     fsrender/transparency/fslowresparticles.cpp
     fsrender/transparency/fsparticlerender.cpp
     fsrender/transparency/fssoftparticles.cpp
     fsrender/transparency/fsvboit.cpp
+    fsrender/transparency/fsdrawpoolalpha.cpp
     fsrender/transparency/pipeline_postdeferred.cpp
     )
 
@@ -1199,6 +1234,17 @@ set(viewer_HEADER_FILES
     fscutoutgltf.h # <FS:Trish/> Snapshot paper cutout
     fscutoutmaterials.h # <FS:Trish/> Snapshot paper cutout
     fscutoutmesh.h # <FS:Trish/> Snapshot paper cutout
+    fsprecipitation.h # <FS:Trish/> Weather
+    fsshelter.h # <FS:Trish/> Weather
+    fssnowmemory.h # <FS:Trish/> Weather
+    fssnowtrails.h # <FS:Trish/> Weather
+    fsdeepsnow.h # <FS:Trish/> Weather
+    fsavatarweather.h # <FS:Trish/> Weather: avatars gather snow and get wet
+    fsthunder.h # <FS:Trish/> Weather: thunder
+    fsweathersound.h # <FS:Trish/> Weather: the rain heard and thunder after the lightning
+    fsweather.h # <FS:Trish/> Weather
+    fsweathermath.h # <FS:Trish/> Weather math
+    fsweatherscript.h # <FS:Trish/> Weather: script control
     fsavatarrenderpersistence.h
     fsavatarsearchmenu.h
     fsblocklistmenu.h
@@ -1239,6 +1285,7 @@ set(viewer_HEADER_FILES
     fsfloatercontactsetconfiguration.h
     fsfloaterexport.h
     fsfloaterfinduses.h
+    fsfloaterweather.h # <FS:Trish/> Weather
     fsfloatergroup.h
     fsfloatergrouptitles.h
     fsgrouptitleregionmgr.h
@@ -1270,6 +1317,8 @@ set(viewer_HEADER_FILES
     fsfloatervramusage.h
     fsfloaterwearablefavorites.h
     fsfloaterwhitelisthelper.h
+    fsfriendslastseen.h
+    fshovermanager.h
     fsjointpose.h
     fsgridhandler.h
     fskeywords.h
@@ -1283,6 +1332,7 @@ set(viewer_HEADER_FILES
     fsmassobjectedit.h
     fsmeshretry.h
     fsmoneytracker.h
+    fsmouselookcursor.h
     fsmaniprotatejoint.h
     fsmaniptranslatejoint.h
     fsregionluascripts.h
@@ -2100,18 +2150,28 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/core/fsdrawutil.h
     fsrender/core/fsframedata.h
     fsrender/core/fsframehooks.h
+    fsrender/core/fsgpu.h
+    fsrender/core/fspipeline.h
+    fsrender/core/fspipelinemembers.h
     fsrender/core/fsrenderlifecycle.h
     fsrender/core/fstemporalfilter.h
     fsrender/core/fsrendermath.h
     fsrender/core/fsrenderthread.h
     fsrender/core/fsshaderutil.h
+    fsrender/core/fsshaderprograms.h
+    fsrender/core/fsviewerdisplay.h
+    fsrender/core/fsviewershaders.h
     fsrender/core/fstargetutil.h
+    fsrender/core/fsviewerwindow.h
+    fsrender/core/fsviewerwindowmembers.h
     fsrender/core/pipeline_internal.h
     fsrender/debug/fsgpuworkdiag.h
     fsrender/debug/fssettingstuner.h
     fsrender/debug/fsstallwatch.h
     fsrender/environment/fsaerialperspective.h
+    fsrender/environment/fsdrawpoolwater.h
     fsrender/environment/fsfoginterior.h
+    fsrender/environment/fspuddleripples.h
     fsrender/environment/fsshoreswells.h
     fsrender/environment/fsvolumetricfog.h
     fsrender/environment/fswaterobstacles.h
@@ -2121,6 +2181,8 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/gbuffer/fsmotionvectors.h
     fsrender/gbuffer/fstagdepth.h
     fsrender/gbuffer/fsvrs.h
+    fsrender/geometry/fsdrawpool.h
+    fsrender/geometry/fsdrawinfomembers.h
     fsrender/geometry/fsgpuocclusion.h
     fsrender/geometry/fslodfade.h
     fsrender/geometry/fsmeshlodrebuild.h
@@ -2128,8 +2190,12 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/geometry/fsparallelgeometry.h
     fsrender/geometry/fssceneimpostors.h
     fsrender/geometry/fsskinonce.h
+    fsrender/geometry/fsspatialpartition.h
     fsrender/geometry/fsskinpalettebuffer.h
+    fsrender/geometry/fsvoavatar.h
+    fsrender/geometry/fsvoavatarmembers.h
     fsrender/geometry/fsvolumeprebuild.h
+    fsrender/geometry/fsvovolume.h
     fsrender/geometry/pipeline_postsort.h
     fsrender/gpudriven/fsgddarena.h
     fsrender/gpudriven/fsgddcommon.h
@@ -2140,18 +2206,25 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/gpudriven/fsgpudrivenpbr.h
     fsrender/gpudriven/fsgpudrivenshadowalpha.h
     fsrender/lighting/fsclusteredlights.h
+    fsrender/lighting/fsheroprobemanager.h
     fsrender/lighting/fslightcaustics.h
     fsrender/lighting/fsmirrorplanar.h
     fsrender/lighting/fspointlightbatch.h
     fsrender/lighting/fsprobeblend.h
+    fsrender/lighting/fsreflectionmapmanager.h
+    fsrender/lighting/fsreflectionmapmanagermembers.h
+    fsrender/lighting/fsreflectionmapmembers.h
     fsrender/lighting/fsproberelight.h
+    fsrender/lighting/fssnowpass.h
     fsrender/lighting/fsspd.h
     fsrender/lighting/fsspotlightbatch.h
     fsrender/lighting/fstiledsoften.h
+    fsrender/post/fshudnametag.h
     fsrender/post/fslensflare.h
     fsrender/post/fsfsr.h
     fsrender/post/fspostchain.h
     fsrender/post/fstaa.h
+    fsrender/post/fsuicap.h
     fsrender/shadows/fsphotoshadows.h
     fsrender/shadows/fspointlightshadows.h
     fsrender/shadows/fsscreenspaceshadows.h
@@ -2162,14 +2235,21 @@ set(viewer_FSRENDER_HEADER_FILES
     fsrender/shadows/fsshadowscreenfilter.h
     fsrender/shadows/fsshadowsinglepass.h
     fsrender/shadows/pipeline_shadows_internal.h
+    fsrender/textures/fsfetchedtexturemembers.h
     fsrender/textures/fsparalleltexture.h
     fsrender/textures/fstexturecompress.h
     fsrender/textures/fstexturerelease.h
+    fsrender/textures/fsviewertexture.h
+    fsrender/textures/fsviewertexturelist.h
+    fsrender/textures/fsviewertexturelistmembers.h
+    fsrender/textures/fsviewertexturemembers.h
     fsrender/transparency/fsavataralpha.h
     fsrender/transparency/fslowresparticles.h
     fsrender/transparency/fsparticlerender.h
     fsrender/transparency/fssoftparticles.h
     fsrender/transparency/fsvboit.h
+    fsrender/transparency/fsdrawpoolalpha.h
+    fsrender/transparency/fsdrawpoolalphamembers.h
     )
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/fsrender PREFIX "Header Files\\Render" FILES ${viewer_FSRENDER_HEADER_FILES})
@@ -3045,7 +3125,7 @@ endif (WINDOWS)
 # modern version.
 
 # <FS:Trish> FSRenderFSR: FSR 3.1 for OpenGL (indra/fsr3gl)
-if (WINDOWS OR LINUX) # <ID/> Linux too
+if (WINDOWS OR LINUX)
   target_link_libraries(${VIEWER_BINARY_NAME} fsr3gl)
   target_compile_definitions(${VIEWER_BINARY_NAME} PRIVATE FS_HAVE_FSR3GL=1)
 endif ()
@@ -3478,6 +3558,7 @@ if (LL_TESTS)
     fscutoutmesh.cpp # <FS:Trish/> Snapshot paper cutout outline tracer
     fscutoutmaterials.cpp # <FS:Trish/> Snapshot paper cutout material store
     fscutoutgltf.cpp # <FS:Trish/> Snapshot paper cutout glTF writer
+    fsweathermath.cpp # <FS:Trish/> Weather math
   )
 
   set_source_files_properties(
@@ -3555,6 +3636,9 @@ if (LL_TESTS)
     LL_TEST_ADDITIONAL_LIBRARIES llmath llcommon)
   set_source_files_properties(fscutoutgltf.cpp PROPERTIES
     LL_TEST_ADDITIONAL_SOURCE_FILES fscutoutmesh.cpp)
+  # Weather wind, fall speed and shelter math: llmath and llcommon only
+  set_property(SOURCE fsweathermath.cpp PROPERTY
+    LL_TEST_ADDITIONAL_LIBRARIES llmath llcommon)
   # </FS:Trish>
 
   set_source_files_properties(

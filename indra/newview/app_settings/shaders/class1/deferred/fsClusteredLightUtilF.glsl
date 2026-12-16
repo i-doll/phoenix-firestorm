@@ -38,7 +38,7 @@
 // In the tile class builds, what the class's tiles cannot hold is left out, as softenLightF.glsl
 // leaves it out: no avatar skin in the PBR, legacy and sky classes (the classify pass tests skin
 // wider than the skin weight does), and no PBR pixel in the legacy and sky classes (decided from
-// the same flag test). Every pixel still takes the branch it takes in the separate pass. The legacy
+// the same flag test; the legacy class keeps the PBR lights while the weather is loaded, below). Every pixel still takes the branch it takes in the separate pass. The legacy
 // loop stays in every class: a pixel with a sky flag that is not at the far plane takes it there.
 
 /*[EXTRA_CODE_HERE]*/
@@ -48,7 +48,12 @@
 #undef FS_SKIN_DUAL_SPEC
 #undef FS_SKIN_TRANS_LOCAL
 #endif
-#if defined(FS_TILE_SKY) || defined(FS_TILE_NO_PBR)
+// With the weather loaded the legacy class keeps the PBR lights: softenLightF.glsl's legacy branch hands a pixel
+// fully covered by snow to these lights as PBR (to light it as the same snow on a PBR floor). Without the PBR loop
+// it fell into the legacy one with the PBR forms of its colour and material, so the lamps lit the snow differently
+// in every 16 pixel tile with no PBR pixel: square steps in the light on lying and deep snow over legacy ground.
+// The sky class has no legacy branch, so nothing there is handed over.
+#if defined(FS_TILE_SKY) || (defined(FS_TILE_NO_PBR) && !defined(FS_WEATHER))
 #define FS_CL_NO_PBR 1
 #endif
 

@@ -93,6 +93,10 @@ vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 //void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 atten, out vec3 additive);
 void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten);
 // </FS:Trish>
+// <FS:Trish> Weather: the lying snow's ambient for its own normal (atmosphericsFuncs.glsl)
+void fsCalcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten, out vec3 amb_srgb);
+vec3 fsAmblitLinear(vec3 amb_srgb, vec3 norm, vec3 light_dir);
+// </FS:Trish>
 vec3  atmosFragLightingLinear(vec3 l, vec3 additive, vec3 atten);
 vec3  scaleSoftClipFragLinear(vec3 l);
 
@@ -134,6 +138,68 @@ uniform float fs_foliage; // strength of the sunlight seen through backlit leave
 #ifdef FS_WET_SHORE
 float fsWetShore(vec3 pos, vec3 norm, vec4 water_plane);
 #endif
+// <FS:Trish> Weather: the rain on the ground and the lying snow or sand. The weather pass (fsSnowPassF.glsl,
+// fssnowpass.cpp) works the material change out once per pixel before the lighting, for this pass and every local light
+// pass alike; this pass applies it from the pass's layer (fsWeatherLayerF.glsl: fs_wx_on 0 reads nothing), the rain
+// under the shore's wetness as before and the cover over both. Only while the weather is loaded (FS_WEATHER, set while
+// FSWeather::loaded(): on, kept ready or held by RLV); without it none of this is compiled and the pass costs what it
+// did before. fs_snow_surface, the surface under the pixel, stays here for the lightning flash's roof test.
+uniform mat4 fs_rain_inv_view;  // eye space to agent space
+#ifdef FS_WEATHER
+// the same struct as in fsWeatherLayerF.glsl, member for member (shader files share no headers): change them together
+struct FSWeatherTexel { float cover; float puddle; float wet; float crest; vec3 n; vec3 color; float rough; };
+bool fs_wx_fetch(vec2 tc, out FSWeatherTexel t);
+void fs_wx_rain(FSWeatherTexel t, inout vec3 base, inout float rough, inout float metal);
+void fs_wx_cover(FSWeatherTexel t, inout vec3 base, inout float rough, inout float metal);
+float fs_wx_normal_weight(FSWeatherTexel t);
+void fs_wx_normal(FSWeatherTexel t, inout vec3 n);
+// Light bounced off lying snow (fs_bind_rain_ground): a fill from below on surfaces facing sideways and down, the snow's
+// share around the camera times its albedo times how much sun and sky reach it; 0 with no snow (nothing read)
+uniform float fs_snow_bounce;   // the snow cover around the camera times its albedo, 0..1
+uniform vec3 fs_wx_up;          // agent space up, in eye space
+#endif
+void fs_snow_derivs(vec3 pos);
+void fs_snow_surface(vec3 pos, GBufferInfo gb, out vec3 pos_agent, out vec3 rain_geo_n, out vec3 snow_geo_n, out bool foliage, out bool deep);
+// </FS:Trish>
+// <FS:Trish> Weather: thunder, the lightning flash (pipeline.cpp fs_bind_flash). A runtime branch on w: 0 reads nothing.
+#ifdef FS_WEATHER
+uniform vec4 fs_flash;        // xyz toward the strike's glow (eye space, unit), w strength, 0 none
+#else
+#define fs_flash vec4(0.0)
+#endif
+uniform vec3 fs_flash_color;
+float fs_sheltered(vec3 pos_agent); // fsShelterF.glsl, the roof map fs_bind_rain_ground binds
+// </FS:Trish>
+// <FS:Trish> Weather: dust. The share of the sunlight a sandstorm takes away, per colour (more blue than red, so what
+// is left is warmer); 0 unless dust blows (fs_bind_rain_ground), so unbound it leaves the light as it was.
+#ifdef FS_WEATHER
+uniform vec3 fs_weather_sun_dim;
+#endif
+// </FS:Trish>
+// <FS:Trish> Weather: light bounced off lying snow, as irradiance on a surface of normal n at pos (both eye space): the
+// share of its view the ground fills, (1 - n.up) / 2 (none facing up, all facing straight down), times the light on the
+// snow (the sun on it at its height, sun_scale as this pass's model scales the sun, and the sky's ambient), times the
+// cover around the camera and its albedo (fs_snow_bounce, 0 with no snow: nothing is read). Under a roof (the roof map, a
+// point half a metre out from the surface) none. No extra pass: one roof map test on the pixels it reaches.
+#ifdef FS_WEATHER
+vec3 fs_snow_bounce_light(vec3 pos, vec3 n, vec3 light_dir, vec3 sunlit, float sun_scale, vec3 amblit)
+{
+    if (fs_snow_bounce <= 0.0)
+    {
+        return vec3(0.0);
+    }
+    float down = 0.5 * (1.0 - dot(n, fs_wx_up));
+    if (down <= 0.02)
+    {
+        return vec3(0.0);
+    }
+    vec3 pos_agent = (fs_rain_inv_view * vec4(pos, 1.0)).xyz + mat3(fs_rain_inv_view) * n * 0.5;
+    float open = 1.0 - fs_sheltered(pos_agent);
+    vec3 on_snow = sunlit * (sun_scale * max(dot(light_dir, fs_wx_up), 0.0)) + amblit;
+    return on_snow * (fs_snow_bounce * down * open);
+}
+#endif
+// </FS:Trish>
 // <FS:Trish> FSPerfTiledClusteredLights: the tile class builds that also light the clustered point lights
 // (fsClusteredLightUtilF.glsl, fstiledsoften.cpp) in place of their separate pass
 #ifdef FS_TILED_CLUSTERED
@@ -402,6 +468,7 @@ void main()
     vec3 amblit = vec3(0);
     vec3 additive = vec3(0);
     vec3 atten = vec3(1);
+    vec3 fs_amb_srgb = vec3(0); // <FS:Trish/> Weather: the ambient before the normal, for the lying snow's own
 
     // The HDRI and WindLight sky branches below copy a stored colour and read none of the
     // atmospheric terms, so skip the per-fragment sky model for them. Sky is routinely a large
@@ -420,7 +487,10 @@ void main()
 
     if (needs_atmos)
     {
-        calcAtmosphericVarsLinear(pos.xyz, gb.normal, light_dir, sunlit, amblit, additive, atten);
+        // <FS:Trish> Weather: and the ambient before the normal, for the lying snow's own
+        //calcAtmosphericVarsLinear(pos.xyz, gb.normal, light_dir, sunlit, amblit, additive, atten);
+        fsCalcAtmosphericVarsLinear(pos.xyz, gb.normal, light_dir, sunlit, amblit, additive, atten, fs_amb_srgb);
+        // </FS:Trish>
 
         if (classic_mode > 0)
             sunlit *= 1.35;
@@ -430,6 +500,11 @@ void main()
 #if defined(FS_COLORED_SHADOW)
     sunlit_linear *= fsColoredShadowTransmittance(pos.xyz);
 #endif
+    // <FS:Trish> Weather: a sandstorm's dust dims the sunlight and warms it (0 otherwise)
+#ifdef FS_WEATHER
+    sunlit_linear *= vec3(1.0) - fs_weather_sun_dim;
+#endif
+    // </FS:Trish>
     vec3 amblit_linear = amblit;
 
     // Backlit foliage: alpha masked surfaces (leaves, grass, flagged through FS_MASK_FLAG) are thin,
@@ -505,6 +580,35 @@ void main()
     }
 #endif
 
+    // <FS:Trish> Weather: the weather pass's layer at this pixel (the rain and the lying cover, applied in the branches
+    // below), and for the lightning flash's roof test where the surface is and which way it faces in agent space (the
+    // geometric normal from the neighbouring pixels' depth, fs_snow_derivs, turned toward the camera). Taken here.
+    bool fs_rain_on = false; // the flash's surface below was taken
+    vec3 fs_rain_pos = vec3(0);
+    vec3 fs_rain_geo_n = vec3(0, 0, 1);
+#ifdef FS_WEATHER
+    FSWeatherTexel fs_wx;
+    bool fs_wx_any = false;
+#endif
+#ifndef FS_TILE_SKY
+#ifdef FS_WEATHER
+    fs_wx_any = fs_wx_fetch(tc, fs_wx);
+#endif
+    if (fs_flash.w > 0.0)
+    {
+        fs_rain_on = true;
+        fs_snow_derivs(pos.xyz); // fsSnowCoverF.glsl: from the neighbouring depths, no screen derivatives
+        vec3 fs_snow_geo_n; // the snow's surface (unused here)
+        bool fs_snow_foliage;
+        bool fs_snow_deep;
+        fs_snow_surface(pos.xyz, gb, fs_rain_pos, fs_rain_geo_n, fs_snow_geo_n, fs_snow_foliage, fs_snow_deep);
+    }
+#endif
+#ifdef FS_TILED_CLUSTERED
+    GBufferInfo fs_cl_gb = gb; // the clustered lights' copy, before the weather changes it; the weather's material below
+#endif
+    // </FS:Trish>
+
     vec3  radiance  = vec3(0);
 
     // Firestorm inputs to the ambient and reflection terms below: the bent normal the
@@ -522,6 +626,12 @@ void main()
 #endif
     }
 
+    // <FS:Trish> Weather: thunder, what the flash lights (left at 0 for the sky and fullbright pixels)
+    vec3 fs_flash_diffuse = vec3(0);
+    vec3 fs_flash_f0 = vec3(0);
+    float fs_flash_rough = 1.0;
+    // </FS:Trish>
+
     if (is_pbr)
     {
         vec3 orm = spec.rgb;
@@ -529,10 +639,54 @@ void main()
         float metallic = orm.b;
         float ao = orm.r;
 
+        // <FS:Trish> Weather: rain on the ground, on copies of the dry material (the weather pass's wetness and puddles)
+        vec3 fs_rain_base = baseColor.rgb;
+        float fs_rain_rough = perceptualRoughness;
+        float fs_rain_metal = metallic;
+#ifdef FS_WEATHER
+        if (fs_wx_any)
+        {
+            fs_wx_rain(fs_wx, fs_rain_base, fs_rain_rough, fs_rain_metal);
+        }
+#endif
+        // </FS:Trish>
+
         // Wet: water fills the pores, so porous (non-metal) surfaces darken, and the film on top
         // makes every surface smoother
         baseColor.rgb *= mix(1.0, 0.55, fs_wet * (1.0 - metallic));
         perceptualRoughness = mix(perceptualRoughness, min(perceptualRoughness, 0.15), fs_wet);
+
+        // <FS:Trish> Weather: the wetter of the rain and the shore, never both darkenings
+        baseColor.rgb = min(baseColor.rgb, fs_rain_base);
+        perceptualRoughness = min(perceptualRoughness, fs_rain_rough);
+        metallic = fs_rain_metal;
+        // </FS:Trish>
+        // <FS:Trish> Weather: the lying cover over the wet material, hiding wetness and puddles by its cover. The cover's
+        // detail and the puddles turn gb.normal; the ambient lobe follows it, and under the cover the ambient light too.
+#ifdef FS_WEATHER
+        if (fs_wx_any)
+        {
+            float fs_snow = fs_wx.cover;
+            fs_wx_cover(fs_wx, baseColor.rgb, perceptualRoughness, metallic);
+            fs_wx_normal(fs_wx, gb.normal);
+            fs_amb_norm = normalize(mix(fs_amb_norm, gb.normal, fs_wx_normal_weight(fs_wx)));
+            if (fs_snow > 0.0)
+            {
+                amblit_linear = mix(amblit_linear, fsAmblitLinear(fs_amb_srgb, gb.normal, light_dir), fs_snow);
+                ao = mix(ao, 1.0, fs_snow); // the snow fills the material's crevices: their occlusion goes under it
+                // its emissive goes under the snow too: an emissive map (often the base colour, glow or not) drew the
+                // floor's own pattern over the cover; the layer writes none (fsDeepSnowF.glsl)
+                colorEmissive *= 1.0 - fs_snow;
+            }
+#ifdef FS_TILED_CLUSTERED
+            // the merged clustered lights light this wet or covered material, not the bare G-buffer
+            fs_cl_gb.albedo.rgb = baseColor.rgb;
+            fs_cl_gb.specular = vec4(ao, perceptualRoughness, metallic, 0.0); // ORM, roughness whole in green
+            fs_cl_gb.normal = gb.normal;
+#endif
+        }
+#endif
+        // </FS:Trish>
 
         vec3  irradiance = amblit_linear;
 
@@ -553,6 +707,9 @@ void main()
         //radiance *= horizonOcclusion(reflect(normalize(pos.xyz), gb.normal), gb.geoNormal);
         radiance *= fsHorizonOcclusion(reflect(normalize(pos.xyz), gb.normal), gb.normal, gb.geoNormal, perceptualRoughness);
         // </FS:Trish>
+#ifdef FS_WEATHER
+        irradiance += fs_snow_bounce_light(pos.xyz, gb.normal, light_dir, sunlit_linear, PUNCTUAL_LIGHT_SCALE, amblit_linear); // <FS:Trish/> Weather: light bounced off snow
+#endif
 
         // One ambient visibility for the whole shading model, rather than adjustIrradiance
         // multiplying the screen-space half into irradiance before the fact. The two terms
@@ -628,6 +785,11 @@ void main()
         color += fs_leaf_light * diffuseColor * diffuseColor / max(dot(diffuseColor, vec3(0.3333)), 0.05);
         // Light bounced from nearby surfaces, on the diffuse albedo like the ambient light
         color += fs_gi * diffuseColor;
+        // <FS:Trish> Weather: thunder
+        fs_flash_diffuse = diffuseColor;
+        fs_flash_f0 = specularColor;
+        fs_flash_rough = perceptualRoughness;
+        // </FS:Trish>
     }
     else if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_HDRI))
     {
@@ -653,18 +815,126 @@ void main()
 
         spec.rgb = srgb_to_linear(spec.rgb);
 
+        // <FS:Trish> Weather: rain on the ground, on copies of the dry material. Legacy glossiness is
+        // spec.a, its roughness 1 - spec.a (as the probes and the specular lobe read it; terrain and
+        // trees write 0 or -1, fully rough); no metals. The gloss it gains shows as the shore's does:
+        // specular colour and environment reflection, scaled by the gain.
+        vec3 fs_rain_base = baseColor.rgb;
+        float fs_rain_gloss = clamp(spec.a, 0.0, 1.0);
+        float fs_rain_rough = 1.0 - fs_rain_gloss;
+        float fs_rain_metal = 0.0;
+#ifdef FS_WEATHER
+        if (fs_wx_any) // the weather pass's wetness and puddles
+        {
+            fs_wx_rain(fs_wx, fs_rain_base, fs_rain_rough, fs_rain_metal);
+        }
+#endif
+        float fs_rain_gain = max(1.0 - fs_rain_rough - fs_rain_gloss, 0.0);
+        // </FS:Trish>
+
         // Wet (see the PBR branch): darker, glossier, and reflecting the environment
         baseColor.rgb *= mix(1.0, 0.6, fs_wet);
         spec.a = mix(spec.a, max(spec.a, 0.8), fs_wet);
         spec.rgb = max(spec.rgb, vec3(0.04 * fs_wet));
         envIntensity = max(envIntensity, 0.35 * fs_wet);
 
+        // <FS:Trish> Weather: the wetter of the rain and the shore, never both darkenings
+        baseColor.rgb = min(baseColor.rgb, fs_rain_base);
+        if (fs_rain_gain > 0.0) // spec.a only where it rose: terrain's -1 stays
+        {
+            spec.a = max(spec.a, 1.0 - fs_rain_rough);
+            spec.rgb = max(spec.rgb, vec3(0.06 * fs_rain_gain));
+            envIntensity = max(envIntensity, 0.5 * fs_rain_gain);
+        }
+        // </FS:Trish>
+        // <FS:Trish> Weather: lying snow over the wet material (see the PBR branch). Roughness as the rain
+        // reads it, 1 - spec.a; snow is a rough dielectric, so the wet gloss and reflection go under it.
+        // The snow itself is lit by the PBR branch's model (fs_snow_lit, below), so it reads the same on a
+        // legacy surface as on a PBR one; the legacy lighting is kept for what the cover leaves bare.
+        float fs_snow = 0.0;
+        float fs_snow_rough = 1.0;
+#ifdef FS_WEATHER
+        if (fs_wx_any)
+        {
+            fs_snow = fs_wx.cover;
+            fs_snow_rough = 1.0 - clamp(spec.a, 0.0, 1.0);
+            float fs_snow_metal = 0.0;
+            fs_wx_cover(fs_wx, baseColor.rgb, fs_snow_rough, fs_snow_metal);
+            // the cover's detail and the puddles turn gb.normal; the ambient lobe follows it
+            fs_wx_normal(fs_wx, gb.normal);
+            fs_amb_norm = normalize(mix(fs_amb_norm, gb.normal, fs_wx_normal_weight(fs_wx)));
+            if (fs_snow > 0.0)
+            {
+                // fs_snow_rough came back mixed by the cover already: gloss = mix(spec.a, 1 - snow rough, cover).
+                // Terrain and trees' negative spec.a is a sentinel, left alone.
+                if (spec.a >= 0.0) spec.a = 1.0 - fs_snow_rough;
+                spec.rgb = mix(spec.rgb, vec3(0.04), fs_snow);
+                baseColor.a = mix(baseColor.a, 0.0, fs_snow); // covered fullbright pixels take the lit path below
+                envIntensity = mix(envIntensity, 0.0, fs_snow);
+                amblit = mix(amblit, fsAmblitLinear(fs_amb_srgb, gb.normal, light_dir), fs_snow); // as the PBR branch
+                amblit_linear = amblit;
+            }
+#ifdef FS_TILED_CLUSTERED
+            // the merged clustered lights light this wet or covered material (fsWeatherLayerF.glsl fs_weather_gbuffer's
+            // forms): whole cover as PBR, otherwise in the legacy G-buffer's sRGB
+            fs_cl_gb.normal = gb.normal;
+            if (fs_snow >= 1.0)
+            {
+                fs_cl_gb.albedo.rgb = baseColor.rgb;
+                fs_cl_gb.specular = vec4(1.0, fs_snow_rough, 0.0, 0.0);
+                fs_cl_gb.gbufferFlag = GBUFFER_FLAG_HAS_PBR;
+            }
+            else
+            {
+                fs_cl_gb.albedo = vec4(linear_to_srgb(baseColor.rgb), baseColor.a);
+                fs_cl_gb.specular = vec4(linear_to_srgb(spec.rgb), spec.a);
+                fs_cl_gb.envIntensity = envIntensity;
+            }
+#endif
+        }
+#endif
+        // The covered material (baseColor and fs_snow_rough are the cover's mix already) lit as the PBR branch lights
+        // it, a dielectric with no occlusion of its own: snow lit by the legacy model came out a few percent darker
+        // than the same snow on a PBR surface (its own ambient and sun terms, adjustIrradiance), a visible square
+        // where a PBR floor meets legacy ground. Mixed in by the cover at the end of this branch.
+        vec3 fs_snow_lit = vec3(0.0);
+        if (fs_snow > 0.0)
+        {
+            vec3 fs_irr = amblit_linear;
+            vec3 fs_rad = vec3(0.0);
+#ifdef FS_INDIRECT
+            sampleReflectionProbesFS(fs_irr, fs_rad, tc, pos.xyz, gb.normal, fs_amb_norm, 1.0 - fs_snow_rough, amblit_linear);
+#else
+            sampleReflectionProbes(fs_irr, fs_rad, tc, pos.xyz, gb.normal, 1.0 - fs_snow_rough, false, amblit_linear);
+#endif
+            fs_rad *= fsHorizonOcclusion(reflect(normalize(pos.xyz), gb.normal), gb.normal, gb.geoNormal, fs_snow_rough);
+#ifdef FS_WEATHER
+            fs_irr += fs_snow_bounce_light(pos.xyz, gb.normal, light_dir, sunlit_linear, PUNCTUAL_LIGHT_SCALE, amblit_linear); // light bounced off snow
+#endif
+            float fs_vis = ssaoVisibility(ambocc);
+#ifdef FS_AVATAR_OCCLUSION
+            fs_vis = min(fs_vis, fsAvatarOcclusion(pos.xyz, gb.normal));
+#endif
+            vec3 fs_dc = vec3(0.0);
+            vec3 fs_sc = vec3(0.0);
+            calcDiffuseSpecular(baseColor.rgb, 0.0, fs_dc, fs_sc);
+            float fs_micro = fsMicroShadow(dot(gb.normal, light_dir), 1.0);
+            fs_snow_lit = pbrBaseLight(fs_dc, fs_sc, 0.0, -normalize(pos.xyz), gb.normal, fs_snow_rough, light_dir, sunlit_linear,
+                                       scol, fs_rad, fs_irr, vec3(0.0), fs_vis, additive, atten, fs_micro, 1.0)
+                        + fs_gi * fs_dc;
+        }
+        // </FS:Trish>
+
         // <FS:Trish> Fully fullbright (baseColor.a at 1): the mix with the albedo at the end of this
         // branch keeps none of the lighting worked out before it, so go straight to the albedo and what
         // follows that mix, the environment reflection. Its inputs (the decoded and wet adjusted albedo,
         // spec and envIntensity above, the lookup itself) are as in the full branch. Everything after
         // this branch (caustics, the final scale, the merged clustered lights) is unchanged.
-        if (baseColor.a >= 1.0)
+        if (fs_snow >= 1.0) // <FS:Trish/> Weather: whole cover, all fs_snow_lit (the mix below): no legacy lighting
+        {
+            color.rgb = vec3(0.0);
+        }
+        else if (baseColor.a >= 1.0)
         {
             color.rgb = baseColor.rgb;
 
@@ -711,6 +981,9 @@ void main()
 #endif
         // </FS:Trish>
         irradiance += fs_gi; // light bounced from nearby surfaces (FSRenderSSGI)
+#ifdef FS_WEATHER
+        irradiance += fs_snow_bounce_light(pos.xyz, gb.normal, light_dir, sunlit_linear, 1.0, amblit_linear); // <FS:Trish/> Weather: light bounced off snow
+#endif
 
         // <FS:Trish> Not on the reflections: the screen-space and avatar terms are what the camera
         // sees around this point, not what its reflection sees, and drew a shadow into reflections
@@ -841,12 +1114,39 @@ void main()
             applyLegacyEnv(color, legacyenv, spec, pos.xyz, gb.normal, envIntensity);
         }
         } // <FS:Trish/> fully fullbright, above
+        color.rgb = mix(color.rgb, fs_snow_lit, fs_snow); // <FS:Trish/> Weather: the snow lit as on a PBR surface
+        // <FS:Trish> Weather: thunder, on the lit share as the mix with the albedo above keeps it
+        fs_flash_diffuse = baseColor.rgb * (1.0 - clamp(baseColor.a, 0.0, 1.0));
+        fs_flash_f0 = spec.rgb * (1.0 - clamp(baseColor.a, 0.0, 1.0));
+        fs_flash_rough = 1.0 - clamp(spec.a, 0.0, 1.0);
+        // </FS:Trish>
 #endif // <FS:Trish/> FS_TILE_NO_LEGACY
    }
 
 #ifdef FS_WATER_CAUSTICS
     color.rgb += fs_caustics;
 #endif
+    // <FS:Trish> Weather: thunder. The flash from the side of its glow, with a fill so faces turned away still show it;
+    // under a roof (the rain's roof map, bound while the flash is on even with dry ground; a point 0.5 m off the surface,
+    // so walls take the room's or the open side's test) a tenth of it. No roof map drawn yet: open. No shadows.
+#ifndef FS_TILE_SKY
+    if (fs_flash.w > 0.0)
+    {
+        float fs_open = 1.0;
+        if (fs_rain_on)
+        {
+            fs_open = mix(0.1, 1.0, 1.0 - fs_sheltered(fs_rain_pos + fs_rain_geo_n * 0.5));
+        }
+        float fs_nl = max(dot(gb.normal, fs_flash.xyz), 0.0);
+        vec3 fs_lv = fs_flash.xyz - normalize(pos.xyz);
+        vec3 fs_h = fs_lv * inversesqrt(max(dot(fs_lv, fs_lv), 1e-8)); // no NaN where the view ray lines up with the flash
+        float fs_a = max(fs_flash_rough * fs_flash_rough, 0.02);
+        float fs_pow = max(2.0 / (fs_a * fs_a) - 2.0, 1.0); // Blinn-Phong for the roughness, normalised; never pow(0, 0), a NaN
+        float fs_spec = pow(max(dot(gb.normal, fs_h), 1e-4), fs_pow) * (fs_pow + 8.0) * (0.25 / (8.0 * M_PI)) * fs_nl;
+        color.rgb += fs_flash_color * (fs_flash.w * fs_open) * (fs_flash_diffuse * (0.35 + 0.65 * fs_nl) + fs_flash_f0 * fs_spec);
+    }
+#endif
+    // </FS:Trish>
 #ifdef FS_LIGHT_CAUSTICS
     color.rgb += fs_light_caustic; // <FS:Trish/> FSRenderLightCaustics
 #endif
@@ -862,7 +1162,7 @@ void main()
     // pass would add them right after it (additive blend): the same g-buffer reads (gb, pos and tc are unchanged
     // above), the same maths and scale, nothing for the sky
 #ifdef FS_TILED_CLUSTERED
-    frag_color.rgb += fsClusteredLightPixel(tc, depth, pos.xyz, gb, fs_cl_classic);
+    frag_color.rgb += fsClusteredLightPixel(tc, depth, pos.xyz, fs_cl_gb, fs_cl_classic);
 #endif
     // </FS:Trish>
     frag_color.a = 0.0;

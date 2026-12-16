@@ -37,7 +37,7 @@
 class LLScrollListCtrl;
 class LLTextBox;
 
-// <FS:Trish> Script profiler. "Script Info" asks the LSL bridge for an object's script count, memory and
+// Script profiler. "Script Info" asks the LSL bridge for an object's script count, memory and
 // time (llGetObjectDetails) and prints the answer once in nearby chat. This window keeps a list of
 // objects and avatars (an avatar's figures are the totals of its attachments) and asks again for each
 // in turn, so their script time can be watched and compared. The server averages script time over a
@@ -100,6 +100,5 @@ private:
     LLTextBox*              mStatus = nullptr;
     std::string             mStatusShown;   // last text set on mStatus: setText lays the text out again
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERSCRIPTPROFILER_H

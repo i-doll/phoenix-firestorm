@@ -31,6 +31,7 @@
 
 #include "fsrender/core/fsframedata.h"
 #include "fsrender/core/fsframehooks.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/core/fsrenderlifecycle.h"
 #include "fsrender/core/fsshaderutil.h"
 #include "fsrender/core/fstargetutil.h"
@@ -151,7 +152,7 @@ namespace
         return true;
     }
 
-    // Whether this view draws water, as LLDrawPoolWater decides it (fs_water_will_draw there)
+    // Whether this view draws water, as LLDrawPoolWater decides it (fs_water_will_draw in fsdrawpoolwater.cpp)
     bool water_drawn()
     {
         LLDrawPool* pool = gPipeline.findPool(LLDrawPool::POOL_WATER);
@@ -159,20 +160,9 @@ namespace
                !static_cast<LLFacePool*>(pool)->mDrawFace.empty() && pool->getNumPostDeferredPasses() > 0;
     }
 
-    void bind_input(GLuint texture)
-    {
-        glActiveTexture(GL_TEXTURE0 + UNIT_INPUT);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
-    }
-
-    void finish_dispatch(GLenum image_format)
-    {
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
-        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, image_format);
-        bind_input(0);
-        glUseProgram(LLGLSLShader::sCurBoundShader);
-    }
+    // What reads the vectors next: the passes that sample them, the moving objects and blended draws that write their
+    // own into the same target (fsmotionobjects.cpp), and the water pass that reads and writes them as an image
+    constexpr U32 MOTION_READERS = FSGPU::SAMPLED_READ | FSGPU::IMAGE_READ | FSGPU::ATTACHMENT;
 
     // AfterGBuffer: the camera's motion for every pixel
     void make(FSFrameHookContext& ctx)
@@ -211,17 +201,17 @@ namespace
         sMatrices.mEyeToPrevClip = eye_to_prev_clip;
         sMatrices.mValid = valid;
 
-        bind_input(gbuffer.getDepth());
-        glUseProgram(sMotion.mProgram);
+        FSComputePass pass(sMotion.mProgram);
+        pass.texture(UNIT_INPUT, gbuffer.getDepth());
         glUniform1i(sMotion.mLocInput, (GLint)UNIT_INPUT);
         glUniform2i(sMotion.mLocSize, (GLint)width, (GLint)height);
         glUniformMatrix4fv(sMotion.mLocInvDepthProj, 1, GL_FALSE, glm::value_ptr(inv_depth_proj));
         glUniformMatrix4fv(sMotion.mLocProj, 1, GL_FALSE, glm::value_ptr(frame.mCamera.mProj));
         glUniformMatrix4fv(sMotion.mLocEyeToPrevClip, 1, GL_FALSE, glm::value_ptr(eye_to_prev_clip));
         glUniform1i(sMotion.mLocValid, valid ? 1 : 0);
-        glBindImageTexture(0, sTarget->getTexture(), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG16F);
-        glDispatchCompute((width + GROUP - 1) / GROUP, (height + GROUP - 1) / GROUP, 1);
-        finish_dispatch(GL_RG16F);
+        pass.image(0, sTarget->getTexture(), GL_WRITE_ONLY, GL_RG16F);
+        pass.dispatch2D(width, height, GROUP, GROUP);
+        pass.end(FSGPU::IMAGE_WRITE, MOTION_READERS);
         sMadeFrame = frame.mFrame;
     }
 
@@ -251,8 +241,8 @@ namespace
         const glm::vec3 point(sMatrices.mView * glm::vec4(0.f, 0.f, LLEnvironment::instance().getWaterHeight(), 1.f));
         const glm::vec4 plane(normal, -glm::dot(normal, point));
 
-        bind_input(gbuffer.getDepth());
-        glUseProgram(sWater.mProgram);
+        FSComputePass pass(sWater.mProgram);
+        pass.texture(UNIT_INPUT, gbuffer.getDepth());
         glUniform1i(sWater.mLocInput, (GLint)UNIT_INPUT);
         glUniform2i(sWater.mLocSize, (GLint)width, (GLint)height);
         glUniformMatrix4fv(sWater.mLocInvDepthProj, 1, GL_FALSE, glm::value_ptr(sMatrices.mInvDepthProj));
@@ -260,9 +250,9 @@ namespace
         glUniformMatrix4fv(sWater.mLocEyeToPrevClip, 1, GL_FALSE, glm::value_ptr(sMatrices.mEyeToPrevClip));
         glUniform1i(sWater.mLocValid, 1);
         glUniform4fv(sWater.mLocWaterPlane, 1, glm::value_ptr(plane));
-        glBindImageTexture(0, sTarget->getTexture(), 0, GL_FALSE, 0, GL_READ_WRITE, GL_RG16F);
-        glDispatchCompute((width + GROUP - 1) / GROUP, (height + GROUP - 1) / GROUP, 1);
-        finish_dispatch(GL_RG16F);
+        pass.image(0, sTarget->getTexture(), GL_READ_WRITE, GL_RG16F);
+        pass.dispatch2D(width, height, GROUP, GROUP);
+        pass.end(FSGPU::IMAGE_WRITE, MOTION_READERS);
     }
 
     // PostAfterFinishing: FSRenderMotionVectorsDebug, the vectors as colours in place of the image
@@ -287,14 +277,14 @@ namespace
         }
         static LLCachedControl<F32> scale(gSavedSettings, "FSRenderMotionVectorsDebugScale", 50.f);
 
-        bind_input(motion->getTexture());
-        glUseProgram(sDebug.mProgram);
+        FSComputePass pass(sDebug.mProgram);
+        pass.texture(UNIT_INPUT, motion->getTexture());
         glUniform1i(sDebug.mLocInput, (GLint)UNIT_INPUT);
         glUniform2i(sDebug.mLocSize, (GLint)width, (GLint)height);
         glUniform1f(sDebug.mLocScale, (F32)scale);
-        glBindImageTexture(0, sDebugTarget->getTexture(), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
-        glDispatchCompute((width + GROUP - 1) / GROUP, (height + GROUP - 1) / GROUP, 1);
-        finish_dispatch(GL_RGBA8);
+        pass.image(0, sDebugTarget->getTexture(), GL_WRITE_ONLY, GL_RGBA8);
+        pass.dispatch2D(width, height, GROUP, GROUP);
+        pass.end(FSGPU::IMAGE_WRITE, MOTION_READERS); // as before: the copy below reads it as a framebuffer
 
         LLRenderTarget& dst = **ctx.mTarget;
         dst.copyContents(*sDebugTarget, 0, 0, width, height, 0, 0, dst.getWidth(), dst.getHeight(), GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -313,16 +303,23 @@ namespace
     {
         return FSMotionVectors::enabled() || sTarget || sMotion.mProgram;  // once more after it is turned off, to free
     }
-    FSFrameHooks::Registration sMake(FSFramePoint::AfterGBuffer, 0, "FS Motion Vectors", FTM_FS_MOTION_VECTORS, &make, &make_active);
+    FSFrameHooks::Registration sMake(FSFramePoint::AfterGBuffer, 0, "FS Motion Vectors", FTM_FS_MOTION_VECTORS, &make, &make_active,
+                                     { FSFrameHooks::reads(FSFrameResource::DEPTH, FSGPU::SAMPLED_READ),
+                                       FSFrameHooks::writes(FSFrameResource::MOTION, FSGPU::IMAGE_WRITE) });
     bool water_active()
     {
         return sTarget != nullptr;
     }
     FSFrameHooks::Registration sWaterPass(FSFramePoint::BeforeForward, 0, "FS Motion Vectors Water", FTM_FS_MOTION_VECTORS_WATER,
-                                          &water, &water_active);
+                                          &water, &water_active,
+                                          { FSFrameHooks::reads(FSFrameResource::DEPTH, FSGPU::SAMPLED_READ),
+                                            FSFrameHooks::readsWrites(FSFrameResource::MOTION, FSGPU::IMAGE_READ, FSGPU::IMAGE_WRITE) });
     // after FSR's upscale (PostAfterAntiAlias): FSR would accumulate the colours over frames and hide what the view is for
     FSFrameHooks::Registration sDebugView(FSFramePoint::PostAfterFinishing, 3000, "FS Motion Vectors Debug",
-                                          FTM_FS_MOTION_VECTORS_DEBUG, &debug, &debug_active);
+                                          FTM_FS_MOTION_VECTORS_DEBUG, &debug, &debug_active,
+                                          { FSFrameHooks::reads(FSFrameResource::MOTION, FSGPU::SAMPLED_READ),
+                                            FSFrameHooks::readsWrites(FSFrameResource::DEBUG_VIEW, FSGPU::PIXEL_TRANSFER, FSGPU::IMAGE_WRITE),
+                                            FSFrameHooks::writes(FSFrameResource::POST_TARGET, FSGPU::PIXEL_TRANSFER) });
     FSRenderLifecycle::Registration sLifecycle("FSMotionVectors", &unload_programs, &release_gl);
 }
 

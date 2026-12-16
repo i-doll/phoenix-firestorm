@@ -533,8 +533,11 @@ bool LLPipeline::fsShadowSinglePassRecord(U32 kind, bool rigged, const U32* type
     }
 
     // with the static cache on this cascade, its opaque non-rigged casters are either static (already in
-    // the map from the cache) or dynamic, the same split fsRenderShadowOpaqueBatches makes
-    const U32 filter = (kind == FS_SHADOW_SP_OPAQUE && !rigged) ? mFSShadowCasterFilter : (U32)FS_SHADOW_ALL;
+    // the map from the cache) or dynamic, the same split fsRenderShadowOpaqueBatches makes; the opaque GLTF
+    // ones too with FSPerfShadowStaticCacheGLTF (fsRenderShadowGLTFOpaque)
+    static LLCachedControl<bool> cache_gltf(gSavedSettings, "FSPerfShadowStaticCacheGLTF", true);
+    const bool cache_split = kind == FS_SHADOW_SP_OPAQUE || (kind == FS_SHADOW_SP_GLTF && cache_gltf);
+    const U32 filter = (cache_split && !rigged) ? mFSShadowCasterFilter : (U32)FS_SHADOW_ALL;
     const U32 bit = 1u << mFSShadowSPCascade;
     std::vector<FSShadowSPEntry>& list = mFSShadowSPEntries[kind][rigged ? 1 : 0];
     // GLTF casters with double sided materials go to their own list, drawn without face culling

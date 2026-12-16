@@ -28,6 +28,7 @@
 
 #include "lldrawpoolbump.h"
 #include "fsreversez.h" // <FS:Trish/> FSRenderReverseZ
+#include "fsrender/geometry/fsdrawpool.h" // <FS:Trish/> FSBumpBinds
 
 #include "llstl.h"
 #include "llviewercontrol.h"
@@ -579,15 +580,7 @@ void LLDrawPoolBump::renderDeferred(S32 pass)
         U64 lastMeshId = 0;
         bool skipLastSkin = false;
 
-        // <FS:Trish> Skip repeated alpha cutoff and bump binds
-        // Faces are sorted by bumpmap then texture, so the alpha-mask cutoff and the
-        // bump-image bind (an image lookup + texture bind) repeat across runs of faces.
-        // Skip them when unchanged. (bindBumpMap's only side effect, addTextureStats, is
-        // max-based on the source texture, so skipping a repeat is a no-op there too.)
-        U8 lastBump = 255;
-        LLViewerTexture* lastBumpTex = nullptr;
-        F32 lastAlpha = -1.f;
-        // </FS:Trish>
+        FSBumpBinds fs_binds; // <FS:Trish/> Skip repeated alpha cutoff and bump binds
 
         for (LLCullResult::drawinfo_iterator i = begin; i != end; )
         {
@@ -598,18 +591,7 @@ void LLDrawPoolBump::renderDeferred(S32 pass)
             // <FS:Trish> Skip repeated alpha cutoff and bump binds
             // LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(params.mAlphaMaskCutoff);
             // LLDrawPoolBump::bindBumpMap(params, bump_channel);
-            if (params.mAlphaMaskCutoff != lastAlpha)
-            {
-                lastAlpha = params.mAlphaMaskCutoff;
-                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(lastAlpha);
-            }
-
-            if (params.mBump != lastBump || params.mTexture.get() != lastBumpTex)
-            {
-                lastBump = params.mBump;
-                lastBumpTex = params.mTexture.get();
-                LLDrawPoolBump::bindBumpMap(params, bump_channel);
-            }
+            fs_binds.bind(params, bump_channel);
             // </FS:Trish>
 
             if (rigged)

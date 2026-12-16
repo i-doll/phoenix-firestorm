@@ -259,7 +259,8 @@ else (USE_BUGSPLAT)
 endif (USE_BUGSPLAT)
 
 # <FS:Trish> FSR 3.1 for OpenGL (FSRenderFSR): fsr3gl, vendored in indra/fsr3gl (MIT; AMD FidelityFX SDK shaders, MIT).
-# <ID> Linux too: there the viewer's GL function pointers are the real GL entry points.
+# Windows and Linux: it reaches GL through the viewer's function pointers (FSGLStream proxies on Windows,
+# the real GL entry points on Linux). Not macOS: its GL 4.1 has no compute shaders.
 if (WINDOWS OR LINUX)
   set(FSR3GL_BUILD_TESTS OFF CACHE BOOL "Build the fsr3gl test harness" FORCE)
   add_subdirectory(${LIBS_OPEN_PREFIX}fsr3gl)
@@ -269,7 +270,6 @@ if (WINDOWS OR LINUX)
     target_compile_options(fsr3gl PRIVATE -Wno-error)
   endif ()
 endif ()
-# </ID>
 # </FS:Trish>
 
 add_subdirectory(${VIEWER_PREFIX}newview)

@@ -109,7 +109,8 @@ U32 FSTemporalFilter::texture() const
     return mHistory[mIndex].isComplete() ? mHistory[mIndex].getTexture() : 0;
 }
 
-bool FSTemporalFilter::apply(LLPipeline& pipe, U32 current, U32 width, U32 height, U32 format, F32 weight, F32 clamp)
+bool FSTemporalFilter::apply(LLPipeline& pipe, U32 current, U32 width, U32 height, U32 format, F32 weight, F32 clamp,
+                             U32 flags)
 {
     // FSRenderTemporalFilter off: the history targets go (they stayed allocated until the next buffer release)
     if (!enabled())
@@ -186,6 +187,8 @@ bool FSTemporalFilter::apply(LLPipeline& pipe, U32 current, U32 width, U32 heigh
         static const LLStaticHashedString s_cur_jitter("fs_tf_cur_jitter");
         const bool jittered = FSTAAJitter::active();
         sProgram.uniform2f(s_cur_jitter, jittered ? frame.mJitterX * 0.5f : 0.f, jittered ? frame.mJitterY * 0.5f : 0.f);
+        static const LLStaticHashedString s_mode("fs_tf_mode");
+        sProgram.uniform1i(s_mode, (S32)flags);
         fsDrawScreenTriangle(pipe.mScreenTriangleVB);
         for (S32 i = 0; i < 4; ++i)
         {

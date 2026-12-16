@@ -187,21 +187,6 @@ public:
     typedef std::vector<MaterialEntry> material_list_t;
     material_list_t   mMaterialList;  // reverse pointer pointing to LL::GLTF::Materials using this image as texture
 
-    // <FS:Trish> FSPerfGPUDrivenLegacy: this texture's bindless handle in the pass being built (valid while
-    // mFSGDDPass is that pass's number), so a texture in many batches is looked up once per pass
-    mutable U32 mFSGDDPass = 0;
-    mutable U64 mFSGDDHandle = 0;
-    // FSPerfGPUDrivenPBRBindless: the handle the last lookup this frame found, for the GL name and sampler
-    // state it was for, valid while the handle table's epoch is unchanged (fsgpudrivenpbr.cpp texture_handle)
-    mutable U32 mFSGDDCacheFrame = 0;
-    mutable U32 mFSGDDCacheEpoch = 0;
-    mutable U32 mFSGDDCacheName = 0;
-    mutable U32 mFSGDDCacheState[4] = {};
-    mutable U64 mFSGDDCacheHandle = 0;
-    // FSTextureReleaseFaceless: sCurrentTime since it has been on no face, -1 while on one
-    F32 mFSFacelessSince = -1.f;
-    // </FS:Trish>
-
 protected:
     void cleanup() ;
     void init(bool firstinit) ;
@@ -220,14 +205,6 @@ protected:
     S32 mTextureListType; // along with mID identifies where to search for this texture in TextureList
 
     mutable F32 mMaxVirtualSize = 0.f;  // The largest virtual size of the image, in pixels - how much data to we need?
-    // <FS:Trish> Scene demand with a 2 s peak hold (LLViewerFetchedTexture::updateSceneTextureStats)
-    // Explicit demand (UI, projectors, etc.) is separate from measured faces.
-    mutable F32 mAdditionalVirtualSize = 0.f;
-    mutable F32 mAdditionalStatsTime = 0.f;
-    F32 mSceneVirtualSize = 0.f;
-    F32 mSceneStatsTime = 0.f;
-    bool mHadSceneFaces = false;
-    // </FS:Trish>
     mutable S32  mMaxVirtualSizeResetCounter;
     mutable S32  mMaxVirtualSizeResetInterval;
     LLFrameTimer mLastReferencedTimer;
@@ -253,25 +230,6 @@ public:
     static S32 sAuxCount;
     static LLFrameTimer sEvaluationTimer;
     static F32 sDesiredDiscardBias;
-    // <FS:Trish> A texture a whole level or more finer than wanted is shrunk at once, as the Second
-    // Life viewer does (so memory tracks the scene and the bias has less to do), keeping one drawn in
-    // the last few seconds only while the bias is under 2. One finer than wanted is shrunk only under
-    // real memory pressure: a bias just above 1 used to downscale every texture that left the screen,
-    // which then came back full size and was uploaded again, continuously.
-    static bool fsUnderDownscalePressure();
-    static bool fsMayDownscale(const LLImageGL* gl);
-    static bool fsShouldDownscale(S32 current_discard, S32 desired_discard, const LLImageGL* gl);
-    // Memory is short now (soft zone, over target, low system memory or backgrounded), as
-    // opposed to the bias only being held up after it was
-    static bool sFSVRAMTight;
-    // The bias is at its cap (FSTextureMaxDiscardBias): textures take any memory that frees up, so the
-    // GPU driven draw arenas keep theirs (FSGDDArena::beginFrame)
-    static bool sFSBiasAtCap;
-    // While the GPU pages: a texture shrunk for memory doesn't sharpen again for a while
-    // (LLViewerFetchedTexture::updateFetch), or it was shrunk and loaded back over and over
-    static bool sFSHoldSharpening;
-    // </FS:Trish>
-    static S32 sSnapshotDiscardBoost; // <FS:Trish/> Discard levels sharper than the screen needs, while a larger snapshot waits for textures
     static U32 sBiasTexturesUpdated;
     static S32 sMaxSculptRez ;
     static U32 sMinLargeImageSize ;
@@ -284,31 +242,6 @@ public:
     // estimated free memory for textures, by bias calculation
     static F32 sFreeVRAMMegabytes;
     static F32 sTargetVRAMMegabytes; // <FS:Ansariel> Better texture memory diagnostics
-    // <FS:Trish> The other inputs of that calculation, kept for the pipeline diagnostics log
-    static F32 sVRAMUsedMegabytes;
-    static F32 sVRAMTargetMegabytes;
-    static bool sSystemMemoryLow;
-    static S32 sVRAMLiveFreeMegabytes; // free on the GPU as the driver reports it, -1 when unused
-    // FSTextureUseDXGIVRAM: where the live figure comes from, and the process figures DXGI gives
-    enum EVRAMSource
-    {
-        VRAM_SOURCE_ESTIMATE = 0,   // the stock estimate (texture bytes counted twice)
-        VRAM_SOURCE_DRIVER,         // free memory on the card as the driver reports it (NVX, ATI)
-        VRAM_SOURCE_DXGI            // this process's use against the budget the OS grants it (DXGI)
-    };
-    static S32 sVRAMSource;
-    static S32 sVRAMLiveUsedMegabytes;   // DXGI: what this process holds on the GPU, -1 otherwise
-    static S32 sVRAMLiveBudgetMegabytes; // DXGI: what the OS grants it, -1 otherwise
-    static const char* vramSourceName();
-    // FSObjectRetentionFollowsTextureBudget: how hard textures press on video memory, 0 to 1: the share
-    // over the target, or the bias above 1 as a share of the way to its cap, whichever is larger
-    // (backgrounding not counted). LLVOCacheEntry::updateDebugSettings keeps fewer out-of-view objects by it.
-    static F32 sFSTexturePressure;
-    // For the texture console: the inflow scale (FSPerfTextureUploadFullRoomMB, 1 full speed, 0 paging)
-    // and the seconds left of the bias hold after an overshoot (FSTextureBiasHoldSeconds), 0 when none
-    static F32 sFSInflowScale;
-    static F32 sFSBiasHoldSecondsLeft;
-    // </FS:Trish>
 
     enum EDebugTexels
     {
@@ -323,7 +256,7 @@ public:
     static LLPointer<LLViewerTexture> sNullImagep; // Null texture for non-textured objects.
     static LLPointer<LLViewerTexture> sBlackImagep; // Texture to show NOTHING (pure black)
     static LLPointer<LLViewerTexture> sCheckerBoardImagep;  // Texture to show NOTHING (pure black)
-    static LLPointer<LLViewerTexture> sNeutralORMImagep; // <FS:Trish/> LL #5701: PBR packed occlusion 1, roughness 1, metallic 0, for a metallic-roughness map still loading
+    #include "fsrender/textures/fsviewertexturemembers.h" // <FS:Trish/> the fork's LLViewerTexture members, inside the class
 };
 
 
@@ -403,24 +336,10 @@ public:
     bool createTexture(S32 usename = 0);
     void postCreateTexture();
     void scheduleCreateTexture();
-    bool fsCreateNotNeeded(); // <FS:Trish/> as LLViewerTextureList::updateImagesCreateTextures skips loads
-    // <FS:Trish> Uploads handed to the texture thread and loads skipped there, main thread, for the
-    // "Texture uploads" log line (taken and reset by LLViewerTextureList)
-    static S64 sFSThreadUploadBytes;
-    static U32 sFSThreadUploads;
-    static U32 sFSThreadSkipped;
-    // </FS:Trish>
-    // <FS:Trish> Texture thread uploads whose main thread half waits for a texture object the stream can hand out
-    // without a synchronous call. Main thread, once a frame; force runs them all (shutdown).
-    static void fsRunDeferredCommits(bool force);
-    // </FS:Trish>
 
     void destroyTexture() ;
 
     virtual void processTextureStats() ;
-    // <FS:Trish> Scene demand measured from faces, see the members above
-    void updateSceneTextureStats(F32 virtual_size);
-    // </FS:Trish>
 
     bool needsAux() const { return mNeedsAux; }
 
@@ -432,12 +351,6 @@ public:
 
     S32  getDesiredDiscardLevel()            { return mDesiredDiscardLevel; }
     void setMinDiscardLevel(S32 discard)    { mMinDesiredDiscardLevel = llmin(mMinDesiredDiscardLevel,(S8)discard); }
-
-    // <FS:Trish> A visible nametag portrait needs the original texture, even
-    // when the shared texture was previously loaded for a smaller use.
-    void fsRequestNameTagFullResolution();
-    bool fsNameTagNeedsFullResolution() const;
-    // </FS:Trish>
 
     void setBoostLevel(S32 level) override;
     bool updateFetch();
@@ -493,9 +406,6 @@ public:
     // raw image is as it was; ask again later). Once it lands the texture's sculpts are rebuilt.
     //void        readbackRawImage();
     bool        readbackRawImage();
-    // idle callback: takes the readbacks that landed
-    static void fsPollReadbacks(void*);
-    static void fsClearReadbacks(); // shutdown: the textures still waiting are let go while GL and the texture list exist
     // </FS:Trish>
 
     void        destroySavedRawImage() ;
@@ -511,7 +421,6 @@ public:
     bool        hasFetcher() const { return mHasFetcher;}
     bool        needsCreateTexture() const { return mNeedsCreateTexture.CurrentValue(); }
     bool        isFetching() const { return mIsFetching;}
-    void        setIsFetching(bool fetching); // <FS:Trish/> keeps gTextureList's fetching set current
     void        setCanUseHTTP(bool can_use_http) {mCanUseHTTP = can_use_http;}
 
     void        forceToDeleteRequest();
@@ -525,17 +434,6 @@ public:
 
     bool mCreatePending = false;    // if true, this is in gTextureList.mCreateTextureList
     mutable bool mDownScalePending = false; // if true, this is in gTextureList.mDownScaleQueue
-    // <FS:Trish> FSTextureReleaseFaceless: queued to shrink because it has been on no face for a while,
-    // not for memory pressure, so the queue keeps it when the pressure ends
-    mutable bool mFSFacelessRelease = false;
-    bool fsFacelessReleaseDue();
-    // </FS:Trish>
-    F32 mFSDownscaleTime = -1000.f; // <FS:Trish/> sCurrentTime when it was last queued to shrink (sFSHoldSharpening)
-    // <FS:Trish> FSTextureVisibleFirstMax: on screen at the last priority update, and listed for the visible-first pass
-    bool mFSOnScreen = false;
-    bool mFSInVisibleFirstList = false;
-    bool mFSFreshQueued = false; // FSTextureNewlyVisibleFirst: queued for the next frame's update
-    // </FS:Trish>
 
     // <FS:Techwolf Lupindo> texture comment decoder
     std::map<std::string,std::string> mComment;
@@ -556,13 +454,7 @@ private:
 
 private:
     bool  mFullyLoaded;
-    F64 mFSNameTagFullResolutionUntil = 0.0; // <FS:Trish/> short lease renewed by visible nametags
     bool  mInFastCacheList;
-    // <FS:Trish> FSPerfDiskThread: the fast cache read runs on the disk thread; mInFastCacheList stays
-    // set until its result is applied, so nothing fetches meanwhile
-    bool  mFSFastCachePending = false;
-    void  fsApplyFastCacheRaw(LLPointer<LLImageRaw> raw, S32 discard, F32 read_seconds);
-    // </FS:Trish>
     bool  mForceCallbackFetch;
 
 protected:
@@ -578,9 +470,6 @@ protected:
 
     S32 mLastWorkerDiscardLevel;
     S32 mRequestedDiscardLevel;
-    // <FS:Trish> The desired discard last sent with a request, so a lower demand reaches the worker
-    S32 mLastRequestedDesiredDiscard = -1;
-    // </FS:Trish>
     F32 mRequestedDownloadPriority;
     S32 mFetchState;
     S32 mLastFetchState = -1; // DEBUG
@@ -589,7 +478,6 @@ protected:
     F32 mFetchDeltaTime;
     F32 mRequestDeltaTime;
     S32 mMinDiscardLevel;
-    FSTextureFetchRetry mFSFetchRetry; // <FS:Trish/> Vulkanstorm 95c781b500: fetches in a row that finished without data, and when to ask again
     S8  mDesiredDiscardLevel;           // The discard level we'd LIKE to have - if we have it and there's space
     S8  mMinDesiredDiscardLevel;    // The minimum discard level we'd like to have
 
@@ -601,10 +489,6 @@ protected:
     bool mIsFetching;               // Fetch request is active
     bool mCanUseHTTP;              //This texture can be fetched through http if true.
     LLCore::HttpStatus mLastHttpGetStatus; // Result of the most recently completed http request for this texture.
-    // <FS:Trish> Back-off for map tiles whose HTTP fetch keeps failing (e.g. no DNS)
-    F64 mMapTileRetryTime = 0.0;    // Frame time before which no new request is made
-    F32 mMapTileRetryDelay = 0.f;   // Current back-off in seconds, 0 after a successful fetch
-    // </FS:Trish>
 
     FTType mFTType; // What category of image is this - map tile, server bake, etc?
     mutable bool mIsMissingAsset;       // True if we know that there is no image asset with this image id in the database.
@@ -637,7 +521,6 @@ protected:
     // Timers
     LLFrameTimer mLastPacketTimer;      // Time since last packet.
     LLFrameTimer mStopFetchingTimer;    // Time since mDecodePriority == 0.f.
-    F32 mFSSentPriority = -1.f;         // <FS:Trish/> the priority the fetcher has for the request, -1 when unknown
 
     bool  mInImageList;             // true if image is in list (in which case don't reset priority!)
     // This needs to be atomic, since it is written both in the main thread
@@ -663,6 +546,7 @@ public:
 // [SL:KB] - Patch: Render-TextureToggle (Catznip-4.0)
     static LLPointer<LLViewerFetchedTexture> sDefaultDiffuseImagep;
 // [/SL:KB]
+    #include "fsrender/textures/fsfetchedtexturemembers.h" // <FS:Trish/> the fork's LLViewerFetchedTexture members, inside the class
 };
 
 //
@@ -687,6 +571,8 @@ public:
 
 private:
     void init(bool firstinit) ;
+    void fsShrinkOffscreenTexture(bool fs_release_faceless); // <FS:Trish/> processTextureStats: off screen textures shrunk (fsrender/textures/fsviewertexture.cpp)
+    void fsRoundDiscardLevel(F32& discard_level); // <FS:Trish/> processTextureStats: the drop deadband (fsrender/textures/fsviewertexture.cpp)
 };
 
 //

@@ -33,14 +33,8 @@
 #include "llvovolume.h"
 
 #include <sstream>
-// <FS:Trish>
-#include <unordered_map>
-// </FS:Trish>
 
 #include "llviewercontrol.h"
-// <FS:Trish>
-#include "llcallbacklist.h"
-// </FS:Trish>
 #include "lldir.h"
 #include "llflexibleobject.h"
 #include "llfloatertools.h"
@@ -102,15 +96,7 @@
 #include "rlvlocks.h"
 // [/RLVa:KB]
 #include "llviewernetwork.h"
-#include "fsrender/geometry/fsparallelgeometry.h" // <FS:Trish/> parallel geometry fill
-#include "fsobjectupdatedecoder.h" // <FS:Trish/> FSPerfThreadedObjectUpdates
-#include "fsrender/geometry/fsvolumeprebuild.h" // <FS:Trish/> FSPerfThreadedGeometry
-#include "fsrender/geometry/fsgpuocclusion.h" // <FS:Trish/> FSRenderGPUOcclusionCulling
-#include "fsrender/budget/fslighterwhilemoving.h" // <FS:Trish/> FSRenderLighterWhileMoving
-#include "fsrender/transparency/fsavataralpha.h" // <FS:Trish/> FSRenderAvatarTintOpaqueAlpha, FSRenderAlphaRiggedNoDiscard
-#include "fsriggedpick.h" // <FS:Trish/> FSPerfFastRiggedPick
-#include "fsrender/geometry/fslodfade.h" // <FS:Trish/> FSRenderFadeLOD
-#include "fsrender/shadows/fspointlightshadows.h" // <FS:Trish/> FSRenderLocalLightShadows: detail of the casters
+#include "fsrender/geometry/fsvovolume.h" // <FS:Trish/> the fork's volume code, moved out of this file
 
 const F32 FORCE_SIMPLE_RENDER_AREA = 512.f;
 const F32 FORCE_CULL_AREA = 8.f;
@@ -129,160 +115,6 @@ LLPointer<LLObjectMediaNavigateClient> LLVOVolume::sObjectMediaNavigateClient = 
 
 extern bool gCubeSnapshot;
 
-// <FS:Trish>
-namespace
-{
-constexpr size_t LARGE_LINKSET_RESYNC_THRESHOLD = 128;
-constexpr F64 LARGE_LINKSET_RESYNC_INTERVAL_SEC = 10.;
-constexpr F64 LARGE_LINKSET_RESYNC_QUIET_SEC = 1.;
-constexpr F64 LARGE_LINKSET_RESYNC_MAX_WAIT_SEC = 10.;
-
-void requestTEFullResync(LLViewerObject* objectp)
-{
-    LLViewerRegion* regionp = objectp->getRegion();
-    const U32 local_id = objectp->getLocalID();
-    if (!regionp || !local_id) return;
-
-    struct Retry
-    {
-        F64 expires;
-        F64 last_request;
-        U32 attempts;
-    };
-    static std::unordered_map<LLUUID, Retry> retries;
-    static F64 next_window = 0.;
-    static U32 requests = 0;
-    const F64 now = LLFrameTimer::getTotalSeconds();
-    if (now >= next_window)
-    {
-        next_window = now + 1.;
-        requests = 0;
-        for (auto it = retries.begin(); it != retries.end();)
-        {
-            if (now >= it->second.expires) it = retries.erase(it);
-            else ++it;
-        }
-    }
-    if (requests >= 32) return;
-    auto it = retries.find(objectp->getID());
-    if (it == retries.end())
-    {
-        if (retries.size() >= 4096) return;
-        it = retries.emplace(objectp->getID(), Retry{ now + 60., now - 1., 0 }).first;
-    }
-    Retry& retry = it->second;
-    if (retry.attempts >= 3 || now - retry.last_request < 1.) return;
-    retry.last_request = now;
-    ++retry.attempts;
-    ++requests;
-    // The normal world cache-miss pass sends these together. Do not flush all
-    // regions' pending recovery work for every individual malformed update.
-    regionp->addCacheMissFull(local_id);
-}
-
-// Terse updates are unreliable; for very large linksets, alpha/TE bursts can
-// leave random child links visually stale. Resync the whole linkset once a
-// burst has gone quiet (or has run for too long), at most once per interval.
-// The queued misses are sent by the per-frame LLWorld::requestCacheMisses().
-struct LinksetResyncState
-{
-    F64 last_te_update = 0.;
-    F64 pending_since = 0.;
-    F64 last_resync = -LARGE_LINKSET_RESYNC_INTERVAL_SEC;
-    bool pending = false;
-};
-std::unordered_map<LLUUID, LinksetResyncState> sLinksetResync;
-
-void flushLargeLinksetResync(const LLUUID& root_id)
-{
-    auto it = sLinksetResync.find(root_id);
-    if (it == sLinksetResync.end())
-    {
-        return;
-    }
-
-    LinksetResyncState& state = it->second;
-    const F64 now = LLFrameTimer::getTotalSeconds();
-    if (now - state.last_te_update < LARGE_LINKSET_RESYNC_QUIET_SEC &&
-        now - state.pending_since < LARGE_LINKSET_RESYNC_MAX_WAIT_SEC)
-    {
-        doAfterInterval([root_id]() { flushLargeLinksetResync(root_id); }, (F32)LARGE_LINKSET_RESYNC_QUIET_SEC);
-        return;
-    }
-
-    state.pending = false;
-    state.last_resync = now;
-
-    LLViewerObject* rootp = gObjectList.findObject(root_id);
-    LLViewerRegion* regionp = rootp ? rootp->getRegion() : nullptr;
-    if (!rootp || rootp->isDead() || !regionp)
-    {
-        sLinksetResync.erase(it);
-        return;
-    }
-
-    if (U32 root_local_id = rootp->getLocalID())
-    {
-        regionp->addCacheMissFull(root_local_id);
-    }
-
-    for (const auto& child_ptr : rootp->getChildren())
-    {
-        LLViewerObject* childp = child_ptr.get();
-        if (childp && childp->getLocalID())
-        {
-            regionp->addCacheMissFull(childp->getLocalID());
-        }
-    }
-}
-
-void requestLargeLinksetResync(LLVOVolume* objectp)
-{
-    if (!objectp)
-    {
-        return;
-    }
-
-    LLViewerObject* rootp = objectp->getRootEdit();
-    if (!rootp || !objectp->getRegion())
-    {
-        return;
-    }
-
-    if ((rootp->getChildren().size() + 1) < LARGE_LINKSET_RESYNC_THRESHOLD)
-    {
-        return;
-    }
-
-    const F64 now = LLFrameTimer::getTotalSeconds();
-
-    static F64 next_prune = 0.;
-    if (now >= next_prune)
-    {
-        next_prune = now + 60.;
-        for (auto it = sLinksetResync.begin(); it != sLinksetResync.end();)
-        {
-            if (!it->second.pending && now - it->second.last_te_update > 60.) it = sLinksetResync.erase(it);
-            else ++it;
-        }
-    }
-
-    const LLUUID root_id = rootp->getID();
-    LinksetResyncState& state = sLinksetResync[root_id];
-    state.last_te_update = now;
-    if (state.pending)
-    {
-        return;
-    }
-
-    state.pending = true;
-    state.pending_since = now;
-    const F64 delay = llmax(LARGE_LINKSET_RESYNC_QUIET_SEC, state.last_resync + LARGE_LINKSET_RESYNC_INTERVAL_SEC - now);
-    doAfterInterval([root_id]() { flushLargeLinksetResync(root_id); }, (F32)delay);
-}
-} // namespace
-// </FS:Trish>
-
 // NaCl - Graphics crasher protection
 static bool enableVolumeSAPProtection()
 {
@@ -290,41 +122,6 @@ static bool enableVolumeSAPProtection()
     return protect;
 }
 // NaCl End
-
-// <FS:Trish>
-static bool gltf_blend_has_transparency(const LLGLTFMaterial* mat)
-{
-    if (!mat || (mat->mAlphaMode != LLGLTFMaterial::ALPHA_MODE_BLEND &&
-        mat->mAlphaMode != LLGLTFMaterial::ALPHA_MODE_MASK))
-    {
-        return false;
-    }
-
-    if (mat->mAlphaMode == LLGLTFMaterial::ALPHA_MODE_BLEND)
-    {
-        if (mat->mBaseColor.mV[3] < 0.999f)
-        {
-            return true;
-        }
-    }
-    else if (mat->mAlphaMode == LLGLTFMaterial::ALPHA_MODE_MASK)
-    {
-        if (mat->mBaseColor.mV[3] + 0.0001f < mat->mAlphaCutoff)
-        {
-            return true;
-        }
-    }
-
-    const LLFetchedGLTFMaterial* fetched = dynamic_cast<const LLFetchedGLTFMaterial*>(mat);
-    if (fetched && fetched->mBaseColorTexture.notNull())
-    {
-        const S32 comps = fetched->mBaseColorTexture->getComponents();
-        return (comps == 0 || comps == 4 || comps == 2);
-    }
-
-    return mat->mTextureId[LLGLTFMaterial::GLTF_TEXTURE_INFO_BASE_COLOR].notNull();
-}
-// </FS:Trish>
 
 // Implementation class of LLMediaDataClientObject.  See llmediadataclient.h
 class LLMediaDataClientObjectImpl : public LLMediaDataClientObject
@@ -917,35 +714,7 @@ U32 LLVOVolume::processUpdateMessage(LLMessageSystem *mesgsys,
                 // LLDataPackerBinaryBuffer    tdp(tdpbuffer, 1024);
                 // mesgsys->getBinaryDataFast(_PREHASH_ObjectData, _PREHASH_TextureEntry, tdpbuffer, 0, block_num, 1024);
                 // S32 result = unpackTEMessage(tdp);
-                // TE data in terse updates is serialized through LLDataPacker::packBinaryData(),
-                // which adds a 4-byte length prefix in front of the TE payload.
-                constexpr S32 max_texture_dp_size = (S32)LLTEContents::MAX_TE_BUFFER + (S32)sizeof(S32);
-                U8 tdpbuffer[max_texture_dp_size];
-                S32 result = TEM_INVALID;
-                if (texture_length >= max_texture_dp_size)
-                {
-                    LL_WARNS("TEXTUREENTRY") << "Excessive terse TextureEntry size " << texture_length
-                                             << " for object " << getID() << ". Rejecting update." << LL_ENDL;
-                }
-                else
-                {
-                    LLDataPackerBinaryBuffer tdp(tdpbuffer, texture_length);
-                    mesgsys->getBinaryDataFast(_PREHASH_ObjectData, _PREHASH_TextureEntry,
-                        tdpbuffer, 0, block_num, texture_length);
-                    result = unpackTEMessage(tdp);
-                }
-
-                // If a terse TE update arrives before this object has valid TE state,
-                // the update can be effectively dropped. Ask for a full update to resync.
-                if (update_type == OUT_TERSE_IMPROVED &&
-                    (result == TEM_INVALID || (result == TEM_CHANGE_NONE && getNumTEs() == 0)))
-                {
-                    requestTEFullResync(this);
-                }
-                else if (update_type == OUT_TERSE_IMPROVED && texture_length > 0)
-                {
-                    requestLargeLinksetResync(this);
-                }
+                S32 result = fsUnpackTerseTE(mesgsys, block_num, texture_length, update_type);
                 // </FS:Trish>
 
                 if (result & teDirtyBits)
@@ -1014,28 +783,11 @@ void LLVOVolume::onDrawableUpdateFromServer()
 
 void LLVOVolume::animateTextures()
 {
-    // <FS:Trish>
+    // <FS:Trish> Prepared once even while off-screen, animated only while visible (fsvovolume.cpp)
     // if (!mDead && mDrawable) // <FS:Beq/> FIRE-34601 - bugsplat accessing null drawable.
     // {
-    if (mDead || !mDrawable || !mTextureAnimp || mDrawable->getNumFaces() == 0)
+    if (fs_texture_anim_skipped(this, mTextureAnimWasVisible, mTextureAnimPrepared)) { return; }
     {
-        mTextureAnimWasVisible = false;
-        return;
-    }
-
-    const bool visible = isVisible();
-    const bool became_visible = visible && !mTextureAnimWasVisible;
-    mTextureAnimWasVisible = visible;
-
-    // Prepare the texture matrix and render batch once even while off-screen,
-    // then avoid ongoing animation work until the object is visible.
-    if (!mTextureAnimPrepared || visible)
-    {
-        if (became_visible)
-        {
-            updateTextureVirtualSize();
-        }
-        mTextureAnimPrepared = true;
     // </FS:Trish>
         shrinkWrap();
         F32 off_s = 0.f, off_t = 0.f, scale_s = 1.f, scale_t = 1.f, rot = 0.f;
@@ -1207,7 +959,8 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
         // so their textures aren't reduced while you look away
         //if(!isVisible())
         static LLCachedControl<bool> keep_self_loaded(gSavedSettings, "FSRenderKeepSelfLoaded", true);
-        if(!isVisible() && !(keep_self_loaded && LLVOAvatar::fsIsSelfPart(this)))
+        // FSRenderEffectiveDrawDistance: an object past its distance isn't drawn either
+        if((!isVisible() || mDrawable->mFSDistanceHidden) && !(keep_self_loaded && LLVOAvatar::fsIsSelfPart(this)))
         // </FS:Trish>
         { //don't load textures for non-visible faces
             const S32 num_faces = mDrawable->getNumFaces();
@@ -1808,14 +1561,7 @@ void LLVOVolume::notifyMeshLoaded()
         LLUUID mesh_id = getVolume()->getParams().getSculptID();
         if (mSkinInfoUnavaliable)
         {
-            if (gMeshRepo.hasSkinInfo(mesh_id))
-            {
-                mSkinInfoUnavaliable = false;
-                if (const LLMeshSkinInfo* skin = gMeshRepo.getSkinInfo(mesh_id, this))
-                {
-                    mSkinInfo = skin;
-                }
-            }
+            fs_retake_skin_info(this, mesh_id, mSkinInfo, mSkinInfoUnavaliable); // (fsvovolume.cpp)
         }
         else if (!gMeshRepo.hasSkinInfo(mesh_id))
         {
@@ -1840,17 +1586,6 @@ void LLVOVolume::notifyMeshLoaded()
     }
     updateVisualComplexity();
 }
-
-// <FS:Trish> FSMeshLODRebuild
-void LLVOVolume::fsNotifyFacesReplaced()
-{
-    mSculptChanged = true;
-    if (mDrawable.notNull())
-    {
-        gPipeline.markRebuild(mDrawable, LLDrawable::REBUILD_GEOMETRY);
-    }
-}
-// </FS:Trish>
 
 void LLVOVolume::notifySkinInfoLoaded(const LLMeshSkinInfo* skin)
 {
@@ -2361,6 +2096,7 @@ bool LLVOVolume::updateLOD()
     //}
     lod_changed = calcLOD();
     // </FS:Trish>
+    fs_update_distance_cull(this); // <FS:Trish/> FSRenderEffectiveDrawDistance
 
     if (lod_changed)
     {
@@ -3556,26 +3292,6 @@ bool LLVOVolume::hasMediaPermission(const LLMediaEntry* media_entry, MediaPermTy
     return false;
 
 }
-
-// <FS:Trish> URLs of the browser's own pages (error pages, blank pages, page-made data and blob
-// URLs) mean nothing to other viewers and are never broadcast
-static bool fs_is_internal_media_url(const std::string& url)
-{
-    static const char* const internal_schemes[] = { "data:", "about:", "blob:", "javascript:", "chrome:", "chrome-error:",
-                                                    "chrome-extension:", "devtools:", "view-source:", "file:" };
-    std::string lower = url.substr(0, 24);
-    LLStringUtil::toLower(lower);
-    LLStringUtil::trimHead(lower);
-    for (const char* scheme : internal_schemes)
-    {
-        if (lower.rfind(scheme, 0) == 0)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-// </FS:Trish>
 
 void LLVOVolume::mediaNavigated(LLViewerMediaImpl *impl, LLPluginClassMedia* plugin, std::string new_location)
 {
@@ -5365,31 +5081,7 @@ void LLVOVolume::updateReflectionProbePtr()
     //        mIsHeroProbe = false; // <FS:Beq> LL-1719/1721 Mirrors do not disable properly (interim fix)
     //    }
     //}
-    if (isReflectionProbe() && getReflectionProbeIsMirror())
-    {
-        // Geenz: This is a special case - what we want here is a hero probe.
-        // What we want to do here is instantiate a hero probe from the hero probe manager.
-        mReflectionProbe = nullptr;
-        gPipeline.mHeroProbeManager.registerViewerObject(this); // no-op if already registered
-        mIsHeroProbe = true;
-    }
-    else
-    {
-        if (mIsHeroProbe)
-        {
-            gPipeline.mHeroProbeManager.unregisterViewerObject(this);
-            mIsHeroProbe = false;
-        }
-
-        if (!isReflectionProbe())
-        {
-            mReflectionProbe = nullptr;
-        }
-        else if (mReflectionProbe.isNull())
-        {
-            mReflectionProbe = gPipeline.mReflectionMapManager.registerViewerObject(this);
-        }
-    }
+    fsUpdateReflectionProbePtr();
     // </FS:Trish>
 }
 
@@ -6307,29 +5999,7 @@ void LLVolumeGeometryManager::registerFace(LLSpatialGroup* group, LLFace* facep,
         return;
     }
 
-    // <FS:Trish> Fade-in (FSRenderFadeIn): an object fades into view from the first time its faces
-    // are batched, which is when it is ready to be drawn. Its batches carry that time while the fade
-    // lasts and so are kept apart from batches of objects that arrived at another time. Attachments
-    // and HUDs come and go with their avatar and stay as they are.
-    F32 fade_start = -1.f;
-    {
-        if (drawable->mFSFadeStart < 0.f)
-        {
-            drawable->mFSFadeStart = (F32)gFrameTimeSeconds;
-        }
-        static LLCachedControl<bool> fade_in(gSavedSettings, "FSRenderFadeIn", false);
-        static LLCachedControl<F32> fade_time(gSavedSettings, "FSRenderFadeInTime", 0.6f);
-        if (fade_in && !pObj->isAttachment() && (F32)gFrameTimeSeconds - drawable->mFSFadeStart < (F32)fade_time)
-        {
-            fade_start = drawable->mFSFadeStart;
-        }
-        // FSRenderFadeLOD: the new shape of an object that just changed detail fades in as its old one fades out
-        else if (fade_in && !pObj->isAttachment())
-        {
-            fade_start = FSLODFade::fadeInStart(drawable, type);
-        }
-    }
-    // </FS:Trish>
+    F32 fade_start = fs_face_fade_start(drawable, pObj, type); // <FS:Trish/> fade-in (FSRenderFadeIn, FSRenderFadeLOD)
 
     if (rigged)
     {
@@ -6390,16 +6060,9 @@ void LLVolumeGeometryManager::registerFace(LLSpatialGroup* group, LLFace* facep,
         }
     }
 
-    // <FS:Trish> Skin SSS (FSRenderSkinBakesOnly): whether this rigged face shows one of the avatar's bakes
-    // (Bakes on Mesh). The texture entry keeps the IMG_USE_BAKED_* id while the face draws the avatar's
-    // composited bake (LLViewerObject::refreshBakeTexture swaps only the image); PBR uses its base colour.
-    bool skin_bake = false;
-    if (rigged)
-    {
-        const LLUUID& bake_id = gltf_mat ? gltf_mat->mTextureId[LLGLTFMaterial::GLTF_TEXTURE_INFO_BASE_COLOR] : te->getID();
-        skin_bake = LLAvatarAppearanceDefines::LLAvatarAppearanceDictionary::isBakedImageId(bake_id);
-    }
-    // </FS:Trish>
+    bool skin_bake = fs_face_skin_bake(rigged, gltf_mat, te); // <FS:Trish/> skin SSS (FSRenderSkinBakesOnly)
+    bool weather_face = false; // <FS:Trish/> weather: a face shows the head bake, and no snow settles there
+    LLVOAvatar* weather_avatar = fs_face_weather_avatar(rigged, gltf_mat, te, facep, pObj, weather_face); // <FS:Trish/> Weather (FSWeatherOnAvatars)
 
     bool batchable = false;
 
@@ -6474,7 +6137,9 @@ void LLVolumeGeometryManager::registerFace(LLSpatialGroup* group, LLFace* facep,
         info->getSkinHash() == facep->getSkinHash() &&
         // </FS:Trish>
         info->mFSFadeStart == fade_start && // <FS:Trish/> fade-in
-        info->mFSSkinBake == skin_bake) // <FS:Trish/> skin SSS: bake faces apart, whatever texture batching allows
+        info->mFSSkinBake == skin_bake && // <FS:Trish/> skin SSS: bake faces apart, whatever texture batching allows
+        info->mFSWeatherAvatar == weather_avatar && // <FS:Trish/> weather: one wearer a batch (already one a bridge)
+        info->mFSWeatherFace == weather_face) // <FS:Trish/> weather: head bake faces apart
     {
         info->mCount += facep->getIndicesCount();
         info->mEnd += facep->getGeomCount();
@@ -6515,6 +6180,8 @@ void LLVolumeGeometryManager::registerFace(LLSpatialGroup* group, LLFace* facep,
         draw_info->mFSTintAboveMin = tint_above_min; // <FS:Trish/>
         draw_info->mFSFadeStart = fade_start; // <FS:Trish/> fade-in
         draw_info->mFSSkinBake = skin_bake; // <FS:Trish/> skin SSS
+        draw_info->mFSWeatherAvatar = weather_avatar; // <FS:Trish/> weather
+        draw_info->mFSWeatherFace = weather_face; // <FS:Trish/> weather
 
         static const float alpha[4] =
         {
@@ -6719,6 +6386,21 @@ void LLVolumeGeometryManager::rebuildGeom(LLSpatialGroup* group)
             {
                 continue;
             }
+
+            // <FS:Trish> FSRenderEffectiveDrawDistance: past the distance its linkset's size earns it, out of the
+            // batches. Its faces let go of the buffers they had, so a mesh refresh (rebuildMesh) doesn't fill them.
+            if (drawablep->mFSDistanceHidden)
+            {
+                for (S32 i = 0; i < drawablep->getNumFaces(); ++i)
+                {
+                    if (LLFace* facep = drawablep->getFace(i))
+                    {
+                        facep->clearVertexBuffer();
+                    }
+                }
+                continue;
+            }
+            // </FS:Trish>
 
             LLVOVolume* vobj = drawablep->getVOVolume();
 

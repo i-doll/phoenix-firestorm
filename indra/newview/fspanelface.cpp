@@ -28,7 +28,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fspanelface.h"
-#include "fsrecentappliedassets.h" // <FS:Trish/>
+#include "fsrecentappliedassets.h"
 
 #include <unordered_set>    // Used to find all faces with same texture
 
@@ -204,14 +204,13 @@ static void get_item_and_permissions(
     from_library = data.has(prefix + "fromlibrary") && data.get(prefix + "fromlibrary").asBoolean();
     LLViewerInventoryItem* itemp_res = NULL;
 
-    // <FS:Trish> No asset, no item: the search below by asset id would walk the whole inventory (trash too) for a null
+    // No asset, no item: the search below by asset id would walk the whole inventory (trash too) for a null
     // id, once per face, and could take an empty notecard or calling card as the item
     if (id.isNull())
     {
         itemp = NULL;
         return;
     }
-    // </FS:Trish>
 
     if (data.has(prefix + "itemid"))
     {
@@ -1071,7 +1070,7 @@ bool FSPanelFace::postBuild()
     // Blinn-Phong Diffuse texture swatch
     mTextureCtrl->setDefaultImageAssetID(DEFAULT_OBJECT_TEXTURE);
     mTextureCtrl->setOnSelectCallback(boost::bind(&FSPanelFace::onSelectTexture, this));
-    mTextureCtrl->setFSRecordsRecent(true); // <FS:Trish/> Recent textures and materials
+    mTextureCtrl->setFSRecordsRecent(true); // Recent textures and materials
     mTextureCtrl->setCommitCallback(boost::bind(&FSPanelFace::onCommitTexture, this));
     mTextureCtrl->setOnCancelCallback(boost::bind(&FSPanelFace::onCancelTexture, this));
     mTextureCtrl->setDragCallback(boost::bind(&FSPanelFace::onDragTexture, this, _1, _2));
@@ -1119,7 +1118,7 @@ bool FSPanelFace::postBuild()
     mMaterialCtrlPBR->setCommitCallback(boost::bind(&FSPanelFace::onCommitPbr, this));
     mMaterialCtrlPBR->setOnCancelCallback(boost::bind(&FSPanelFace::onCancelPbr, this));
     mMaterialCtrlPBR->setOnSelectCallback(boost::bind(&FSPanelFace::onSelectPbr, this));
-    mMaterialCtrlPBR->setFSRecordsRecent(true); // <FS:Trish/> Recent textures and materials
+    mMaterialCtrlPBR->setFSRecordsRecent(true); // Recent textures and materials
     mMaterialCtrlPBR->setDragCallback(boost::bind(&FSPanelFace::onDragPbr, this, _2));
     mMaterialCtrlPBR->setOnTextureSelectedCallback(boost::bind(&FSPanelFace::onPbrSelectionChanged, this, _1));
     mMaterialCtrlPBR->setOnCloseCallback(boost::bind(&FSPanelFace::onCloseTexturePicker, this));
@@ -1786,6 +1785,10 @@ struct FSPanelFaceGetIsAlignedTEFunctor : public LLSelectedTEFunctor
         if ( facep->calcAlignedPlanarTE(mCenterFace, &aligned_st_offset, &aligned_st_scale, &aligned_st_rot) )
         {
             const LLTextureEntry* tep = facep->getTextureEntry();
+            if (!tep)
+            {
+                return false;
+            }
             LLVector2 st_offset, st_scale;
             tep->getOffset(&st_offset.mV[VX], &st_offset.mV[VY]);
             tep->getScale(&st_scale.mV[VX], &st_scale.mV[VY]);
@@ -2227,8 +2230,8 @@ void FSPanelFace::updateUI(bool force_set_values /*false*/)
             mCtrlTexScaleV->setEnabled(editable && !has_pbr_material);
             mCtrlShinyScaleV->setEnabled(editable && !has_pbr_material && specmap_id.notNull() && enable_material_controls);
             mCtrlBumpyScaleV->setEnabled(editable && !has_pbr_material && normmap_id.notNull() && enable_material_controls);
-            childSetEnabled("flipTextureScaleSV", mCtrlShinyScaleV->getEnabled()); // <FS:Trish/> the V control, was U
-            childSetEnabled("flipTextureScaleNV", mCtrlBumpyScaleV->getEnabled()); // <FS:Trish/> the V control, was U
+            childSetEnabled("flipTextureScaleSV", mCtrlShinyScaleV->getEnabled()); // the V control, was U
+            childSetEnabled("flipTextureScaleNV", mCtrlBumpyScaleV->getEnabled()); // the V control, was U
 
             if (force_set_values)
             {
@@ -2238,12 +2241,12 @@ void FSPanelFace::updateUI(bool force_set_values /*false*/)
             {
                 mCtrlTexScaleV->setValue(diff_scale_t);
             }
-            mCtrlShinyScaleV->setValue(norm_scale_t);
-            mCtrlBumpyScaleV->setValue(spec_scale_t);
+            mCtrlShinyScaleV->setValue(spec_scale_t);
+            mCtrlBumpyScaleV->setValue(norm_scale_t);
 
             mCtrlTexScaleV->setTentative(LLSD(diff_scale_tentative));
-            mCtrlShinyScaleV->setTentative(LLSD(norm_scale_tentative));
-            mCtrlBumpyScaleV->setTentative(LLSD(spec_scale_tentative));
+            mCtrlShinyScaleV->setTentative(LLSD(spec_scale_tentative));
+            mCtrlBumpyScaleV->setTentative(LLSD(norm_scale_tentative));
         }
 
         // Texture offset
@@ -3917,13 +3920,12 @@ void FSPanelFace::onSelectPbr()
     LLSelectMgr::getInstance()->saveSelectedObjectTextures();
     onCommitPbr();
 
-    // <FS:Trish> Recent textures and materials. Recorded here, on the picker's OK, and not in
+    // Recent textures and materials. Recorded here, on the picker's OK, and not in
     // onCommitPbr, which also runs for every live preview while the picker is open.
     if (!mMaterialCtrlPBR->getTentative() && !mMaterialCtrlPBR->isImageLocal())
     {
         FSRecentAppliedAssets::instance().record(FSRecentAppliedAssets::KIND_MATERIAL, mMaterialCtrlPBR->getImageAssetID(), mMaterialCtrlPBR->getImageItemID());
     }
-    // </FS:Trish>
 }
 
 void FSPanelFace::onCommitPbr(const LLUICtrl* pbr_ctrl)
@@ -4220,13 +4222,12 @@ void FSPanelFace::onSelectTexture()
     LLSelectMgr::getInstance()->saveSelectedObjectTextures();
     sendTexture();
 
-    // <FS:Trish> Recent textures and materials. Recorded here, on the picker's OK, and not in
+    // Recent textures and materials. Recorded here, on the picker's OK, and not in
     // sendTexture, which also runs for every live preview while the picker is open.
     if (!mTextureCtrl->getTentative() && !mTextureCtrl->isImageLocal())
     {
         FSRecentAppliedAssets::instance().record(FSRecentAppliedAssets::KIND_TEXTURE, mTextureCtrl->getImageAssetID(), mTextureCtrl->getImageItemID());
     }
-    // </FS:Trish>
 
     LLGLenum image_format;
     bool identical_image_format = false;
@@ -5612,11 +5613,10 @@ void FSPanelFace::onPasteTexture(LLViewerObject* objectp, S32 te)
             }
 
             // PBR/GLTF
-            // <FS:Trish> A Blinn-Phong face is copied with a null "pbr": it clears the target's material as before, rather
+            // A Blinn-Phong face is copied with a null "pbr": it clears the target's material as before, rather
             // than going through the permission checks (which found no item for it and kept the material)
             //if (te_data["te"].has("pbr"))
             if (te_data["te"].has("pbr") && te_data["te"]["pbr"].asUUID().notNull())
-            // </FS:Trish>
             {
                 const LLUUID pbr_id = te_data["te"]["pbr"].asUUID();
                 bool pbr_full_perm = false;
@@ -5636,12 +5636,11 @@ void FSPanelFace::onPasteTexture(LLViewerObject* objectp, S32 te)
                         if (te_data["te"].has(prefix + "imageid"))
                         {
                             LLUUID tex_id = te_data["te"][prefix + "imageid"];
-                            // <FS:Trish> No texture in this slot: nothing to protect
+                            // No texture in this slot: nothing to protect
                             if (tex_id.isNull())
                             {
                                 continue;
                             }
-                            // </FS:Trish>
 
                             bool full_perm = false;
                             bool from_library = false;

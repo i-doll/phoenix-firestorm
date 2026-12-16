@@ -52,6 +52,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/transparency/fsvboit.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/core/fsshaderutil.h" // render-architecture: shared compute program build
 
 #include "fsglstream.h"
@@ -89,10 +90,10 @@ namespace
     GLint sSizeLocation = -1;
 
     // textures
-    GLuint sExtinction = 0;
-    GLuint sOverflow = 0;
-    GLuint sTransmittance = 0;
-    GLuint sWarp = 0;
+    FSGPUTexture sExtinction;
+    FSGPUTexture sOverflow;
+    FSGPUTexture sTransmittance;
+    GLuint sWarp = 0;           // 1D: made by hand, FSGPUTexture has no 1D textures
     U32 sWidth = 0;
     U32 sHeight = 0;
     U32 sSlices = 0;
@@ -109,8 +110,11 @@ namespace
     std::vector<F32> sWarpData; // RG per entry
 
     F32 sInvScreenX = 1.f;
+    F32 sGridScaleX = 1.f;      // screen pixels per grid texel, for the splat's reads of screen sized textures
+    F32 sGridScaleY = 1.f;
     F32 sInvScreenY = 1.f;
     F32 sBias = 2.5f;
+    F32 sCheapBelow = 0.f;      // FSPerfAlphaVBOITCheapHidden
 
     bool sActive = false;       // between beginSplat and endAccumulation
     bool sGPUDriven = false;
@@ -167,9 +171,9 @@ namespace
 
     void release_textures()
     {
-        delete_texture(sExtinction);
-        delete_texture(sOverflow);
-        delete_texture(sTransmittance);
+        sExtinction.release();
+        sOverflow.release();
+        sTransmittance.release();
         delete_texture(sWarp);
         sWidth = sHeight = sSlices = sWarpCapacity = 0;
         sWarpFrame = U32_MAX;
@@ -191,6 +195,23 @@ namespace
         return name;
     }
 
+    // One image of the grid: read and written by the splat and the integration, plus extra_usage
+    bool make_grid_texture(FSGPUTexture& tex, GLenum target, U32 width, U32 height, U32 depth, GLenum format, GLenum filter,
+                           U32 extra_usage = 0)
+    {
+        FSGPUTextureDesc desc;
+        desc.mTarget = target;
+        desc.mWidth = width;
+        desc.mHeight = height;
+        desc.mDepth = depth;
+        desc.mFormat = format;
+        desc.mUsage = FSGPU::TEXTURE_STORAGE | extra_usage;
+        desc.mMinFilter = filter;
+        desc.mMagFilter = filter;
+        desc.mWrap = GL_CLAMP_TO_EDGE;
+        return tex.allocate(desc);
+    }
+
     void set_params(GLenum target, GLint filter)
     {
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter);
@@ -208,17 +229,14 @@ namespace
 
     void dispatch_integration()
     {
-        glUseProgram(sProgram);
+        FSComputePass pass(sProgram);
         glUniform3i(sSizeLocation, (GLint)sWidth, (GLint)sHeight, (GLint)sSlices);
-        glBindImageTexture(0, sExtinction, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-        glBindImageTexture(1, sOverflow, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
-        glBindImageTexture(2, sTransmittance, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R16F);
-        glDispatchCompute((sWidth + 7) / 8, (sHeight + 7) / 8, 1);
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
-        glBindImageTexture(1, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
-        glBindImageTexture(2, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
-        glUseProgram(LLGLSLShader::sCurBoundShader);
+        pass.image(0, sExtinction.name(), GL_READ_WRITE, GL_R32UI, 0, true);
+        pass.image(1, sOverflow.name(), GL_READ_WRITE, GL_R32UI);
+        pass.image(2, sTransmittance.name(), GL_WRITE_ONLY, GL_R16F, 0, true);
+        pass.dispatch2D(sWidth, sHeight, 8, 8);
+        // the alpha samples the transmittance; the next splat adds into the cleared images
+        pass.end(FSGPU::IMAGE_WRITE, FSGPU::SAMPLED_READ | FSGPU::IMAGE_WRITE);
     }
 
     // the grid whose storage failed: not tried again (each try waits for the render thread) until the size changes
@@ -229,7 +247,7 @@ namespace
     // The grid and slices as the settings and the screen ask; false if they couldn't be had
     bool ensure_textures(U32 width, U32 height, U32 slices, U32 warp_entries)
     {
-        if (sExtinction && width == sWidth && height == sHeight && slices == sSlices && warp_entries <= sWarpCapacity &&
+        if (sExtinction.isAllocated() && width == sWidth && height == sHeight && slices == sSlices && warp_entries <= sWarpCapacity &&
             sSplatTarget.isComplete())
         {
             return true;
@@ -240,16 +258,6 @@ namespace
         }
         release_textures();
 
-        sExtinction = make_texture();
-        sOverflow = make_texture();
-        sTransmittance = make_texture();
-        sWarp = make_texture();
-        if (!sExtinction || !sOverflow || !sTransmittance || !sWarp)
-        {
-            release_textures();
-            return false;
-        }
-
         // Errors left by earlier calls aren't this allocation's: cleared first, so the check below sees only its own
         // (out of memory for the 3D grid at a large screen and slice count). Synchronous under the render thread,
         // but only when the grid is (re)made.
@@ -257,19 +265,18 @@ namespace
         {
         }
 
-        // set up on a unit LLRender doesn't track, its own active unit put back after
+        // the grid's images (the transmittance is also sampled by the alpha passes), and the depth warp
+        sWarp = make_texture();
+        if (!make_grid_texture(sExtinction, GL_TEXTURE_3D, width, height, slices / 2, GL_R32UI, GL_NEAREST) ||
+            !make_grid_texture(sTransmittance, GL_TEXTURE_3D, width, height, slices, GL_R16F, GL_LINEAR, FSGPU::TEXTURE_SAMPLED) ||
+            !make_grid_texture(sOverflow, GL_TEXTURE_2D, width, height, 1, GL_R32UI, GL_NEAREST) || !sWarp)
+        {
+            release_textures();
+            return false;
+        }
+
+        // the warp set up on a unit LLRender doesn't track, its own active unit put back after
         glActiveTexture(GL_TEXTURE0 + FS_VBOIT_UNIT_TRANSMITTANCE);
-        glBindTexture(GL_TEXTURE_3D, sExtinction);
-        glTexStorage3D(GL_TEXTURE_3D, 1, GL_R32UI, (GLsizei)width, (GLsizei)height, (GLsizei)(slices / 2));
-        set_params(GL_TEXTURE_3D, GL_NEAREST);
-        glBindTexture(GL_TEXTURE_3D, sTransmittance);
-        glTexStorage3D(GL_TEXTURE_3D, 1, GL_R16F, (GLsizei)width, (GLsizei)height, (GLsizei)slices);
-        set_params(GL_TEXTURE_3D, GL_LINEAR);
-        glBindTexture(GL_TEXTURE_3D, 0);
-        glBindTexture(GL_TEXTURE_2D, sOverflow);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32UI, (GLsizei)width, (GLsizei)height);
-        set_params(GL_TEXTURE_2D, GL_NEAREST);
-        glBindTexture(GL_TEXTURE_2D, 0);
         glBindTexture(GL_TEXTURE_1D, sWarp);
         glTexStorage1D(GL_TEXTURE_1D, 1, GL_RG32F, (GLsizei)warp_entries);
         set_params(GL_TEXTURE_1D, GL_NEAREST);
@@ -447,7 +454,7 @@ namespace FSVBOIT
         sGPUDriven = false;
         if (!gFSAlphaVBOITShaders || !wanted())
         {
-            if (sExtinction)
+            if (sExtinction.isAllocated())
             {
                 release_textures();     // the setting went off
             }
@@ -468,6 +475,7 @@ namespace FSVBOIT
         static LLCachedControl<bool> adaptive(gSavedSettings, "FSRenderAlphaVBOITAdaptive", true);
         static LLCachedControl<F32> bias(gSavedSettings, "FSRenderAlphaVBOITBias", 2.5f);
         static LLCachedControl<bool> gpu_driven(gSavedSettings, "FSRenderAlphaVBOITGPUDriven", true);
+        static LLCachedControl<F32> cheap_below(gSavedSettings, "FSPerfAlphaVBOITCheapHidden", 0.03f);
 
         const U32 divisor = llclamp((U32)resolution, 2u, 16u);
         const U32 slices = llclamp(((U32)slices_setting + 1u) & ~1u, 32u, 256u);
@@ -502,12 +510,15 @@ namespace FSVBOIT
         }
         sInvScreenX = 1.f / (F32)screen->getWidth();
         sInvScreenY = 1.f / (F32)screen->getHeight();
+        sGridScaleX = (F32)screen->getWidth() / (F32)llmax(sWidth, 1u);
+        sGridScaleY = (F32)screen->getHeight() / (F32)llmax(sHeight, 1u);
         sBias = llclamp((F32)bias, 0.f, 6.f);
+        sCheapBelow = llclamp((F32)cheap_below, 0.f, 0.25f);
         sGPUDriven = gpu_driven;
 
         bind_untracked(FS_VBOIT_UNIT_WARP, GL_TEXTURE_1D, sWarp);
-        glBindImageTexture(FS_VBOIT_IMAGE_EXTINCTION, sExtinction, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-        glBindImageTexture(FS_VBOIT_IMAGE_OVERFLOW, sOverflow, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+        glBindImageTexture(FS_VBOIT_IMAGE_EXTINCTION, sExtinction.name(), 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
+        glBindImageTexture(FS_VBOIT_IMAGE_OVERFLOW, sOverflow.name(), 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
         sSplatTarget.bindTarget();
         sActive = true;
         return true;
@@ -523,9 +534,9 @@ namespace FSVBOIT
         sSplatTarget.flush();   // back to the screen
         glBindImageTexture(FS_VBOIT_IMAGE_EXTINCTION, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
         glBindImageTexture(FS_VBOIT_IMAGE_OVERFLOW, 0, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
-        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        FSGPU::barrier(FSGPU::IMAGE_WRITE, FSGPU::IMAGE_READ | FSGPU::IMAGE_WRITE);
         dispatch_integration();
-        bind_untracked(FS_VBOIT_UNIT_TRANSMITTANCE, GL_TEXTURE_3D, sTransmittance);
+        bind_untracked(FS_VBOIT_UNIT_TRANSMITTANCE, GL_TEXTURE_3D, sTransmittance.name());
     }
 
     void endAccumulation()
@@ -555,7 +566,19 @@ namespace FSVBOIT
         static LLStaticHashedString fs_vboit_depth("fs_vboit_depth");
         static LLStaticHashedString fs_vboit_sample("fs_vboit_sample");
         shader.uniform4f(fs_vboit_depth, sLogNear, sVirtualPerLog, (F32)sVirtual, (F32)sSlices);
-        shader.uniform4f(fs_vboit_sample, sInvScreenX, sInvScreenY, sBias, 0.f);
+        shader.uniform4f(fs_vboit_sample, sInvScreenX, sInvScreenY, sBias, sCheapBelow);
+        static LLStaticHashedString fs_vboit_grid_scale("fs_vboit_grid_scale");
+        shader.uniform2f(fs_vboit_grid_scale, sGridScaleX, sGridScaleY);
+    }
+
+    void deferUniforms(LLGLSLShader& shader)
+    {
+        static LLStaticHashedString fs_vboit_depth("fs_vboit_depth");
+        static LLStaticHashedString fs_vboit_sample("fs_vboit_sample");
+        shader.fsDeferUniform4f(fs_vboit_depth, sLogNear, sVirtualPerLog, (F32)sVirtual, (F32)sSlices);
+        shader.fsDeferUniform4f(fs_vboit_sample, sInvScreenX, sInvScreenY, sBias, sCheapBelow);
+        static LLStaticHashedString fs_vboit_grid_scale("fs_vboit_grid_scale");
+        shader.fsDeferUniform2f(fs_vboit_grid_scale, sGridScaleX, sGridScaleY);
     }
 
     void clearSplatPrograms()
@@ -663,7 +686,7 @@ namespace FSVBOIT
 
     void releaseTargets()
     {
-        if (sExtinction || sSplatTarget.isComplete())
+        if (sExtinction.isAllocated() || sSplatTarget.isComplete())
         {
             release_textures();
         }

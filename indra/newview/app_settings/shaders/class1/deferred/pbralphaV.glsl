@@ -68,6 +68,16 @@ out vec2 base_color_texcoord;
 out vec2 normal_texcoord;
 out vec2 metallic_roughness_texcoord;
 out vec2 emissive_texcoord;
+// <FS:Trish> Weather: the raw texture coordinates, for the snow patches (fsAvatarWeatherF.glsl)
+#ifdef FS_AVATAR_WEATHER
+out vec3 fs_av_rest_n; // the rest pose normal of a rigged or system mesh, 0 for anything else (fsAvatarWeatherF.glsl)
+out vec3 fs_av_rest_p; // with fs_av_rest_n: the rest pose position (object space), for the snow's patches
+#ifdef HAS_SKIN
+vec3 fsAvatarRestNormal(vec3 n); // objectSkinV.glsl
+#endif
+out vec2 fs_av_uv;
+#endif
+// </FS:Trish>
 
 out vec4 vertex_color;
 
@@ -98,6 +108,18 @@ void main()
     normal_texcoord = texture_transform(texcoord0, texture_normal_transform, texture_matrix0);
     metallic_roughness_texcoord = texture_transform(texcoord0, texture_metallic_roughness_transform, texture_matrix0);
     emissive_texcoord = texture_transform(texcoord0, texture_emissive_transform, texture_matrix0);
+    // <FS:Trish> Weather
+#ifdef FS_AVATAR_WEATHER
+#if defined(HAS_SKIN)
+    fs_av_rest_n = fsAvatarRestNormal(normal); // objectSkinV.glsl: 0 for vertices skinned earlier this frame
+    fs_av_rest_p = position;
+#else
+    fs_av_rest_n = vec3(0.0); // a rigid attachment: placed by its normal as drawn
+    fs_av_rest_p = vec3(0.0);
+#endif
+    fs_av_uv = texcoord0;
+#endif
+    // </FS:Trish>
 
 #ifdef HAS_SKIN
     vec3 n = skinNormal(skin, position.xyz, normal.xyz, modelview_matrix);

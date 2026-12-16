@@ -160,6 +160,7 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
         { // do atmospherics against depth buffer before rendering alpha
             FS_RECORD_BLOCK_TIME(FTM_FS_POST_HAZE); // <FS:Trish/>
             doAtmospherics();
+            FSPrecipitation::renderHaze(RenderDeferredAtmospheric); // <FS:Trish/> Weather: the haze over the opaque scene, before the blended alpha
             done_atmospherics = true;
             // <FS:Trish> FSRenderTAA: the hazed scene before the blended alpha, for the reactive mask
             FSTAA::capturePreAlpha(mRT->screen, fs_taa_main_view(*this, camera));

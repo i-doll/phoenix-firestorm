@@ -1530,6 +1530,15 @@
                 <menu_item_call.on_enable
                  function="RLV.CanOverrideEnv" />
             </menu_item_call>
+            <!-- <FS:Trish> Weather -->
+            <menu_item_call
+             label="Weather..."
+             name="fs_weather">
+                <menu_item_call.on_click
+                 function="Floater.ToggleOrBringToFront"
+                 parameter="fs_weather" />
+            </menu_item_call>
+            <!-- </FS:Trish> -->
             <menu_item_separator/>
             <menu_item_check
              label="Pause Clouds"

@@ -131,6 +131,10 @@ class ViewerManifest(LLManifest,FSViewerManifest):
                 self.path("experimental_presets")
                 # </FS:Trish>
 
+                # <FS:Trish> Weather: the rain loops and thunder clips, with their credits
+                self.path("weather_sounds")
+                # </FS:Trish>
+
                 # ... and the entire windlight directory
                 self.path("windlight")
 

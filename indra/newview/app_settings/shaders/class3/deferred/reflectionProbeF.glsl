@@ -41,6 +41,10 @@ uniform sampler2D          shCoeffs;
 
 uniform sampler2D sceneMap;
 uniform int cube_snapshot;
+// <FS:Trish> 1 when this frame has no SSR buffer (it failed to allocate): sceneMap is then the plain scene, which
+// opaque surfaces would decode as reflections (a bright wash where its alpha isn't 0). Transparent ones still trace.
+uniform int fs_ssr_none;
+// </FS:Trish>
 uniform float max_probe_lod;
 
 uniform bool transparent_surface;
@@ -1148,7 +1152,11 @@ void sampleProbesAmbientAndGloss(vec3 pos, vec3 norm, vec3 refDir, float lod, ve
             float rr = refIndex[i].w < 1 ? 4096.0*4096.0 : r * r; // see tapRefMap on automatic probes
 
             vr = sphereIntersect(pos, refDir, c, rr);
-            vi = sphereIntersect(pos, norm, c, rr);
+            // <FS:Trish> An automatic probe's 4096 m sphere puts the irradiance direction within a degree of the
+            // normal: the normal itself, without the intersection (the irradiance is low frequency SH)
+            //vi = sphereIntersect(pos, norm, c, rr);
+            vi = refIndex[i].w < 1 ? c + norm : sphereIntersect(pos, norm, c, rr);
+            // </FS:Trish>
             // <FS:Trish> As tapRefMap
             if (fs_want_legacy)
             {
@@ -1411,7 +1419,7 @@ void fsDoProbeSample(inout vec3 ambenv, inout vec3 glossenv,
     //
     //    glossenv = mix(glossenv, ssr.rgb, ssr.a);
     //}
-    if (cube_snapshot != 1)
+    if (cube_snapshot != 1 && (transparent || fs_ssr_none == 0)) // fs_ssr_none: no SSR buffer this frame
     {
         float roughness = 1.0 - glossiness;
         if (roughness < 0.7)
@@ -1611,7 +1619,7 @@ void fsSampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inou
     //    glossenv = mix(glossenv, ssr.rgb, ssr.a);
     //    legacyenv = mix(legacyenv, ssr.rgb, ssr.a);
     //}
-    if (cube_snapshot != 1)
+    if (cube_snapshot != 1 && (transparent || fs_ssr_none == 0)) // fs_ssr_none: no SSR buffer this frame
     {
         float roughness = 1.0 - glossiness;
         // GCP: the env reflection (legacyenv) is Blinn-Phong and ignores roughness: it takes the sharp SSR, and
@@ -1710,7 +1718,7 @@ void fsSampleReflectionProbesLegacyEnv(inout vec3 legacyenv, vec2 tc, vec3 pos, 
 
 #if defined(SSR)
     // GCP: the sharp SSR, as fsSampleReflectionProbesLegacy takes it for an opaque surface
-    if (cube_snapshot != 1 && envIntensity > 0.0)
+    if (cube_snapshot != 1 && envIntensity > 0.0 && fs_ssr_none == 0) // fs_ssr_none: no SSR buffer this frame
     {
         vec4 ssr_sharp = textureLod(sceneMap, tc, 0.0);
 

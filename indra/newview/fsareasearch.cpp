@@ -223,13 +223,12 @@ bool FSAreaSearch::postBuild()
 
 void FSAreaSearch::onOpen(const LLSD& key)
 {
-    // <FS:Trish> RLVa: Block Area Search usage while @areasearch is active.
+    // RLVa: Block Area Search usage while @areasearch is active.
     if (gRlvHandler.hasBehaviour(RLV_BHVR_AREASEARCH))
     {
         closeFloater();
         return;
     }
-    // </FS:Trish>
 
     if (key.isMap() && key.size() > 0)
     {
@@ -479,13 +478,12 @@ void* FSAreaSearch::createPanelOptions(void* data)
 
 void FSAreaSearch::updateRlvRestrictions(ERlvBehaviour behavior)
 {
-    // <FS:Trish> RLVa: Close Area Search immediately when @areasearch is applied.
+    // RLVa: Close Area Search immediately when @areasearch is applied.
     if (behavior == RLV_BHVR_AREASEARCH && gRlvHandler.hasBehaviour(RLV_BHVR_AREASEARCH))
     {
         closeFloater();
         return;
     }
-    // </FS:Trish>
 
     if (behavior == RLV_BHVR_SHOWNAMES)
     {
@@ -893,6 +891,11 @@ void FSAreaSearch::requestObjectProperties(const std::vector<U32>& request_list,
             select_count = 0;
             start_new_message = true;
         }
+    }
+
+    if (select && !request_list.empty())
+    {
+        sLastSelectSent = LLFrameTimer::getTotalSeconds();
     }
 
     if (!start_new_message)
@@ -1366,7 +1369,7 @@ void FSAreaSearch::matchObject(FSObjectProperties& details, LLViewerObject* obje
     }
 
     //mPanelList->getResultList()->refreshLineHeight();
-    mPanelList->getResultList()->refreshLineHeight(list_row); // <FS:Trish/> the new row only, not the whole list again
+    mPanelList->getResultList()->refreshLineHeight(list_row); // the new row only, not the whole list again
 }
 
 void FSAreaSearch::updateObjectCosts(const LLUUID& object_id, F32 object_cost, F32 link_cost, F32 physics_cost, F32 link_physics_cost)

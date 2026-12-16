@@ -42,6 +42,7 @@
 #include "llviewerjoystick.h"
 #include "llviewermediafocus.h"
 #include "fsrender/lighting/fsmirrorplanar.h" // <FS:Trish/>
+#include "fsrender/lighting/fsheroprobemanager.h" // <FS:Trish/>
 #include "fsrender/budget/fsframebudget.h" // <FS:Trish/> FSRenderFrameBudget
 
 extern bool gCubeSnapshot;
@@ -356,47 +357,8 @@ void LLHeroProbeManager::renderProbes()
             // Refresh them every HIDDEN_FACE_REFRESH frames and whenever the mirror, its orientation or the
             // cube map storage changes, so whatever off-mirror glossy fragment might sample them is never
             // more than a few frames out of date.
-            static LLCachedControl<bool> skip_hidden_faces(gSavedSettings, "FSPerfHeroProbeSkipHiddenFaces", false);
-            constexpr U32 HIDDEN_FACE_REFRESH = 16;
-            U32 hidden_mask = 0;
-            if (skip_hidden_faces)
-            {
-                hidden_mask = getHiddenFaceMask();
-                // A flat mirror only reflects what lies through it: the faces it misses, seen from the
-                // reflected eye, are never read either
-                hidden_mask |= FSMirrorPlanar::unreachedCubeFaces(mNearestHero, mMirrorPosition, LLVector3(mProbes[0]->mOrigin.getF32ptr()));
-                if (hidden_mask != mHiddenFaceMask || mNearestHero.get() != mHiddenFaceHero || mTexture.get() != mHiddenFaceTexture)
-                {
-                    mHiddenFaceMask = hidden_mask;
-                    mHiddenFaceHero = mNearestHero.get();
-                    mHiddenFaceTexture = mTexture.get();
-                    // force every face to render on its next scheduled frame
-                    for (U32 i = 0; i < 6; ++i)
-                    {
-                        mFaceRenderFrame[i] = gFrameCount - HIDDEN_FACE_REFRESH;
-                    }
-                }
-            }
-            else
-            {
-                mHiddenFaceMask = 0;
-                mHiddenFaceHero = nullptr;
-                mHiddenFaceTexture = nullptr;
-            }
-            // When the faces that are read fit in the faces per frame the update rate allows, render them
-            // all every frame: same cost, no face a frame older than the others (lag, seams)
-            if (hidden_mask && rate > 1)
-            {
-                U32 needed = 0;
-                for (U32 i = 0; i < 6; ++i)
-                {
-                    needed += (hidden_mask & (1U << i)) ? 0 : 1;
-                }
-                if (needed <= 6U / (U32)rate)
-                {
-                    rate = 1;
-                }
-            }
+            constexpr U32 HIDDEN_FACE_REFRESH = FS_HERO_HIDDEN_FACE_REFRESH;
+            const U32 hidden_mask = fsUpdateHiddenFaces(rate); // FSPerfHeroProbeSkipHiddenFaces, fsheroprobemanager.cpp
             U32 fs_rendered_mask = 0;
             bool fs_refreshed_hidden = false;
             // </FS:Trish>
@@ -442,43 +404,6 @@ void LLHeroProbeManager::renderProbes()
         mProbes[0]->autoAdjustOrigin();
     }
 }
-
-// <FS:Trish> FSPerfHeroProbeSkipHiddenFaces
-// The hero probe sits at the camera position reflected through the mirror plane, and every reflection
-// ray from the mirror surface leaves it towards the mirror side (dot(dir, mMirrorNormal) > 0).
-// A cube face whose whole frustum (including its corners) points away from the mirror side can never
-// be hit by those rays. Face order and orientation match LLViewerWindow::cubeSnapshot (+X, -X, +Y, -Y, +Z, -Z).
-U32 LLHeroProbeManager::getHiddenFaceMask() const
-{
-    // margin keeps faces whose edge only just grazes the mirror plane (seamless filtering, normal maps)
-    constexpr F32 MARGIN = 0.05f;
-
-    const F32 ax = fabsf(mMirrorNormal.mV[VX]);
-    const F32 ay = fabsf(mMirrorNormal.mV[VY]);
-    const F32 az = fabsf(mMirrorNormal.mV[VZ]);
-    const F32 sum = ax + ay + az;
-
-    // most positive dot(corner direction, normal) for each face: n.look + |n.right| + |n.up|
-    const F32 reach[6] = {
-         mMirrorNormal.mV[VX] + sum - ax,
-        -mMirrorNormal.mV[VX] + sum - ax,
-         mMirrorNormal.mV[VY] + sum - ay,
-        -mMirrorNormal.mV[VY] + sum - ay,
-         mMirrorNormal.mV[VZ] + sum - az,
-        -mMirrorNormal.mV[VZ] + sum - az
-    };
-
-    U32 mask = 0;
-    for (U32 i = 0; i < 6; ++i)
-    {
-        if (reach[i] < -MARGIN)
-        {
-            mask |= 1 << i;
-        }
-    }
-    return mask;
-}
-// </FS:Trish>
 
 // Do the reflection map update render passes.
 // For every 12 calls of this function, one complete reflection probe radiance map and irradiance map is generated

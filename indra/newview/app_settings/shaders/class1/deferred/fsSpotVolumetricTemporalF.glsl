@@ -41,6 +41,7 @@ uniform sampler2D diffuseRect;      // this frame's march: rgb light, a distance
 uniform sampler2D specularRect;     // the resolved result of the last frame, same layout
 uniform mat4 fs_vol_inv_proj;       // this frame's inverse projection
 uniform mat4 fs_vol_reproject;      // this frame's camera space to last frame's clip space
+uniform mat4 fs_vol_to_prev_view;   // this frame's camera space to last frame's camera space
 uniform float fs_vol_history;       // weight of the history, 0 when there is none
 
 const float SKY_DIST = 65000.0;
@@ -110,21 +111,54 @@ void main()
         return;
     }
 
-    vec4 hist = texture(specularRect, prev_tc);
-#ifdef FS_BICUBIC
-    // a sharp history that doesn't blur a little more every frame; the distance for the test
-    // below stays bilinear, a cubic would ring across depth steps
-    hist.rgb = fsCatmullRom(specularRect, prev_tc).rgb;
-#endif
-    if (!fsFinite4(hist))
-    {   // a bad history is no history
+    // The history holds last frame's camera's distance to its surface: compared with that camera's distance to
+    // this point, not this camera's, or walking toward a still wall threw its history away
+    float prev_dist = dist < SKY_DIST ? length((fs_vol_to_prev_view * vec4(dir * dist, 1.0)).xyz) : cur.a;
+
+    // The four history texels around the point, each tested against that distance on its own and
+    // only the matching ones blended (bilinear weights, renormalised). Filtering the distances
+    // first made a near and a far surface average to one that was never there, and history from
+    // neither was taken at full weight across a depth edge.
+    vec2 hp = prev_tc * vec2(size) - 0.5;
+    ivec2 h0 = ivec2(floor(hp));
+    vec2 f = hp - vec2(h0);
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    int matched = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        ivec2 o = ivec2(i & 1, i >> 1);
+        vec4 h = texelFetch(specularRect, clamp(h0 + o, ivec2(0), size - ivec2(1)), 0);
+        if (!fsFinite4(h))
+        {   // a bad history texel is no history
+            continue;
+        }
+        float bw = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        float rel = abs(h.a - prev_dist) / max(prev_dist, 0.1);
+        float m = 1.0 - smoothstep(0.05, 0.2, rel);
+        matched += m >= 1.0 ? 1 : 0;
+        sum += h.rgb * (bw * m);
+        wsum += bw * m;
+    }
+    if (wsum <= 1e-4)
+    {   // the history saw another surface there (disocclusion): start over
         frag_color = cur;
         return;
     }
-    // the history saw another surface there (disocclusion): start over
-    float rel = abs(hist.a - cur.a) / max(cur.a, 0.1);
-    float w = fs_vol_history * (1.0 - smoothstep(0.05, 0.2, rel));
+    vec3 hist_rgb = sum / wsum;
+#ifdef FS_BICUBIC
+    // a sharp history that doesn't blur a little more every frame, where all four texels are of
+    // this surface (a cubic across a depth step would ring and mix the surfaces again)
+    if (matched == 4)
+    {
+        vec3 sharp = fsCatmullRom(specularRect, prev_tc).rgb;
+        hist_rgb = fsFinite4(vec4(sharp, 0.0)) ? sharp : hist_rgb;
+    }
+#endif
+    // full weight where the matching texels carry the whole footprint, less where only a part
+    // of it is this surface
+    float w = fs_vol_history * wsum;
 
-    vec3 clamped = clamp(hist.rgb, lo, hi);
+    vec3 clamped = clamp(hist_rgb, lo, hi);
     frag_color = vec4(w > 0.0 ? mix(cur.rgb, clamped, w) : cur.rgb, cur.a);
 }

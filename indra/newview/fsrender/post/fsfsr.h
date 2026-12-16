@@ -63,6 +63,9 @@ namespace FSFSR
     bool jitterWanted();
     // FSR runs and its reactive mask is on: FSTAA keeps its copy of the scene before blended alpha
     bool reactiveWanted();
+    // Weather (fsprecipitation.cpp), on frames FSR runs with its reactive mask: the scene right before the falling
+    // rain or snow, so the reactive mask can count them at their own strength (a faint streak barely changes a pixel)
+    void capturePreWeather(LLRenderTarget& screen);
     void nextJitter(U32 render_width, F32& px_x, F32& px_y);
     // The length of the jitter sequence nextJitter last stepped through (8 before the first)
     U32 jitterPhases();

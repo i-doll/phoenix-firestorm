@@ -83,6 +83,8 @@ public:
     // <FS:Trish> FSExperimentalReleaseNonAdjacentRegions
     void    releaseNonAdjacentRegionExperimental();
     void    noteRegionOffered(U64 handle, bool accepted);
+    // A released region connected again: give it back its seed capability if it has none (see mFSReleasedSeeds)
+    void    fsRestoreReleasedSeed(U64 handle, const LLHost& host);
     // </FS:Trish>
     // <FS:Trish> FSPerfRegionTeardownBudgetMs: removeRegion's regions are torn down over several frames
     void    fsUpdateDyingRegions();
@@ -268,6 +270,15 @@ private:
     // <FS:Trish> FSExperimentalReleaseNonAdjacentRegions
     std::map<U64, F64> mNonAdjacentSince;   // when each connected region was first seen non-adjacent
     std::map<U64, F64> mReleasedRegions;    // regions released by the experiment, and when
+    // The seed capability each released region had, and its host. The simulator sends a region's seed (in
+    // EstablishAgentCommunication) once, when it first sets up the neighbour; reconnecting after a release gets
+    // none, and a region without capabilities never loads. Reapplied when the region is connected again.
+    struct FSReleasedSeed
+    {
+        LLHost mHost;
+        std::string mSeed;
+    };
+    std::map<U64, FSReleasedSeed> mFSReleasedSeeds;
     std::map<U64, F64> mRecentAgentRegions; // regions the agent recently left (by crossing or teleport), and when
     U64 mLastAgentRegionHandle = 0;
     F64 mLastTeleportTime = 0.0;            // last time a teleport was seen in progress

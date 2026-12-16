@@ -29,6 +29,7 @@
 #ifndef FS_GDDCOMMON_H
 #define FS_GDDCOMMON_H
 
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/gpudriven/fsgddarena.h"
 #include "llfasttimer.h"
 #include "llframetimer.h"
@@ -146,7 +147,7 @@ public:
 
 private:
     bool mOwnStorage = false;
-    GLuint mOwn = 0;            // the own buffer, given new storage at each upload outside the ring
+    FSGPUBuffer mOwn;           // the own buffer, given new storage at each upload outside the ring
     GLuint mName = 0;           // where the data is: mOwn or a ring buffer
     size_t mOffset = 0;         // of the data in mName
     size_t mCapacity = 0;

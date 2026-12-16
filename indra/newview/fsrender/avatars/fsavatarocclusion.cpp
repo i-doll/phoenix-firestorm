@@ -28,6 +28,9 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/avatars/fsavatarocclusion.h"
+#include "fsrender/core/fsgpu.h"
+
+#include "fsweather.h" // Weather: the lying snow
 
 #include "llcharacter.h"
 #include "llglheaders.h"
@@ -83,7 +86,7 @@ namespace
     constexpr U32 BLOCK_VEC4 = TOTAL_CAPSULES * 2 + FSAvatarOcclusion::MAX_AVATARS;
 
     std::vector<LLVector4> sBlock;
-    GLuint sUBO = 0;
+    FSGPUBuffer sUBO;
 
     LLVector3 to_eye(const glm::mat4& mv, const LLVector3& p)
     {
@@ -178,6 +181,13 @@ bool FSAvatarOcclusion::enabled()
     return enabled;
 }
 
+// Weather
+bool FSAvatarOcclusion::linked()
+{
+    static LLCachedControl<bool> lying_snow(gSavedSettings, "FSWeatherLyingSnow", true);
+    return enabled() || (FSWeather::instance().loaded() && lying_snow);
+}
+
 void FSAvatarOcclusion::bind(LLGLSLShader& shader)
 {
     if (!shader.mDefines.count("FS_AVATAR_OCCLUSION") || !shader.mProgramObject)
@@ -195,54 +205,49 @@ void FSAvatarOcclusion::bind(LLGLSLShader& shader)
     {
         sBlock.assign(BLOCK_VEC4, LLVector4(0.f, 0.f, 0.f, 0.f));
     }
-    if (!sUBO)
+    if (!sUBO.isAllocated())
     {
-        glGenBuffers(1, &sUBO);
-        if (!sUBO)
+        // Always backed, so the block has a buffer even in a view with no capsules
+        if (!sUBO.allocate(BLOCK_VEC4 * sizeof(LLVector4), FSGPU::BUFFER_UNIFORM | FSGPU::BUFFER_UPLOAD | FSGPU::BUFFER_COPY_DST,
+                           sBlock.data(), GL_STREAM_DRAW))
         {
             return;
         }
-        // Always backed, so the block has a buffer even in a view with no capsules
-        glBindBuffer(GL_UNIFORM_BUFFER, sUBO);
-        glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)(BLOCK_VEC4 * sizeof(LLVector4)), sBlock.data(), GL_STREAM_DRAW);
-        glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
 
     // No capsules in reflection probe captures: too rare to follow moving avatars, and their
     // ambient light would carry the darkening into the probes
     const glm::mat4 mv = get_current_modelview();
-    const U32 count = (gCubeSnapshot || strength <= 0.f) ? 0 : build(mv);
+    //const U32 count = (gCubeSnapshot || strength <= 0.f) ? 0 : build(mv);
+    // Weather: built for the lying snow too (fsAvatarCapsuleInside); the occlusion itself is
+    // at strength 0 while FSRenderAvatarOcclusion is off, so fsAvatarOcclusion gives 1 and darkens nothing
+    const bool occlusion = enabled() && strength > 0.f;
+    const bool snow = FSWeather::instance().snowLying() && FSWeather::instance().lyingSnow();
+    const U32 count = (gCubeSnapshot || !(occlusion || snow)) ? 0 : build(mv);
     if (count > 0)
     {
         // Only the slots in use: the shader reads no further
-        glBindBuffer(GL_UNIFORM_BUFFER, sUBO);
         const U32 caps = count * CAPSULES_PER_AVATAR;
-        glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)(caps * sizeof(LLVector4)), sBlock.data());
-        glBufferSubData(GL_UNIFORM_BUFFER, (GLintptr)(TOTAL_CAPSULES * sizeof(LLVector4)),
-                        (GLsizeiptr)(caps * sizeof(LLVector4)), sBlock.data() + TOTAL_CAPSULES);
-        glBufferSubData(GL_UNIFORM_BUFFER, (GLintptr)(TOTAL_CAPSULES * 2 * sizeof(LLVector4)),
-                        (GLsizeiptr)(count * sizeof(LLVector4)), sBlock.data() + TOTAL_CAPSULES * 2);
-        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        sUBO.upload(0, caps * sizeof(LLVector4), sBlock.data());
+        sUBO.upload(TOTAL_CAPSULES * sizeof(LLVector4), caps * sizeof(LLVector4), sBlock.data() + TOTAL_CAPSULES);
+        sUBO.upload(TOTAL_CAPSULES * 2 * sizeof(LLVector4), count * sizeof(LLVector4), sBlock.data() + TOTAL_CAPSULES * 2);
     }
 
     // The block's binding point (UBO_BINDING) is set once per link and per load from the binary
     // cache, in LLGLSLShader::mapUniforms: looking its index up here at every bind made the main
     // thread wait for the render thread every frame
-    glBindBufferBase(GL_UNIFORM_BUFFER, UBO_BINDING, sUBO);
+    glBindBufferBase(GL_UNIFORM_BUFFER, UBO_BINDING, sUBO.name());
 
     // The open sky's direction in eye space, for the soft shadow it casts past the avatars
     const glm::vec4 up = mv * glm::vec4(0.f, 0.f, 1.f, 0.f);
-    shader.uniform4f(s_params, (F32)count, llclamp((F32)strength, 0.f, 1.f), llclamp((F32)shadow, 0.f, 1.f), 0.f);
+    //shader.uniform4f(s_params, (F32)count, llclamp((F32)strength, 0.f, 1.f), llclamp((F32)shadow, 0.f, 1.f), 0.f);
+    shader.uniform4f(s_params, (F32)count, occlusion ? llclamp((F32)strength, 0.f, 1.f) : 0.f, llclamp((F32)shadow, 0.f, 1.f), 0.f); // Weather
     shader.uniform3f(s_sky, up.x, up.y, up.z);
 }
 
 void FSAvatarOcclusion::release()
 {
-    if (sUBO)
-    {
-        glDeleteBuffers(1, &sUBO);
-        sUBO = 0;
-    }
+    sUBO.release();
     sBlock.clear();
     sBlock.shrink_to_fit();
 }

@@ -66,10 +66,6 @@ class LLTexUnit
     friend class LLRender;
 public:
     static U32 sWhiteTexture;
-    // <FS:Trish> FSPerfDSATextureBinds (GL 4.5 only): bindFast binds with glBindTextureUnit, which needs no
-    // glActiveTexture first
-    static bool sFSDSABinds;
-    // </FS:Trish>
 
     typedef enum
     {
@@ -223,26 +219,6 @@ public:
     // MUST already be active and bound
     void setTextureFilteringOptionFast(LLTexUnit::eTextureFilterOptions option, eTextureType tex_type);
 
-    // <FS:Trish> Filter state cache for render target textures (per GL thread).
-    // Registered texture names get their filtering state recorded whenever it is set through
-    // LLTexUnit, so LLRenderTarget::bindTexture can skip redundant glTexParameter calls.
-    static void registerFilterCacheTexture(U32 tex);
-    static void unregisterFilterCacheTexture(U32 tex);
-    // True when setTextureFilteringOption(option) on this unit would not change any GL state
-    bool isFilteringOptionCached(eTextureFilterOptions option) const;
-
-    // Forget what bindFast last bound on this unit, so its next call really binds.
-    // Must be called by anything that binds a texture on this unit without going through
-    // LLTexUnit, or that deletes a texture which may be bound.
-    void invalidateFastBind() { mFastBoundTex = 0; }
-
-    // True when enable(type) would change nothing: the unit already has this texture type and
-    // the GL state is known. LLGLSLShader::enableTexture then leaves the active unit alone while
-    // LLGLSLShader::sFSLazyTextureEnable is set, and the bind that follows activates the unit
-    // only if it really binds something.
-    bool isEnabledAs(eTextureType type) const;
-    // </FS:Trish>
-
     static U32 getInternalType(eTextureType type);
 
     U32 getCurrTexture(void) { return mCurrTexture; }
@@ -251,13 +227,6 @@ public:
 
     void setHasMipMaps(bool hasMips) { mHasMipMaps = hasMips; }
 
-    // <FS:Trish> Vulkanstorm 0df59c8a39: GL 3.3 sampler objects: bind a sampler object to this unit, where it
-    // overrides the bound texture's own filtering, wrap and compare state; 0 restores the
-    // texture's state. Whoever binds a sampler must bind 0 again after its pass.
-    void bindSampler(U32 sampler);
-    U32 getCurrSampler() const { return mCurrSampler; }
-    // </FS:Trish>
-
 protected:
     friend class LLRender;
 
@@ -265,13 +234,9 @@ protected:
     U32                 mCurrTexture;
     eTextureType        mCurrTexType;
     bool                mHasMipMaps;
-    U32                 mCurrSampler = 0; // <FS:Trish/> Vulkanstorm 0df59c8a39: sampler object bound to this unit
-    // <FS:Trish> texture name and target bindFast last bound on this unit (0 = unknown)
-    U32                 mFastBoundTex = 0;
-    eTextureType        mFastBoundType = TT_NONE;
-    // </FS:Trish>
 
     void debugTextureUnit(void);
+    #include "fstexunitmembers.h" // <FS:Trish/> the fork's LLTexUnit members, inside the class
 };
 
 class LLLightState
@@ -419,12 +384,6 @@ public:
     void resetVertexBuffer();
     void shutdown();
 
-    // <FS:Trish> Vulkanstorm 0df59c8a39: sampler object (GL 3.3) that reads a depth texture as plain depth: compare
-    // mode off, nearest filtering, clamp to edge, whatever the texture's own state. Created on
-    // first use; 0 below GL 3.3.
-    U32 getDepthFetchSampler();
-    // </FS:Trish>
-
     // Refreshes renderer state to the cached values
     // Needed when the render context has changed and invalidated the current state
     void refreshState(void);
@@ -501,24 +460,16 @@ public:
 
     // applies blend func to both color and alpha
     void blendFunc(eBlendFactor sfactor, eBlendFactor dfactor);
-    // <FS:Trish> FSRenderUICap: while on, the two factor blendFunc blends alpha as coverage
-    // (one, one minus source alpha), so a UI drawn into a cleared buffer comes out premultiplied
-    // and composites over the scene exactly as drawing it there directly would
-    void fsSetPremultipliedAlpha(bool on);
-    bool mFSPremultipliedAlpha = false;
-    // </FS:Trish>
     // applies separate blend functions to color and alpha
     void blendFunc(eBlendFactor color_sfactor, eBlendFactor color_dfactor,
                eBlendFactor alpha_sfactor, eBlendFactor alpha_dfactor);
 
     LLLightState* getLight(U32 index);
-    U32 getLightHash() const { return mLightHash; } // <FS:Trish/> changes whenever a light's state does
     void setAmbientLightColor(const LLColor4& color);
 
     void setLineWidth(F32 width);
 
     LLTexUnit* getTexUnit(U32 index);
-    void invalidateFastBinds(); // <FS:Trish/> see LLTexUnit::invalidateFastBind
 
     U32 getCurrentTexUnitIndex(void) const { return mCurrTextureUnitIndex; }
 
@@ -544,15 +495,6 @@ public:
     static LLVector2 sUIGLScaleFactor;
     static bool sClassicMode; // classic sky mode active
 
-    // <FS:Trish> Alchemy PBR port (af229ee18e3)
-    // The GBuffer normal attachment is GL_RGBA16 when the deferred targets are HDR and
-    // GL_RGB10_A2 when they are not, which changes how many bits its blue channel has to spend
-    // on the packed geometric normal -- 16 versus 10. Latched by addDeferredAttachments from the
-    // same decision that picks the format, because llrender cannot read settings and a shader
-    // compiled against the wrong assumption unpacks noise.
-    static bool sGBufferNormHDR;
-    // </FS:Trish>
-
 private:
     friend class LLLightState;
 
@@ -575,7 +517,6 @@ private:
     U32             mCurrTextureUnitIndex;
     bool            mCurrColorMask[4];
     F32             mLineWidth = 1.f;
-    U32             mDepthFetchSampler = 0; // <FS:Trish/> Vulkanstorm 0df59c8a39: see getDepthFetchSampler()
 
     LLPointer<LLVertexBuffer>   mBuffer;
     LLStrider<LLVector4a>       mVerticesp;
@@ -601,6 +542,7 @@ private:
 
     std::unordered_map<U64, LLVBCache> mVBCache;
     std::list<LLVertexBufferData>* mBufferDataList = nullptr;
+    #include "fsrendermembers.h" // <FS:Trish/> the fork's LLRender members, inside the class
 };
 
 extern F32 gGLModelView[16];

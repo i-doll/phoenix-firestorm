@@ -125,23 +125,17 @@ void FSPointLightBatch::flush(LLCamera* camera)
         {
             mBoxVB = create_box_vb();
         }
-        if (!mUBO)
-        {
-            glGenBuffers(1, &mUBO);
-        }
 
-        if (mBoxVB.notNull() && mUBO)
+        // One upload for every light this frame, padded to whole 16 KB chunks so each
+        // bound range backs the shader's full uniform block. A uniform block the CPU fills each frame.
+        const U32 chunks = (count + FS_LIGHTS_PER_DRAW - 1) / FS_LIGHTS_PER_DRAW;
+        mData.resize((size_t)chunks * FS_LIGHTS_PER_DRAW * FS_VEC4_PER_LIGHT, LLVector4(0.f, 0.f, 0.f, 0.f));
+
+        if (mBoxVB.notNull() &&
+            mUBO.allocate((size_t)chunks * FS_CHUNK_BYTES, FSGPU::BUFFER_UNIFORM | FSGPU::BUFFER_UPLOAD, mData.data(),
+                          GL_STREAM_DRAW))
         {
             LL_PROFILE_GPU_ZONE("batched local lights");
-
-            // One upload for every light this frame, padded to whole 16 KB chunks so each
-            // bound range backs the shader's full uniform block.
-            const U32 chunks = (count + FS_LIGHTS_PER_DRAW - 1) / FS_LIGHTS_PER_DRAW;
-            mData.resize((size_t)chunks * FS_LIGHTS_PER_DRAW * FS_VEC4_PER_LIGHT, LLVector4(0.f, 0.f, 0.f, 0.f));
-
-            glBindBuffer(GL_UNIFORM_BUFFER, mUBO);
-            glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)chunks * FS_CHUNK_BYTES, mData.data(), GL_STREAM_DRAW);
-            glBindBuffer(GL_UNIFORM_BUFFER, 0);
             gl_calls += 3;
 
             LLGLSLShader& shader = gFSBatchedPointLightProgram;
@@ -149,6 +143,8 @@ void FSPointLightBatch::flush(LLCamera* camera)
             LLGLDisable cull(GL_CULL_FACE);
 
             gPipeline.bindDeferredShader(shader);
+
+            fs_bind_light_snow(shader); // Weather: the rain and the lying cover, the weather pass's layer
 
             // Per frame, not per light (the stock loop sets it for every light).
             static LLStaticHashedString s_camera_origin("fs_camera_origin");
@@ -163,7 +159,7 @@ void FSPointLightBatch::flush(LLCamera* camera)
             for (U32 chunk = 0; chunk < chunks; ++chunk)
             {
                 const U32 in_chunk = llmin(count - chunk * FS_LIGHTS_PER_DRAW, FS_LIGHTS_PER_DRAW);
-                glBindBufferRange(GL_UNIFORM_BUFFER, FS_UBO_BINDING, mUBO, (GLintptr)chunk * FS_CHUNK_BYTES, FS_CHUNK_BYTES);
+                glBindBufferRange(GL_UNIFORM_BUFFER, FS_UBO_BINDING, mUBO.name(), (GLintptr)chunk * FS_CHUNK_BYTES, FS_CHUNK_BYTES);
                 glDrawArraysInstanced(GL_TRIANGLES, 0, 36, in_chunk);
                 gl_calls += 2;
                 ++draws;
@@ -218,11 +214,7 @@ void FSPointLightBatch::setupProgram(LLGLSLShader& shader)
 void FSPointLightBatch::release()
 {
     mBoxVB = nullptr;
-    if (mUBO)
-    {
-        glDeleteBuffers(1, &mUBO);
-        mUBO = 0;
-    }
+    mUBO.release();
     mData.clear();
     mData.shrink_to_fit();
     mUBOAlignment = -1;

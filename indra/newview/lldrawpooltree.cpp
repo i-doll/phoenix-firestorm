@@ -28,6 +28,8 @@
 
 #include "lldrawpooltree.h"
 
+#include "fsshelter.h" // <FS:Trish/> Weather
+
 #include "lldrawable.h"
 #include "llface.h"
 #include "llsky.h"
@@ -123,6 +125,7 @@ void LLDrawPoolTree::beginShadowPass(S32 pass)
     gDeferredTreeShadowProgram.bind();
     gDeferredTreeShadowProgram.uniform1i(LLShaderMgr::SUN_UP_FACTOR, environment.getIsSunUp() ? 1 : 0);
     gDeferredTreeShadowProgram.setMinimumAlpha(0.5f);
+    FSShelterMap::instance().porous(LLPipeline::sShelterRender); // <FS:Trish/> Weather: a tree is porous in the shelter map
 }
 
 void LLDrawPoolTree::renderShadow(S32 pass)
@@ -143,6 +146,7 @@ void LLDrawPoolTree::endShadowPass(S32 pass)
     // </FS:PP>
 
     gDeferredTreeShadowProgram.unbind();
+    FSShelterMap::instance().porous(false); // <FS:Trish/> Weather
 }
 
 bool LLDrawPoolTree::verify() const

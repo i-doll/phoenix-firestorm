@@ -47,14 +47,15 @@ class LLVector3;
 //    of the view and draws their light space rectangles into a 64x64 grid over the slice, each cell
 //    keeping the depth of the receiver furthest from the light. The rectangles are widened by the reach
 //    of the shadow filters (as the near cascade cull footprint in generateSunShadow is) and by a cell;
-//  - culls (from LLOctreeCullShadow::processGroup and the parallel cascade cull jobs) drops a static
+//  - culls (from LLOctreeCullShadow::processGroup, the parallel cascade cull jobs, and with the shared
+//    union cull (RenderShadowCullMode 1) each cascade's bucketing of it) drops a static
 //    object group whose light space box covers no cell with a receiver beyond the group's side nearest
 //    the light: nothing it can shadow is in view.
 //
 // Only static object partitions are tested (volumes, trees and grass in the region octrees); terrain,
 // avatars, animesh, attachments and moving objects always cast. The mask is only used for the main
 // view's sun cascades and never where a map outlives the view it was culled for: not for reflection
-// probes, snapshots, the avatar only passes, the shared union cull (RenderShadowCullMode 1), nor for
+// probes, snapshots and the avatar only passes, nor for
 // the far cascades while the static far shadow cache or the far cascade throttle can keep their maps.
 // Nor while sun rays, underwater rays or volumetric fog march the shadow maps through the air, or
 // while GLTF scenes are drawn (they aren't in the octree).

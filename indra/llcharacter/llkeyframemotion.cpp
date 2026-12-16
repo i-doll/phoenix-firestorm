@@ -42,6 +42,7 @@
 #include "m3math.h"
 #include "message.h"
 #include "llfilesystem.h"
+#include "fsdiskthread.h" // <FS:Trish/> FSPerfDiskThread
 
 //-----------------------------------------------------------------------------
 // Static Definitions
@@ -686,6 +687,7 @@ bool LLKeyframeMotion::onActivate()
     }
 
     mLastLoopedTime = 0.f;
+    mPlaybackTail = false; // <FS:AR/> [FIRE-33029] Animation preview playback controls
 
     return true;
 }
@@ -710,7 +712,10 @@ bool LLKeyframeMotion::onUpdate(F32 time, U8* joint_mask)
         {
             mLastLoopedTime = llmin(mJointMotionList->mDuration, mLastLoopedTime + time - mLastUpdateTime);
         }
-        else if (time > mJointMotionList->mLoopOutPoint)
+        // <FS:AR> [FIRE-33029] Animation preview playback controls
+        //else if (time > mJointMotionList->mLoopOutPoint)
+        else if (time > mJointMotionList->mLoopOutPoint && !mPlaybackTail)
+        // </FS:AR> [FIRE-33029]
         {
             if ((mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint) == 0.f)
             {
@@ -829,6 +834,14 @@ void LLKeyframeMotion::setStopTime(F32 time)
         }
         mStopTimestamp = llmax(time,
             (time - loop_fraction_time) + (mJointMotionList->mDuration - mJointMotionList->mLoopInPoint) - getEaseOutDuration());
+
+        // <FS:AR> [FIRE-33029] Animation preview playback controls
+        // stopped while showing the part after loop out, so there is no loop cycle left to finish
+        if (mLastLoopedTime > mJointMotionList->mLoopOutPoint)
+        {
+            mStopTimestamp = llmax(time, mActivationTimestamp + mJointMotionList->mDuration - getEaseOutDuration());
+        }
+        // </FS:AR> [FIRE-33029]
     }
 }
 
@@ -2456,6 +2469,35 @@ void LLKeyframeMotion::onLoadComplete(const LLUUID& asset_uuid,
                 // asset already loaded
                 return;
             }
+            // <FS:Trish> FSPerfDiskThread: the file is opened and read on the disk thread (each call through the
+            // file system filters can block for most of a second on a busy disk), parsed back here
+            if (sFSDeferCacheRead)
+            {
+                LLUUID char_id = character->getID();
+                auto data = std::make_shared<std::vector<U8>>();
+                if (FSDiskThread::post(
+                        [data, asset_uuid, type]()
+                        {
+                            LLFileSystem file(asset_uuid, type, LLFileSystem::READ);
+                            S32 size = file.getSize();
+                            if (size > 0)
+                            {
+                                data->resize(size);
+                                if (!file.read(data->data(), size))   /*Flawfinder: ignore*/
+                                {
+                                    data->clear();
+                                }
+                            }
+                        },
+                        [data, asset_uuid, char_id]()
+                        {
+                            fsOnCacheRead(char_id, asset_uuid, *data);
+                        }))
+                {
+                    return; // still ASSET_FETCHED, onInitialize holds until then
+                }
+            }
+            // </FS:Trish>
             LLFileSystem file(asset_uuid, type, LLFileSystem::READ);
             S32 size = file.getSize();
 
@@ -2520,6 +2562,45 @@ void LLKeyframeMotion::onLoadComplete(const LLUUID& asset_uuid,
         LL_WARNS() << "No existing motion for asset data. UUID: " << asset_uuid << LL_ENDL;
     }
 }
+
+// <FS:Trish> FSPerfDiskThread: onLoadComplete's file read on the disk thread, parsed here (main thread)
+void LLKeyframeMotion::fsOnCacheRead(const LLUUID& char_id, const LLUUID& asset_uuid, std::vector<U8>& data)
+{
+    auto char_iter = std::find_if(LLCharacter::sInstances.begin(), LLCharacter::sInstances.end(), [&](LLCharacter* c)
+        {
+            return c->getID() == char_id;
+        });
+    if (char_iter == LLCharacter::sInstances.end())
+    {
+        return;
+    }
+    LLKeyframeMotion* motionp = dynamic_cast<LLKeyframeMotion*>((*char_iter)->findMotion(asset_uuid));
+    if (!motionp || motionp->mAssetStatus == ASSET_LOADED)
+    {
+        return;
+    }
+
+    LL_DEBUGS("Animation") << "Loading keyframe data for: " << motionp->getName() << ":" << motionp->getID() << " (" << data.size() << " bytes)" << LL_ENDL;
+    try
+    {
+        LLDataPackerBinaryBuffer dp(data.data(), (S32)data.size());
+        if (!data.empty() && motionp->deserialize(dp, asset_uuid))
+        {
+            motionp->mAssetStatus = ASSET_LOADED;
+        }
+        else
+        {
+            LL_WARNS() << "Failed to decode asset for animation " << motionp->getName() << ":" << motionp->getID() << LL_ENDL;
+            motionp->mAssetStatus = ASSET_FETCH_FAILED;
+        }
+    }
+    catch (const std::exception& ex)
+    {
+        LL_WARNS() << "Failed to decode asset for animation " << motionp->getName() << ":" << motionp->getID() << " error: " << ex.what() << LL_ENDL;
+        motionp->mAssetStatus = ASSET_FETCH_FAILED;
+    }
+}
+// </FS:Trish>
 
 //--------------------------------------------------------------------
 // LLKeyframeDataCache::dumpDiagInfo()

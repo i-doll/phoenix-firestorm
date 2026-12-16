@@ -58,6 +58,25 @@ namespace FSSkinOnce
 // of the stock programs' fs_skin_exclude uniform; objectSkinV.glsl masks it off the offset. Offsets are in vec4s,
 // far below 2^31.
 constexpr U32 FS_GDD_SKIN_EXCLUDE_BIT = 0x80000000u;
+// Weather: bits 24-29 of the same word hold the drawn avatar's weather slot (FSAvatarWeather::slot, 0 for
+// none: world, HUD), for avatar batches rigged or not; the GPU-driven vertex shaders pass it on as fs_av_slot_v. So
+// palette offsets must stay below 2^24 vec4s (place and the builders check). Bit 30 is set for a face draw
+// (LLDrawInfo::mFSWeatherFace) of an avatar with a slot, which the vertex shaders pass on as 64 in fs_av_slot_v, as
+// LLRenderPass::fsApplyAvatarWeather does in the fs_av_slot uniform: no snow there (fsAvatarWeatherF.glsl).
+constexpr U32 FS_GDD_WEATHER_SLOT_SHIFT = 24;
+constexpr U32 FS_GDD_WEATHER_SLOT_MASK = 0x3Fu;
+constexpr U32 FS_GDD_WEATHER_FACE_BIT = 0x40000000u;
+constexpr U32 FS_GDD_PALETTE_OFFSET_MASK = 0x00FFFFFFu;
+// What a palette offset written into the word keeps of it
+constexpr U32 FS_GDD_SKIN_KEPT_BITS = FS_GDD_SKIN_EXCLUDE_BIT | FS_GDD_WEATHER_FACE_BIT | (FS_GDD_WEATHER_SLOT_MASK << FS_GDD_WEATHER_SLOT_SHIFT);
+static_assert((FS_GDD_WEATHER_FACE_BIT & (FS_GDD_SKIN_EXCLUDE_BIT | (FS_GDD_WEATHER_SLOT_MASK << FS_GDD_WEATHER_SLOT_SHIFT))) == 0,
+              "the face bit must not overlap the skin exclude or slot bits");
+static_assert((FS_GDD_SKIN_KEPT_BITS & FS_GDD_PALETTE_OFFSET_MASK) == 0, "the kept bits must not overlap the palette offset");
+// The slot bits of a batch's record (FSAvatarWeather::slot of its LLDrawInfo::mFSWeatherAvatar, and the face bit)
+U32 fsGDDWeatherSlotBits(const LLDrawInfo& params);
+// Mixed into a kept pass's input hash (FSPerfGPUDrivenBuildCache): its records' slots hold only while no slot changed
+// (FSAvatarWeather::slotGeneration) and outside impostor drawing (where every slot is 0)
+U64 fsGDDWeatherCacheSalt();
 
 namespace FSSkinPaletteBuffer
 {

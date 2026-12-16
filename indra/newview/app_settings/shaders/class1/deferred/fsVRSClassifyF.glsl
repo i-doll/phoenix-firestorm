@@ -28,11 +28,13 @@
 // just rendered and decides how coarsely each axis of the tile may be shaded next frame:
 // level 0 = every pixel, 1 = every 2 pixels, 2 = every 4 pixels.
 //
-// The error estimate uses luminance differences between pixels 2 apart (4 apart for level 2).
-// Those differences come out the same whether the frame they are measured on was shaded at 1x1
-// or coarser, as coarse fragments are aligned to 2x2 / 4x4 pixel blocks; so a tile that went
-// coarse doesn't flip back and forth. On a linear ramp of g per pixel, e2 and e4 below are both
-// g. A strong luminance step anywhere in the tile keeps it at 1x1.
+// The error estimate uses luminance differences between pixels 2 apart, and 1 apart where that is
+// larger (alternating 1 pixel detail is the same 2 pixels apart). The 2 pixel differences come out
+// the same whether the frame they are measured on was shaded at 1x1 or coarser, as coarse fragments
+// are aligned to 2x2 pixel blocks, and a coarse frame's 1 pixel differences are never larger than
+// them; so a tile that went coarse doesn't flip back and forth. On a linear ramp of g per pixel, e2
+// below is g. A strong luminance step anywhere in the tile keeps it at 1x1. Level 2 is decided by
+// depth of field alone.
 //
 // Output, RGBA8: r = x level / 255, g = y level / 255.
 
@@ -82,15 +84,16 @@ void main()
     // Depth: how defocused is the tile's sharpest pixel. Sky tiles get no special case: the
     // sky and its clouds are drawn in the G-buffer pass, and distant clouds are faint enough
     // that a looser threshold or 4x4 shading turns them blocky.
-    float min_coc = 1.0e10;
-    for (int y = 0; y < fs_vrs_tile.y; ++y)
+    float min_coc = 0.0;
+    if (fs_vrs_dof != 0)
     {
-        for (int x = 0; x < fs_vrs_tile.x; ++x)
+        min_coc = 1.0e10;
+        for (int y = 0; y < fs_vrs_tile.y; ++y)
         {
-            ivec2 p = min(origin + ivec2(x, y), last);
-            float d = texelFetch(depthMap, p, 0).r;
-            if (fs_vrs_dof != 0)
+            for (int x = 0; x < fs_vrs_tile.x; ++x)
             {
+                ivec2 p = min(origin + ivec2(x, y), last);
+                float d = texelFetch(depthMap, p, 0).r;
 #ifdef REVERSE_Z
                 bool sky = d <= 0.0;
 #else
@@ -100,43 +103,46 @@ void main()
             }
         }
     }
-    if (fs_vrs_dof == 0)
+
+    // Level 2 is only for strongly defocused tiles, and such a tile takes it whatever its detail; depth of field
+    // blurring 2 pixels or more takes level 1 at least, all there is where 4 pixel rates are not available.
+    // Neither needs the colour read below.
+    if (fs_vrs_max_level >= 2 && min_coc >= 4.0)
     {
-        min_coc = 0.0;
+        frag_color = vec4(vec2(2.0) / 255.0, 0.0, 1.0);
+        return;
+    }
+    if (fs_vrs_max_level <= 1 && min_coc >= 2.0)
+    {
+        frag_color = vec4(vec2(1.0) / 255.0, 0.0, 1.0);
+        return;
     }
 
-    // Level 2 is only for strongly defocused tiles
-    bool quarter = fs_vrs_max_level >= 2 && min_coc >= 4.0;
-
+    // The error of shading every other pixel: the difference across 2 pixels, and across 1 too. Alternating
+    // 1 pixel detail (stripes, a fence, a checkerboard) is the same 2 pixels apart and passed as flat.
     float sx2 = 0.0;
     float sy2 = 0.0;
-    float qx2 = 0.0;
-    float qy2 = 0.0;
     float step_max = 0.0;
     for (int y = 0; y < fs_vrs_tile.y; ++y)
     {
+        float c_prev = lum(origin + ivec2(-1, y));
         for (int x = 0; x < fs_vrs_tile.x; ++x)
         {
             ivec2 p = origin + ivec2(x, y);
             float c = lum(p);
             float dx = lum(p + ivec2(2, 0)) - c;
             float dy = lum(p + ivec2(0, 2)) - c;
-            sx2 += dx * dx;
-            sy2 += dy * dy;
-            step_max = max(step_max, max(abs(dx), abs(dy)));
-            if (quarter)
-            {
-                float qx = lum(p + ivec2(4, 0)) - c;
-                float qy = lum(p + ivec2(0, 4)) - c;
-                qx2 += qx * qx;
-                qy2 += qy * qy;
-            }
+            float d1x = c - c_prev;     // the last pixel's value, read on its own turn
+            float d1y = lum(p + ivec2(0, 1)) - c;
+            c_prev = c;
+            sx2 += max(dx * dx, d1x * d1x);
+            sy2 += max(dy * dy, d1y * d1y);
+            step_max = max(step_max, max(max(abs(dx), abs(dy)), max(abs(d1x), abs(d1y))));
         }
     }
 
     float n = float(fs_vrs_tile.x * fs_vrs_tile.y);
     vec2 e2 = 0.5 * sqrt(vec2(sx2, sy2) / n);
-    vec2 e4 = 0.25 * sqrt(vec2(qx2, qy2) / n);
 
     float t = fs_vrs_threshold;
     vec2 centre = (vec2(origin) + 0.5 * vec2(fs_vrs_tile)) / vec2(fs_vrs_src_size) * 2.0 - 1.0;
@@ -150,22 +156,11 @@ void main()
     {
         level.x = e2.x < t ? 1 : 0;
         level.y = e2.y < t ? 1 : 0;
-        if (quarter)
-        {
-            // coarse shading at 4 pixels errs about twice as much as at 2
-            level.x = (level.x == 1 && 2.0 * e4.x < t) ? 2 : level.x;
-            level.y = (level.y == 1 && 2.0 * e4.y < t) ? 2 : level.y;
-        }
     }
-
     // Depth of field blurs these pixels anyway
     if (min_coc >= 2.0)
     {
         level = max(level, ivec2(1));
-    }
-    if (quarter)
-    {
-        level = ivec2(2);
     }
 
     level = min(level, ivec2(fs_vrs_max_level));

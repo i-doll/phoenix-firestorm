@@ -173,6 +173,23 @@ public:
         return (mJointMotionList) ? mJointMotionList->mLoopOutPoint : 0.f;
     }
 
+    // <FS:AR> [FIRE-33029] Animation preview playback controls
+    F32 getPlaybackStart() {
+        return (mJointMotionList && mJointMotionList->mLoop) ? llclamp(mJointMotionList->mLoopInPoint, 0.f, getPlaybackEnd()) : 0.f;
+    }
+
+    F32 getPlaybackEnd() {
+        if (!mJointMotionList) return 0.f;
+        F32 duration = mJointMotionList->mDuration;
+        F32 loop_out = mJointMotionList->mLoopOutPoint;
+        return (mJointMotionList->mLoop && loop_out > 0.f) ? llmin(loop_out, duration) : duration;
+    }
+    // </FS:AR> [FIRE-33029]
+
+    // <FS:AR> [FIRE-33029] Animation preview playback controls
+    void setPlaybackTail(bool tail) { mPlaybackTail = tail; }
+    // </FS:AR> [FIRE-33029]
+
     void setLoopIn(F32 in_point);
 
     void setLoopOut(F32 out_point);
@@ -202,6 +219,9 @@ public:
     // <FS:Trish> FSPerfDiskThread: don't read a cached animation on the main thread in onInitialize,
     // go through the asset storage (whose cache lookup runs on the disk thread) as for a download
     static bool sFSDeferCacheRead;
+    // onLoadComplete reads the downloaded or cached file on the disk thread too; this parses what it read,
+    // on the main thread, if the character and the motion are still there
+    static void fsOnCacheRead(const LLUUID& char_id, const LLUUID& asset_uuid, std::vector<U8>& data);
     // </FS:Trish>
 
 protected:
@@ -439,6 +459,7 @@ protected:
     U32                             mLastSkeletonSerialNum;
     F32                             mLastUpdateTime;
     F32                             mLastLoopedTime;
+    bool                            mPlaybackTail = false; // <FS:AR/> [FIRE-33029] Animation preview playback controls
     AssetStatus                     mAssetStatus;
     U32                             mFetchRetries = 0; // <FS:Trish/> Download retries after a failed fetch
 

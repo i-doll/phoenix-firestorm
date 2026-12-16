@@ -53,6 +53,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/environment/fsaerialperspective.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/core/fsdrawutil.h" // render-architecture: fsDrawScreenTriangle
 #include "fsrender/core/fsframedata.h" // render-architecture: FSFrameData::isScenePass
 #include "fsrender/core/fsrenderlifecycle.h"
@@ -78,7 +79,7 @@ namespace
     constexpr GLuint FS_AP_UNIT_VOLUME = 45;        // fsAerialPerspectiveF.glsl layout binding
     constexpr F32 FS_AP_GLOW_STEP_SHARE = 10.f;     // the glow's threshold per radian of texel step (see above)
 
-    GLuint sVolume = 0;
+    FSGPUTexture sVolume;
     U32 sColumns = 0;
     U32 sRows = 0;
     U32 sSlices = 0;
@@ -108,11 +109,7 @@ namespace
 
     void release_textures()
     {
-        if (sVolume)
-        {
-            glDeleteTextures(1, &sVolume);
-        }
-        sVolume = 0;
+        sVolume.release();
         sColumns = sRows = sSlices = 0;
         sBuiltFrame = U32_MAX;
         sTarget.release();
@@ -128,28 +125,24 @@ namespace
 
     bool ensure_textures(U32 columns, U32 rows, U32 slices)
     {
-        if (sVolume && columns == sColumns && rows == sRows && slices == sSlices && sTarget.isComplete())
+        if (sVolume.isAllocated() && columns == sColumns && rows == sRows && slices == sSlices && sTarget.isComplete())
         {
             return true;
         }
         release_textures();
 
-        glGenTextures(1, &sVolume);
-        if (!sVolume)
+        // stored by the bake, sampled where the lookup is read
+        FSGPUTextureDesc desc;
+        desc.mTarget = GL_TEXTURE_3D;
+        desc.mWidth = columns;
+        desc.mHeight = rows;
+        desc.mDepth = slices;
+        desc.mFormat = GL_RGBA16F;
+        desc.mUsage = FSGPU::TEXTURE_STORAGE | FSGPU::TEXTURE_SAMPLED;
+        if (!sVolume.allocate(desc))
         {
             return false;
         }
-        // set up on a unit LLRender doesn't track, its own active unit put back after
-        glActiveTexture(GL_TEXTURE0 + FS_AP_UNIT_VOLUME);
-        glBindTexture(GL_TEXTURE_3D, sVolume);
-        glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA16F, (GLsizei)columns, (GLsizei)rows, (GLsizei)slices);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_3D, 0);
-        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
 
         if (!sTarget.allocate(columns, rows, GL_R8))
         {
@@ -184,7 +177,7 @@ namespace FSAerialPerspective
 
         if (!lut_define() || !wanted())
         {
-            if (sVolume)
+            if (sVolume.isAllocated())
             {
                 bind_untracked(FS_AP_UNIT_VOLUME, GL_TEXTURE_3D, 0);
                 release_textures();
@@ -268,7 +261,7 @@ namespace FSAerialPerspective
         LLGLSLShader& shader = gFSAerialPerspectiveBakeProgram;
         // not on a sampler unit while it is written (the bake program links the lookup's sampler too)
         bind_untracked(FS_AP_UNIT_VOLUME, GL_TEXTURE_3D, 0);
-        glBindImageTexture(FS_AP_IMAGE_OUT, sVolume, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glBindImageTexture(FS_AP_IMAGE_OUT, sVolume.name(), 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         sTarget.bindTarget();
         {
             LLGLDisable blend(GL_BLEND);
@@ -293,8 +286,8 @@ namespace FSAerialPerspective
         }
         sTarget.flush();    // back to the screen
         glBindImageTexture(FS_AP_IMAGE_OUT, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
-        bind_untracked(FS_AP_UNIT_VOLUME, GL_TEXTURE_3D, sVolume);
+        FSGPU::barrier(FSGPU::IMAGE_WRITE, FSGPU::SAMPLED_READ);
+        bind_untracked(FS_AP_UNIT_VOLUME, GL_TEXTURE_3D, sVolume.name());
 
         sBuiltFrame = LLFrameTimer::getFrameCount();
     }
@@ -306,7 +299,7 @@ namespace FSAerialPerspective
             return;
         }
         static LLStaticHashedString s_ap("fs_ap");
-        const bool active = sVolume && sBuiltFrame == LLFrameTimer::getFrameCount() && FSFrameData::isScenePass();
+        const bool active = sVolume.isAllocated() && sBuiltFrame == LLFrameTimer::getFrameCount() && FSFrameData::isScenePass();
         if (!active)
         {
             shader.uniform4f(s_ap, 0.f, 1.f, 0.f, 1.f);
@@ -321,7 +314,7 @@ namespace FSAerialPerspective
 
     void releaseGL()
     {
-        if (sVolume)
+        if (sVolume.isAllocated())
         {
             bind_untracked(FS_AP_UNIT_VOLUME, GL_TEXTURE_3D, 0);
         }

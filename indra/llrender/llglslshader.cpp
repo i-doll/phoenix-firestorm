@@ -33,7 +33,7 @@
 #include "llrender.h"
 #include "llvertexbuffer.h"
 #include "llrendertarget.h"
-#include "fsglstream.h" // <FS:Trish/> FSGLStream::DirectScope
+#include "fsglslshader.h" // <FS:Trish/> FSGLStream::DirectScope, fsIndexedChannelsFor, fsBindUniformBlocks
 
 #include "hbxxh.h"
 #include "llsdserialize.h"
@@ -52,27 +52,8 @@ using std::pair;
 using std::make_pair;
 using std::string;
 
-// <FS:Trish> LLShaderMgr::loadShaderFile generates diffuseLookup (and its samplers) into every
-// fragment file it is given indexed texture channels for. A program has one definition of it, so
-// only the program's first fragment file gets the channels; later fragment files (helpers such as
-// fsSoftParticlesF.glsl) and other stages get 0.
-namespace
-{
-    S32 fsIndexedChannelsFor(GLenum type, S32 channels, bool& lookup_done)
-    {
-        if (type != GL_FRAGMENT_SHADER || channels <= 0 || lookup_done)
-        {
-            return type == GL_FRAGMENT_SHADER ? 0 : channels;
-        }
-        lookup_done = true;
-        return channels;
-    }
-}
-// </FS:Trish>
-
 GLuint LLGLSLShader::sCurBoundShader = 0;
 LLGLSLShader* LLGLSLShader::sCurBoundShaderPtr = NULL;
-bool LLGLSLShader::sFSLazyTextureEnable = false; // <FS:Trish/>
 S32 LLGLSLShader::sIndexedTextureChannels = 0;
 U32 LLGLSLShader::sMaxGLTFMaterials = 0;
 U32 LLGLSLShader::sMaxGLTFNodes = 0;
@@ -80,7 +61,6 @@ bool LLGLSLShader::sProfileEnabled = false;
 bool LLGLSLShader::sCanProfile = true;
 std::set<LLGLSLShader*> LLGLSLShader::sInstances;
 LLGLSLShader::defines_map_t LLGLSLShader::sGlobalDefines;
-bool LLGLSLShader::sFSHeightFog = false; // <FS:Trish/>
 U64 LLGLSLShader::sTotalTimeElapsed = 0;
 U32 LLGLSLShader::sTotalTrianglesDrawn = 0;
 U64 LLGLSLShader::sTotalSamplesDrawn = 0;
@@ -368,6 +348,7 @@ LLGLSLShader::~LLGLSLShader()
 void LLGLSLShader::unload()
 {
     mFSPaletteSerial = 0; // <FS:Trish/>
+    fsClearDeferred(); // <FS:Trish/> deferred uniforms of the old program (fsglslshader.cpp)
     mShaderFiles.clear();
     mDefines.clear();
     mFeatures = LLShaderFeatures();
@@ -406,7 +387,7 @@ void LLGLSLShader::unloadInternal()
 
         for (GLsizei i = 0; i < count; i++)
         {
-            if (glIsShader(obj[i]))
+            if (glIsShader(obj[i]) && !fsIsSharedShaderObject(obj[i])) // <FS:Trish/> the basic shaders stay for the next program (fsglslshader.h)
             {
                 glDeleteShader(obj[i]);
             }
@@ -486,14 +467,7 @@ bool LLGLSLShader::createShader()
 
     mUsingBinaryProgram =  LLShaderMgr::instance()->loadCachedProgramBinary(this);
 
-    // <FS:Trish> Parallel shader compile: inside a batch, submit and finish later
-    LLShaderMgr::instance()->fsNoteProgramCreated(this, mUsingBinaryProgram);
-    if (!mUsingBinaryProgram && LLShaderMgr::instance()->fsIsBatching())
-    {
-        return fsSubmitShader();
-    }
-    // </FS:Trish>
-
+    bool fs_result = false; if (fsSubmitIfBatching(fs_result)) { return fs_result; } // <FS:Trish/> Parallel shader compile (fsglslshader.cpp)
     if (!mUsingBinaryProgram)
     {
 #if DEBUG_SHADER_INCLUDES
@@ -621,94 +595,6 @@ bool LLGLSLShader::fsFinishCreateShader(bool success)
 
     return success;
 }
-
-// <FS:Trish> Parallel shader compile (FSPerfParallelShaderCompile, LLShaderMgr::fsRunBatched)
-bool LLGLSLShader::fsSubmitShader()
-{
-    LL_PROFILE_ZONE_SCOPED_CATEGORY_SHADER;
-
-    LLShaderMgr* mgr = LLShaderMgr::instance();
-
-    // This program's own objects are covered by its link status; only shared objects
-    // (loadBasicShaders) stay on the manager's list to be checked one by one
-    const size_t first_object = mgr->mFSPendingObjects.size();
-    bool submitted = true;
-    bool fs_lookup_done = false; // <FS:Trish/> diffuseLookup into the first fragment file only
-    for (const auto& file : mShaderFiles)
-    {
-        // <FS:Trish>
-        //GLuint handle = mgr->loadShaderFile(file.first, mShaderLevel, file.second, &mDefines, mFeatures.mIndexedTextureChannels);
-        GLuint handle = mgr->loadShaderFile(file.first, mShaderLevel, file.second, &mDefines, fsIndexedChannelsFor(file.second, mFeatures.mIndexedTextureChannels, fs_lookup_done));
-        // </FS:Trish>
-        if (handle)
-        {
-            attachObject(handle);
-        }
-        else
-        {
-            submitted = false;
-        }
-    }
-    mgr->mFSPendingObjects.resize(first_object);
-
-    if (!submitted)
-    {
-        // Missing file or GL error before the compile even started: take the classic path,
-        // which has the shader level fallback
-        return fsCreateShaderSync();
-    }
-
-    if (!mgr->attachShaderFeatures(this))
-    {
-        unloadInternal();
-        return false;
-    }
-
-    // As mapAttributes(): reserved attributes get consistent locations before linking
-    for (U32 i = 0; i < mgr->mReservedAttribs.size(); i++)
-    {
-        glBindAttribLocation(mProgramObject, i, (const GLchar*)mgr->mReservedAttribs[i].c_str());
-    }
-    glLinkProgram(mProgramObject);
-
-    mFSPending = true;
-    mgr->fsAddPendingProgram(this);
-    return true;
-}
-
-bool LLGLSLShader::fsCreateShaderSync()
-{
-    LLShaderMgr* mgr = LLShaderMgr::instance();
-    const bool batching = mgr->mFSBatching;
-    mgr->mFSBatching = false;
-    const bool success = createShader();
-    mgr->mFSBatching = batching;
-    return success;
-}
-
-bool LLGLSLShader::fsResolveShader()
-{
-    LL_PROFILE_ZONE_SCOPED_CATEGORY_SHADER;
-    FSGLStream::DirectScope fs_direct_gl; // render thread: one hand-over of the context instead of a wait per call
-
-    mFSPending = false;
-
-    LLShaderMgr* mgr = LLShaderMgr::instance();
-    if (mProgramObject == 0 || !mgr->fsCheckLinkStatus(mProgramObject))
-    {
-        // Left as is: the batch is loaded again the classic way, which logs the error
-        return false;
-    }
-
-    // As link()
-    mgr->saveCachedProgramBinary(this);
-
-    mFSLinked = true;
-    const bool success = fsFinishCreateShader(true);
-    mFSLinked = false;
-    return success && mProgramObject != 0;
-}
-// </FS:Trish>
 
 #if DEBUG_SHADER_INCLUDES
 void dumpAttachObject(const char* func_name, GLuint program_object, const std::string& object_path)
@@ -1181,23 +1067,7 @@ bool LLGLSLShader::mapUniforms()
             glUniformBlockBinding(mProgramObject, UBOBlockIndex, i);
         }
     }
-
-    // <FS:Trish> Fork blocks with fixed binding points outside the enum above, set once per link
-    // (and per load from the binary cache, which also comes through here). Looking the index up at
-    // every bind instead cost a main-to-render-thread sync each time.
-    static const std::pair<const char*, GLuint> fs_ubos[] =
-    {
-        { "FSAvatarCapsules", 13 }, // FSAvatarOcclusion::UBO_BINDING (fsavatarocclusion.h)
-    };
-    for (const auto& fs_ubo : fs_ubos)
-    {
-        GLuint fs_index = glGetUniformBlockIndex(mProgramObject, fs_ubo.first);
-        if (fs_index != GL_INVALID_INDEX)
-        {
-            glUniformBlockBinding(mProgramObject, fs_index, fs_ubo.second);
-        }
-    }
-    // </FS:Trish>
+    fsBindUniformBlocks(mProgramObject); // <FS:Trish/> fork blocks with fixed binding points
 
     unbind();
 
@@ -1229,14 +1099,7 @@ void LLGLSLShader::bind()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_SHADER;
 
-    // <FS:Trish> Parallel shader compile: finish a batched program before its first use. If it
-    // failed, its batch is loaded again the classic way, so skip this use rather than assert.
-    if (mFSPending && !LLShaderMgr::instance()->fsResolvePendingProgram(this) && mProgramObject == 0)
-    {
-        return;
-    }
-    // </FS:Trish>
-
+    if (fsSkipPendingBind()) { return; } // <FS:Trish/> Parallel shader compile (fsglslshader.cpp)
     llassert_always(mProgramObject != 0);
 
     gGL.flush();
@@ -1260,6 +1123,7 @@ void LLGLSLShader::bind()
         LLShaderMgr::instance()->updateShaderUniforms(this);
         mUniformsDirty = false;
     }
+    if (fsHasDeferred()) { fsApplyDeferred(); } // <FS:Trish/> deferred uniforms (fsglslshader.cpp)
 
     llassert_always(sCurBoundShaderPtr != nullptr);
     llassert_always(sCurBoundShader == mProgramObject);
@@ -2269,75 +2133,6 @@ void LLGLSLShader::uniformMatrix4fv(const LLStaticHashedString& uniform, U32 cou
         stop_glerror();
     }
 }
-
-// <FS:Trish> For the uniform*v calls of count 2 and more, which used to upload every time: true when the
-// program already holds these count elements (words 32 bit words each, of the call's type tag) at
-// location, otherwise remembers them. The caller also checks the first element against mValue, the last
-// value any call put at location, so a single value set there since is caught. Arrays are only ever set
-// whole from their first location (uniforms are looked up by name). Larger arrays aren't cached.
-bool LLGLSLShader::fsArrayUnchanged(GLint location, U32 count, U8 type, U8 words, const void* v)
-{
-    constexpr GLint MAX_CACHED_LOCATION = 4096;
-    constexpr U32 MAX_CACHED_WORDS = 256;
-    if (count < 2 || location < 0 || location >= MAX_CACHED_LOCATION || !v)
-    {
-        return false;
-    }
-    if ((size_t)location >= mFSArrayValue.size())
-    {
-        mFSArrayValue.resize((size_t)location + 1);
-    }
-    FSArrayValue& held = mFSArrayValue[location];
-    const U32 total = count * words;
-    if (total > MAX_CACHED_WORDS)
-    {
-        held.mCount = 0;
-        return false;
-    }
-    if (held.mCount == count && held.mType == type && memcmp(held.mWords.data(), v, (size_t)total * sizeof(U32)) == 0)
-    {
-        return true;
-    }
-    const U32* words_in = static_cast<const U32*>(v);
-    held.mWords.assign(words_in, words_in + total);
-    held.mCount = count;
-    held.mType = type;
-    return false;
-}
-// </FS:Trish>
-
-// <FS:Trish> True when the program already holds this single matrix at location (the call can be skipped);
-// otherwise remembers it. Arrays and transposed matrices aren't cached: they make what is known unknown.
-bool LLGLSLShader::fsMatrixUnchanged(GLint location, U32 count, GLboolean transpose, const GLfloat* v, U8 size)
-{
-    constexpr GLint MAX_CACHED_LOCATION = 4096;
-    if (location < 0 || location >= MAX_CACHED_LOCATION || !v)
-    {
-        return false;
-    }
-    if (count != 1 || transpose)
-    {
-        for (GLint loc = location; loc < location + (GLint)count && (size_t)loc < mFSMatValue.size(); ++loc)
-        {
-            mFSMatValue[loc].mSize = 0;
-        }
-        return false;
-    }
-    if ((size_t)location >= mFSMatValue.size())
-    {
-        mFSMatValue.resize((size_t)location + 1);
-    }
-    FSMatrixValue& held = mFSMatValue[location];
-    const size_t bytes = (size_t)size * sizeof(F32);
-    if (held.mSize == size && memcmp(held.mV, v, bytes) == 0)
-    {
-        return true;
-    }
-    memcpy(held.mV, v, bytes);
-    held.mSize = size;
-    return false;
-}
-// </FS:Trish>
 
 
 void LLGLSLShader::vertexAttrib4f(U32 index, GLfloat x, GLfloat y, GLfloat z, GLfloat w)

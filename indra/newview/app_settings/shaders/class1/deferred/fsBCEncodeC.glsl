@@ -27,15 +27,16 @@
 
 // fstexturecompress.cpp builds this once a format:
 //   BC1 (an RG32UI texel a block), BC3 (FS_BC_ALPHA, RGBA32UI: the BC4 alpha block, then the colour block),
-//   BC5 (FS_BC_RG, RGBA32UI: two BC4 blocks), BC7 (FS_BC_BC7, RGBA32UI, opaque: metallic-roughness maps).
+//   BC5 (FS_BC_RG, RGBA32UI: two BC4 blocks), BC7 (FS_BC_BC7, RGBA32UI, opaque: metallic-roughness maps,
+//   and PBR normal maps under FSRenderSpecularAA).
 // The result is copied block for texel into the BC texture (glCopyImageSubData).
 // Colour (BC1, BC3): the line the block's 16 colours lie along is their principal axis (power iteration on the
 // covariance), its ends the colours' extremes along it; then up to two least squares passes move the ends to where
 // the chosen palette entries fit the colours best (as squish's and stb_dxt's high quality modes). Quantized to 565
 // each time and kept only while the error falls.
 // BC7: the better of mode 6 (one line through all three channels, 16 levels, 7 bits and a p-bit an end) and mode 5
-// rotated for the channel furthest off mode 6's line (that channel on its own 8-bit line, the other two on a 7-bit
-// line, 4 levels each), both fitted the same way. The rotations keep a channel that varies unlike the others (metallic
+// rotated for the channel whose removal leaves the other two closest to a line (that channel on its own 8-bit line,
+// the other two on a 7-bit line, 4 levels each), both fitted the same way. The rotations keep a channel that varies unlike the others (metallic
 // edges over a roughness gradient) from pulling the shared line away from them.
 // Alpha and BC5's channels: the block's minimum and maximum, the eight value mode.
 
@@ -126,8 +127,17 @@ void principal_ends(out vec3 e0, out vec3 e1)
         zz += d.z * d.z;
     }
     mat3 cov = mat3(xx, xy, xz, xy, yy, yz, xz, yz, zz);
-    // start from the covariance's row of the most varying channel: already pointing along the colours' spread
-    vec3 axis = xx >= yy && xx >= zz ? vec3(xx, xy, xz) : (yy >= zz ? vec3(xy, yy, yz) : vec3(xz, yz, zz));
+    // start from the covariance's longest row: already pointing along the colours' spread. Not the row of the most
+    // varying channel: a channel varying on its own (red ramp, green and blue moving together) has no covariance
+    // with the others, and an axis started on it stays on it however often it is multiplied, though the pair
+    // together varies more
+    vec3 r0 = vec3(xx, xy, xz);
+    vec3 r1 = vec3(xy, yy, yz);
+    vec3 r2 = vec3(xz, yz, zz);
+    float l0 = dot(r0, r0);
+    float l1 = dot(r1, r1);
+    float l2 = dot(r2, r2);
+    vec3 axis = l0 >= l1 && l0 >= l2 ? r0 : (l1 >= l2 ? r1 : r2);
     gMean = mean;
     gAxis = vec3(0.0);
     if (dot(axis, axis) < 1e-14)
@@ -687,15 +697,27 @@ void main()
 #elif FS_BC_BC7
     float err;
     uvec4 best = encode_mode6(err);
-    // mode 5 for the channel furthest off mode 6's line (its principal axis): the one that varies unlike the others
-    vec3 off = vec3(0.0);
+    // mode 5 with the channel whose removal leaves the two others closest to a line on their own: the pair shares
+    // indices, the lone channel has its own. Each pair's error off its best line is the smaller eigenvalue of its
+    // 2 x 2 covariance. Picking the channel furthest off mode 6's line chose wrong where one channel varied alone
+    // and pulled that line onto itself (a roughness ramp beside occlusion and metallic that move together).
+    float cxx = 0.0, cxy = 0.0, cxz = 0.0, cyy = 0.0, cyz = 0.0, czz = 0.0;
     for (int i = 0; i < 16; ++i)
     {
         vec3 d = gTexel[i].rgb - gMean;
-        vec3 r = d - gAxis * dot(d, gAxis);
-        off += r * r;
+        cxx += d.x * d.x;
+        cxy += d.x * d.y;
+        cxz += d.x * d.z;
+        cyy += d.y * d.y;
+        cyz += d.y * d.z;
+        czz += d.z * d.z;
     }
-    int ch = off.r >= off.g && off.r >= off.b ? 0 : (off.g >= off.b ? 1 : 2);
+    // pair (g, b) for red alone, (r, b) for green, (r, g) for blue
+    vec3 pa = vec3(cyy, cxx, cxx);
+    vec3 pc = vec3(czz, czz, cyy);
+    vec3 pb = vec3(cyz, cxz, cxy);
+    vec3 pair_err = 0.5 * (pa + pc) - sqrt(0.25 * (pa - pc) * (pa - pc) + pb * pb);
+    int ch = pair_err.r <= pair_err.g && pair_err.r <= pair_err.b ? 0 : (pair_err.g <= pair_err.b ? 1 : 2);
     float e5;
     uvec4 blk = encode_mode5(ch, e5);
     if (e5 < err)

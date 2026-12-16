@@ -15,7 +15,7 @@
 #include "llcoros.h"
 #include "lleventcoro.h"
 #include "llevents.h"
-#include "llfilesystem.h" // <FS:Trish/>
+#include "llfilesystem.h"
 #include "llfloaterreg.h"
 #include "llinventorydefines.h"
 #include "llinventorymodel.h"
@@ -26,6 +26,7 @@
 #include "llviewerinventory.h"
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"
+#include "rlvactions.h"
 #include "llviewerregion.h"
 #include "llvoinventorylistener.h"
 #include "roles_constants.h"
@@ -86,7 +87,7 @@ namespace
     public:
         ExistingScriptAssetUpload(const LLUUID& task_id, const LLUUID& item_id,
             const LLUUID& asset_id, const std::string& target, bool running,
-            const LLUUID& experience, // <FS:Trish/> keep the script's experience
+            const LLUUID& experience, // keep the script's experience
             taskUploadFinish_f finish, uploadFailed_f failed) :
             LLScriptAssetUpload(task_id, item_id, target, running, experience,
                 std::string(), finish, failed)
@@ -100,13 +101,12 @@ namespace
         }
     };
 
-    // <FS:Trish> Each request waits on its own mail drop: a reply that comes after its wait timed out must not
+    // Each request waits on its own mail drop: a reply that comes after its wait timed out must not
     // wake a later wait (a mail drop keeps events nobody took).
     std::string ownPumpName(const char* prefix)
     {
         return std::string(prefix) + LLUUID::generateNewID().asString();
     }
-    // </FS:Trish>
 
     void uploadSucceeded(const std::string& pump_name, const LLSD& result)
     {
@@ -133,7 +133,7 @@ namespace
             return false;
         }
 
-        LLEventMailDrop own(ownPumpName("FSScriptAsset-"), true); // <FS:Trish/>
+        LLEventMailDrop own(ownPumpName("FSScriptAsset-"), true);
         std::string* pump_name = new std::string(own.getName());
         // Match the compile queue's proven retrieval path. Passing the object
         // simulator here can route the transfer to a host that does not serve
@@ -197,15 +197,14 @@ namespace
     bool fetchInventoryAfterRemoval(LLViewerObject* object_in, const LLUUID& removed_item_id,
         LLEventPump& pump, LLInventoryObject::object_list_t& inventory)
     {
-        LLPointer<LLViewerObject> object(object_in); // <FS:Trish/> held across the waits below
+        LLPointer<LLViewerObject> object(object_in); // held across the waits below
         for (S32 attempt = 0; attempt < 10; ++attempt)
         {
-            // <FS:Trish> The object may have been removed during the last wait
+            // The object may have been removed during the last wait
             if (!object || object->isDead())
             {
                 return false;
             }
-            // </FS:Trish>
             object->dirtyInventory();
             inventory.clear();
             if (fetchInventory(object, pump, inventory) &&
@@ -291,7 +290,7 @@ namespace
             return false;
         }
 
-        LLEventMailDrop own(ownPumpName("FSPrimInventory-"), true); // <FS:Trish/>
+        LLEventMailDrop own(ownPumpName("FSPrimInventory-"), true);
         InventoryFetcher::ptr_t fetcher = std::make_shared<InventoryFetcher>(own, object);
         fetcher->fetch();
         LLSD result = llcoro::suspendUntilEventOnWithTimeout(own, INVENTORY_FETCH_TIMEOUT,
@@ -319,7 +318,7 @@ namespace
             return false;
         }
 
-        LLEventMailDrop own(ownPumpName("FSScriptCompile-"), true); // <FS:Trish/>
+        LLEventMailDrop own(ownPumpName("FSScriptCompile-"), true);
         LLResourceUploadInfo::ptr_t upload_info = std::make_shared<ExistingScriptAssetUpload>(
             object->getID(), item->getUUID(), item->getAssetUUID(), target, false, experience,
             boost::bind(&uploadSucceeded, own.getName(), _4),
@@ -361,7 +360,7 @@ FSRegionLuaScripts::~FSRegionLuaScripts()
 
 void FSRegionLuaScripts::handleMenuAction(const LLSD& userdata)
 {
-    if (mOperation != Operation::NONE || mWindowLock) // <FS:Trish/> or the Script Repositories window
+    if (mOperation != Operation::NONE || mWindowLock) // or the Script Repositories window
     {
         FSCommon::report_to_nearby_chat("A region Lua script operation is already running.");
         return;
@@ -406,13 +405,12 @@ bool FSRegionLuaScripts::onConfirmation(const LLSD& notification, const LLSD& re
 {
     if (LLNotificationsUtil::getSelectedOption(notification, response) == 0)
     {
-        // <FS:Trish> Something may have started while the question was open (the Script Repositories window)
+        // Something may have started while the question was open (the Script Repositories window)
         if (mOperation != Operation::NONE || mWindowLock)
         {
             FSCommon::report_to_nearby_chat("A region Lua script operation is already running.");
             return false;
         }
-        // </FS:Trish>
         beginScan(static_cast<Operation>(notification["payload"]["operation"].asInteger()));
     }
     return false;
@@ -499,7 +497,7 @@ void FSRegionLuaScripts::requestObjectProperties(bool select)
     S32 block_count = 0;
     for (const auto& entry : mObjects)
     {
-        // <FS:Trish> An object the user has selected (being edited) stays selected on the simulator: the select above
+        // An object the user has selected (being edited) stays selected on the simulator: the select above
         // brought its properties, and a deselect would leave the simulator and the viewer disagreeing about it
         if (!select)
         {
@@ -509,7 +507,6 @@ void FSRegionLuaScripts::requestObjectProperties(bool select)
                 continue;
             }
         }
-        // </FS:Trish>
         if (start_message)
         {
             msg->newMessageFast(select ? _PREHASH_ObjectSelect : _PREHASH_ObjectDeselect);
@@ -692,10 +689,9 @@ void FSRegionLuaScripts::substitutionCoro()
     pump_id.generate();
     LLEventMailDrop pump(std::string("RegionLuaSubstitution-") + pump_id.asString(), true);
 
-    // <FS:Trish> Held across every wait below: a raw pointer was used after the source prim could have been removed
+    // Held across every wait below: a raw pointer was used after the source prim could have been removed
     //LLViewerObject* source_object = nullptr;
     LLPointer<LLViewerObject> source_object;
-    // </FS:Trish>
     ObjectInfo* source_info = nullptr;
     F64 closest_distance = std::numeric_limits<F64>::max();
     S32 source_count = 0;
@@ -735,7 +731,7 @@ void FSRegionLuaScripts::substitutionCoro()
             "Found %d prims named \"Lua Script Source\"; using the closest one.", source_count));
     }
 
-    // <FS:Trish> Checked after each wait: the source prim removed or the agent gone to another region ends the run
+    // Checked after each wait: the source prim removed or the agent gone to another region ends the run
     auto source_gone = [this, &source_object]()
     {
         if (source_object->isDead() || !source_object->getRegion() ||
@@ -747,16 +743,15 @@ void FSRegionLuaScripts::substitutionCoro()
         }
         return false;
     };
-    // </FS:Trish>
 
     LLInventoryObject::object_list_t source_inventory;
     //if (!fetchInventory(source_object, pump, source_inventory))
-    const bool fetched_source = fetchInventory(source_object, pump, source_inventory); // <FS:Trish/>
-    if (source_gone()) // <FS:Trish/>
+    const bool fetched_source = fetchInventory(source_object, pump, source_inventory);
+    if (source_gone())
     {
         return;
     }
-    if (!fetched_source) // <FS:Trish/>
+    if (!fetched_source)
     {
         FSCommon::report_to_nearby_chat("Unable to retrieve inventory from \"Lua Script Source\".");
         finishOperation();
@@ -800,12 +795,10 @@ void FSRegionLuaScripts::substitutionCoro()
 
     for (auto source = source_scripts.begin(); source != source_scripts.end();)
     {
-        // <FS:Trish>
         if (source_gone())
         {
             return;
         }
-        // </FS:Trish>
         LLUUID fetched_asset_id;
         S32 fetch_status = LL_ERR_NOERR;
         if (!fetchScriptAsset(source_object, source->second, pump, fetched_asset_id, fetch_status))
@@ -833,7 +826,7 @@ void FSRegionLuaScripts::substitutionCoro()
     uuid_vec_t temporary_agent_items;
     for (auto source = source_scripts.begin(); source != source_scripts.end();)
     {
-        // <FS:Trish> Copies made so far are removed with the rest at the end; stopping here skips that, so they go now
+        // Copies made so far are removed with the rest at the end; stopping here skips that, so they go now
         if (source_gone())
         {
             for (const LLUUID& item_id : temporary_agent_items)
@@ -842,7 +835,6 @@ void FSRegionLuaScripts::substitutionCoro()
             }
             return;
         }
-        // </FS:Trish>
         LLPointer<LLViewerInventoryItem> agent_item =
             copyTaskScriptToAgentInventory(source_object, source->second);
         if (!agent_item)
@@ -882,28 +874,31 @@ void FSRegionLuaScripts::substitutionCoro()
             continue;
         }
 
-        // <FS:Trish> Held across the waits below; a target removed during them is skipped
+        // Held across the waits below; a target removed during them is skipped
         //LLViewerObject* object = gObjectList.findObject(info.id);
         LLPointer<LLViewerObject> object = gObjectList.findObject(info.id);
+        if (object && RlvActions::isRlvEnabled() && !RlvActions::canEdit(object))
+        {
+            continue;   // RLVa @edit / @editobj
+        }
         auto target_gone = [this, &object]()
         {
             return !object || object->isDead() || !object->getRegion() || object->getRegion()->getRegionID() != mRegionID;
         };
         //if (!object || !object->getRegion() || object->getRegion()->getRegionID() != mRegionID)
         if (target_gone())
-        // </FS:Trish>
         {
             continue;
         }
 
         LLInventoryObject::object_list_t target_inventory;
         //if (!fetchInventory(object, pump, target_inventory))
-        const bool fetched_target = fetchInventory(object, pump, target_inventory); // <FS:Trish/>
-        if (target_gone()) // <FS:Trish/>
+        const bool fetched_target = fetchInventory(object, pump, target_inventory);
+        if (target_gone())
         {
             continue;
         }
-        if (!fetched_target) // <FS:Trish/>
+        if (!fetched_target)
         {
             FSCommon::report_to_nearby_chat(std::string("Warning: could not read inventory for object \"") +
                 info.name + "\"; skipping it.");
@@ -925,14 +920,13 @@ void FSRegionLuaScripts::substitutionCoro()
             {
                 continue;
             }
-            // <FS:Trish> Removed during the last swap's waits
+            // Removed during the last swap's waits
             if (target_gone())
             {
                 break;
             }
-            // </FS:Trish>
 
-            // <FS:Trish> The swap itself is shared with the Script Repositories window
+            // The swap itself is shared with the Script Repositories window
             const std::string original_name = old_script->getName();
             bool original_removed = false;
             std::string error;
@@ -959,7 +953,6 @@ void FSRegionLuaScripts::substitutionCoro()
                             "\"; the original script was kept. ") + error);
                 }
             }
-            // </FS:Trish>
             llcoro::suspend();
         }
 
@@ -979,7 +972,7 @@ void FSRegionLuaScripts::substitutionCoro()
     finishOperation();
 }
 
-// <FS:Trish> Shared with the Script Repositories window
+// Shared with the Script Repositories window
 namespace
 {
     // Every wait for a script's running state, by object and item; one reply wakes them all
@@ -1166,7 +1159,7 @@ bool FSRegionLuaScripts::substituteScript(LLViewerObject* object, const ScannedP
     object->saveScript(replacement, false, true, LLUUID::null);
     LLInventoryObject::object_list_t staged_inventory;
     LLPointer<LLViewerInventoryItem> staged_item;
-    // <FS:Trish> Stopping once the staged copy is in the prim left it there (a script not running, under its staging
+    // Stopping once the staged copy is in the prim left it there (a script not running, under its staging
     // name): while the prim is still known it is removed, else the error names it
     auto abandon_staged = [&]()
     {
@@ -1183,7 +1176,6 @@ bool FSRegionLuaScripts::substituteScript(LLViewerObject* object, const ScannedP
             error += " A copy named \"" + staged_item->getName() + "\" may be left in the object.";
         }
     };
-    // </FS:Trish>
     for (S32 attempt = 0; attempt < 10 && !staged_item; ++attempt)
     {
         // saveScript() adds an optimistic local item using the agent
@@ -1201,7 +1193,7 @@ bool FSRegionLuaScripts::substituteScript(LLViewerObject* object, const ScannedP
         }
         if (gone())
         {
-            abandon_staged(); // <FS:Trish/>
+            abandon_staged();
             return false;
         }
     }
@@ -1223,7 +1215,7 @@ bool FSRegionLuaScripts::substituteScript(LLViewerObject* object, const ScannedP
     }
     if (gone())
     {
-        abandon_staged(); // <FS:Trish/>
+        abandon_staged();
         return false;
     }
 
@@ -1267,7 +1259,6 @@ bool FSRegionLuaScripts::substituteScript(LLViewerObject* object, const ScannedP
     }
     return false;
 }
-// </FS:Trish>
 
 void FSRegionLuaScripts::finishOperation()
 {

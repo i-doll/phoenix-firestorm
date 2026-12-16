@@ -508,6 +508,7 @@ public:
         // <FS:Trish> Refuse a header claiming more than the viewer can show, before opj_decode works on it
         if (!fsJ2CHeaderSizeOk(decoder, image))
         {
+            opj_end_decompress(decoder, stream);
             return false;
         }
         // </FS:Trish>

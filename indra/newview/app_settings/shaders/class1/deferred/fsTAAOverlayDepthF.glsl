@@ -35,15 +35,14 @@ out vec4 frag_color;
 uniform sampler2D depthMap;         // the scene's depth, rasterised with the jitter
 uniform vec2 screen_res;            // the size of the target written
 uniform vec2 fs_taa_jitter_ndc;     // this frame's jitter, NDC
-uniform int fs_overlay_far;         // <FS:Trish/> the farthest of a fixed window instead (see main); 1 whenever it is built
-// <FS:Trish> With fs_overlay_far: the history that steadies it while the camera holds still (fstaa.cpp build_overlay_depth)
+uniform int fs_overlay_far;         // the farthest of a fixed window instead (see main); 1 whenever it is built
+// With fs_overlay_far: the history that steadies it while the camera holds still (fstaa.cpp build_overlay_depth)
 uniform sampler2D fs_overlay_hist;  // last frame's two windows (RG), at this target's size
 uniform int fs_overlay_use_hist;    // 1: the camera didn't move and fs_overlay_hist is last frame's
 uniform int fs_overlay_phase;       // frames into the windows, 0 to 2 * fs_overlay_period - 1
 uniform int fs_overlay_period;      // the jitter's sequence length
 uniform sampler2D fs_overlay_motion;    // the motion vectors (RG16F, UV) at the depth's size, when fs_overlay_use_motion
 uniform int fs_overlay_use_motion;
-// </FS:Trish>
 
 float nearer(float a, float b)
 {
@@ -54,7 +53,6 @@ float nearer(float a, float b)
 #endif
 }
 
-// <FS:Trish/>
 float farther(float a, float b)
 {
 #ifdef REVERSE_Z
@@ -68,7 +66,7 @@ void main()
 {
     ivec2 size = textureSize(depthMap, 0);
     ivec2 last = max(size - 1, ivec2(0));
-    // <FS:Trish> TAA and FSR: the overlays drawn after the resolve or the present (outlines, parcel lines, beacons) are
+    // TAA and FSR: the overlays drawn after the resolve or the present (outlines, parcel lines, beacons) are
     // unjittered over a picture that no longer moves, so any choice of depth that follows the jitter shows.
     if (fs_overlay_far != 0)
     {
@@ -99,7 +97,7 @@ void main()
 #endif
             }
         }
-        // <FS:Trish> Next to an edge the window still sees a background texel in some jitter positions and not in
+        // Next to an edge the window still sees a background texel in some jitter positions and not in
         // others, so what stands in front hid the overlays one frame and not the next (parcel lines, outlines and name
         // tags shook along silhouettes under FSR). While the camera holds still, the farthest over a whole jitter
         // cycle: two windows of twice its length, each restarting a cycle after the other, the older one used, so
@@ -129,16 +127,14 @@ void main()
             }
         }
         frag_color = vec4(windows, 0.0, 0.0);
-        // </FS:Trish>
 #ifdef REVERSE_Z
         gl_FragDepth = f * 0.999;
 #else
         gl_FragDepth = min(f + (1.0 - f) * 0.002, 1.0);
 #endif
-        //frag_color = vec4(0.0);   // <FS:Trish/> the history, above
+        //frag_color = vec4(0.0);   // the history, above
         return;
     }
-    // </FS:Trish>
     // This pixel's centre in the depth texture's texels (it may be sized differently), moved to
     // where the jittered projection drew that point
     vec2 pos = gl_FragCoord.xy * (vec2(size) / max(screen_res, vec2(1.0))) + fs_taa_jitter_ndc * 0.5 * vec2(size);
@@ -149,7 +145,7 @@ void main()
     float d2 = texelFetch(depthMap, clamp(base + ivec2(0, 1), ivec2(0), last), 0).r;
     float d3 = texelFetch(depthMap, clamp(base + ivec2(1, 1), ivec2(0), last), 0).r;
 
-    // <FS:Trish> On one plane the depth buffer's value is affine in screen position, so the four texels' bilinear
+    // On one plane the depth buffer's value is affine in screen position, so the four texels' bilinear
     // blend at this pixel's centre is that plane's depth exactly, whichever way the jitter fell: lines lying on the
     // ground (parcel lines, outlines) test the same every frame instead of flickering through it. Where the four
     // aren't one plane (d0 + d3 differs from d1 + d2: an edge), the nearest, as before.
@@ -185,6 +181,5 @@ void main()
         }
         gl_FragDepth = n;
     }
-    // </FS:Trish>
     frag_color = vec4(0.0);     // the target has no colour attachment
 }

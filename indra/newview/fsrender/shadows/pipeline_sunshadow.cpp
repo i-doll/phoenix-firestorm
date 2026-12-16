@@ -141,7 +141,8 @@ static void bucketShadowCull(LLCullResult& src, LLCamera& cam, LLCullResult& dst
         if (!group->isDead() &&
             !LLPipeline::isShadowCasterTooSmall(group, min_caster_size) &&
             !fs_cascade_drops_group(drop_avatars, group) &&
-            shadowGroupInCascade(group, cam))
+            shadowGroupInCascade(group, cam) &&
+            !FSShadowCasterCulling::culls(cascade, group)) // FSPerfShadowCasterCulling: its shadow reaches nothing in view
         // </FS:Trish>
         {
             dst.pushVisibleGroup(group);
@@ -163,7 +164,8 @@ static void bucketShadowCull(LLCullResult& src, LLCamera& cam, LLCullResult& dst
         if (!group->isDead() &&
             !LLPipeline::isShadowCasterTooSmall(group, min_caster_size) &&
             !fs_cascade_drops_group(drop_avatars, group) &&
-            shadowGroupInCascade(group, cam))
+            shadowGroupInCascade(group, cam) &&
+            !FSShadowCasterCulling::culls(cascade, group)) // FSPerfShadowCasterCulling: its shadow reaches nothing in view
         // </FS:Trish>
         {
             dst.pushDrawableGroup(group);
@@ -221,7 +223,8 @@ static void fs_bucket_shared_shadow_cull(LLCullResult& src, LLCamera& cam, LLCul
         if (!group->isDead() &&
             !LLPipeline::isShadowCasterTooSmall(group, min_caster_size) &&
             !fs_cascade_drops_group(drop_avatars, group) &&
-            shadowGroupInCascade(group, cam))
+            shadowGroupInCascade(group, cam) &&
+            !FSShadowCasterCulling::culls(cascade, group)) // FSPerfShadowCasterCulling: its shadow reaches nothing in view
         {
             dst.pushVisibleGroup(group);
             for (U32 k = entry.mBegin; k < entry.mEnd; ++k)
@@ -241,7 +244,8 @@ static void fs_bucket_shared_shadow_cull(LLCullResult& src, LLCamera& cam, LLCul
         if (!group->isDead() &&
             !LLPipeline::isShadowCasterTooSmall(group, min_caster_size) &&
             !fs_cascade_drops_group(drop_avatars, group) &&
-            shadowGroupInCascade(group, cam))
+            shadowGroupInCascade(group, cam) &&
+            !FSShadowCasterCulling::culls(cascade, group)) // FSPerfShadowCasterCulling: its shadow reaches nothing in view
         {
             dst.pushDrawableGroup(group);
         }
@@ -726,7 +730,14 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             mSunClipPlanes.mV[i] = near_clip+range*x;
         }
 
-        mSunClipPlanes.mV[0] *= 1.25f; //bump back first split for transition padding
+        // <FS:Trish> FSRenderShadowSplitsFullRange: with one cascade in use the first split is the last,
+        // and the bump would push its far end past the shadow range
+        //mSunClipPlanes.mV[0] *= 1.25f; //bump back first split for transition padding
+        if (!fs_full_range || fs_last_split > 0)
+        {
+            mSunClipPlanes.mV[0] *= 1.25f; //bump back first split for transition padding
+        }
+        // </FS:Trish>
 
         // <FS:Trish> FSRenderShadowSplitsFullRange: the unused cascades get thin slices just past the
         // last one, so the splits stay in order and the shader's range (shadow_clip.w) ends about where
@@ -1066,14 +1077,16 @@ void LLPipeline::fsShadowSunCascades(FSSunShadowFrame& f)
         f.union_result = &sUnionShadowResult;
         fsShadowSinglePassBegin(); // <FS:Trish/> FSPerfShadowSinglePass
         fsParallelShadowCullBegin(have_union_cull); // <FS:Trish/> FSPerfParallelShadowCull
-        // <FS:Trish> FSPerfShadowCasterCulling: receiver masks for the main view's cascades. Not with the union cull
-        // (one walk for all cascades), nor for the far cascades while the static cache or the far cascade throttle
-        // can keep their maps for views the masks weren't built for.
+        // <FS:Trish> FSPerfShadowCasterCulling: receiver masks for the main view's cascades. With the union cull
+        // (one walk for all cascades) each cascade's bucketing tests them instead of the walk. Not for the far
+        // cascades while the static cache or the far cascade throttle can keep their maps for views the masks
+        // weren't built for.
         {
             static LLCachedControl<U32> fs_far_interval(gSavedSettings, "FSRenderShadowFarCascadeInterval", 1);
             const bool fs_far_masks = !mFSShadowCacheInUse &&
                                       FSFrameBudget::applyInterval(FSBudgetKnob::FarCascadeInterval, (S32)fs_far_interval, 16) <= 1; // FSRenderFrameBudget
-            FSShadowCasterCulling::beginUpdate((have_union_cull || probe_shadow_done) ? nullptr : fs_main_cull, fs_far_masks);
+            //FSShadowCasterCulling::beginUpdate((have_union_cull || probe_shadow_done) ? nullptr : fs_main_cull, fs_far_masks);
+            FSShadowCasterCulling::beginUpdate(probe_shadow_done ? nullptr : fs_main_cull, fs_far_masks);
         }
         // </FS:Trish>
         //for (S32 j = 0; j < (gCubeSnapshot ? 2 : 4); j++)

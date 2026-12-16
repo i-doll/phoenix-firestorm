@@ -37,7 +37,7 @@ class LLScrollListCtrl;
 class LLTextBox;
 class LLViewerObject;
 
-// <FS:Trish> Find uses nearby. From a texture or material in inventory, lists the faces of the objects
+// Find uses nearby. From a texture or material in inventory, lists the faces of the objects
 // in the agent's region that use it, nearest first, so a builder can see where it went and get back to
 // them. Only the viewer's own copy of the region's objects is searched, with the asset id of the
 // user's own item, so nothing is asked of the server and no id the user couldn't see is shown.
@@ -86,6 +86,5 @@ private:
     LLScrollListCtrl*   mList = nullptr;
     LLTextBox*          mStatus = nullptr;
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERFINDUSES_H

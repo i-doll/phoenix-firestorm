@@ -1655,8 +1655,25 @@ void LLViewerObjectList::fetchObjectCosts()
 
             if (!url.empty())
             {
-                LLCoros::instance().launch("LLViewerObjectList::fetchObjectCostsCoro",
-                    boost::bind(&LLViewerObjectList::fetchObjectCostsCoro, this, url, region.second));
+                // <FS:Trish> The simulator takes at most 500 objects a request and fails the whole request when it
+                // gets more ("ObjectCost_TooManyObjects"), which put every object in it into failure backoff: send
+                // them in chunks
+                //LLCoros::instance().launch("LLViewerObjectList::fetchObjectCostsCoro",
+                //    boost::bind(&LLViewerObjectList::fetchObjectCostsCoro, this, url, region.second));
+                static constexpr size_t MAX_OBJECT_COST_IDS = 500;
+                uuid_set_t chunk;
+                for (auto it = region.second.begin(); it != region.second.end(); )
+                {
+                    chunk.insert(*it);
+                    ++it;
+                    if (chunk.size() == MAX_OBJECT_COST_IDS || it == region.second.end())
+                    {
+                        LLCoros::instance().launch("LLViewerObjectList::fetchObjectCostsCoro",
+                            boost::bind(&LLViewerObjectList::fetchObjectCostsCoro, this, url, chunk));
+                        chunk.clear();
+                    }
+                }
+                // </FS:Trish>
                 mNextObjectCostFetch = now + OBJECT_FETCH_DEBOUNCE_SEC; // <FS:Trish/>
             }
             else

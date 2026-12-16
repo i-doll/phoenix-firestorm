@@ -37,8 +37,14 @@
 // written by every frame.
 //
 // FSVRAMPaging watches what the process holds in system memory for the GPU (DXGI's non-local
-// segment) against the lowest it has been this session:
+// segment) against the lowest it has been this session. Only growth while video memory was near the
+// budget counts as paged out: below it, growth is the driver placing buffers in system memory (the
+// AMD driver does that a lot as a scene loads), so the baseline rises with it.
 //  - logs it ("FSVRAMPaging"), every 5 minutes, and every 30 s while some is paged out;
+//  - FSLogMemoryCommit (off by default): logs the process's memory commit ("FSMemoryCommit") every minute next to what the viewer counts
+//    (textures, vertex buffers, render targets, images), and every 5 minutes, or when the commit
+//    jumps by 2 GB, a walk of the address space on a worker thread (private, mapped and image memory,
+//    private memory by allocation size, the largest allocations);
 //  - FSVRAMPagingRecovery: once some has stayed paged out for a while and video memory has room
 //    for it again, recreates the render targets, the shadow maps, the reflection probes and the
 //    GPU-driven vertex arenas (as a graphics setting change does), and moves the geometry store's

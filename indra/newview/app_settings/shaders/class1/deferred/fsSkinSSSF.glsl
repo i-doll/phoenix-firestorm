@@ -85,8 +85,13 @@ uniform sampler2D diffuseRect;      // g-buffer albedo
 #ifdef FS_SKIN_DETECT_MATERIAL
 uniform sampler2D specularRect;     // g-buffer specular / ORM, for the material score
 #endif
-uniform sampler2D altDiffuseMap;    // the lit screen (pass 0) or the scratch (pass 1)
+uniform sampler2D altDiffuseMap;    // the lit screen (pass 0 and 2) or the scratch (pass 1)
 uniform sampler2D exposureMap;
+// Pass 2 (prep) writes each pixel's clamped irradiance (rgb) and skin weight (a, 0 off the skin) once; with
+// fs_skin_prep_on the taps of passes 0 and 1 read them here (on the emissive sampler, which this program has no
+// other use for) instead of three g-buffer attachments and the screen each
+uniform sampler2D emissiveRect;
+uniform int fs_skin_prep_on;
 
 uniform vec2 screen_res;
 uniform mat4 inv_proj;
@@ -420,8 +425,18 @@ float fsSkinTapOffset(int i, bool lod)
 // metres on the surface per pixel at its distance.
 vec3 fsSkinTap(vec2 stc, float x_px, vec3 center, float dist, float depth_reject, float slope, float m_per_px, float ceiling)
 {
-    vec3 s_albedo;
-    float keep = clamp(fsSkinSample(stc, s_albedo), 0.0, 1.0);
+    vec3 s_albedo = vec3(1.0);
+    vec4 prep = vec4(0.0);
+    float keep;
+    if (fs_skin_prep_on != 0)
+    {
+        prep = texture(emissiveRect, stc);
+        keep = prep.a;
+    }
+    else
+    {
+        keep = clamp(fsSkinSample(stc, s_albedo), 0.0, 1.0);
+    }
     if (keep <= 0.0)
     {
         return center;
@@ -437,11 +452,22 @@ vec3 fsSkinTap(vec2 stc, float x_px, vec3 center, float dist, float depth_reject
     float tol = 0.002 + 0.25 * abs(x_px) * m_per_px;
     float off = abs(tap_z - (dist + slope * x_px));
     keep *= 1.0 - smoothstep(tol, 2.0 * tol, off);
-    vec4 c = texture(altDiffuseMap, stc);
-    // A tap pass 0 skipped (alpha 0), or one that is not a finite number, counts as off the
-    // skin: a single bad pixel must not spread through the kernel
-    bool bad = fsSkinBad(c) || (sss_pass == 1 && c.a <= 0.0);
-    if (!bad && sss_pass == 0)
+    vec4 c;
+    bool bad;
+    if (fs_skin_prep_on != 0 && sss_pass == 0)
+    {
+        // clamped already, and a bad one has no skin weight (left above)
+        c = vec4(prep.rgb, 1.0);
+        bad = false;
+    }
+    else
+    {
+        c = texture(altDiffuseMap, stc);
+        // A tap pass 0 skipped (alpha 0), or one that is not a finite number, counts as off the
+        // skin: a single bad pixel must not spread through the kernel
+        bad = fsSkinBad(c) || (sss_pass == 1 && c.a <= 0.0);
+    }
+    if (!bad && sss_pass == 0 && fs_skin_prep_on == 0)
     {
         float f;
         c.rgb = fsSkinClamp(c.rgb / fsSkinScatterAlbedo(s_albedo), ceiling, f);
@@ -494,6 +520,20 @@ void main()
 
     vec3 albedo;
     float center_w = fsSkinSample(tc, albedo);
+    if (sss_pass == 2)
+    {
+        // Prep: what a tap of pass 0 worked out from this pixel, its clamped irradiance and its skin weight
+        vec3 lit = texture(altDiffuseMap, tc).rgb;
+        if (center_w <= 0.0 || fsSkinBad(lit))
+        {
+            frag_color = vec4(0.0);
+            return;
+        }
+        float f;
+        vec3 e = fsSkinClamp(lit / fsSkinScatterAlbedo(albedo), fsSkinDiffuseCeiling(), f);
+        frag_color = fsSkinBad(e) ? vec4(0.0) : vec4(e, clamp(center_w, 0.0, 1.0));
+        return;
+    }
     if (center_w <= 0.0)
     {
         // Not avatar (-1) or not skin (0): nothing reads this pixel's blur
@@ -647,7 +687,12 @@ void main()
             float a_prev = fsSkinTapOffset(i - 1, lod);
             float a_next = i < taps ? fsSkinTapOffset(i + 1, lod) : 2.0 * kernel.a - a_prev;
             float half_span = 0.25 * (a_next - a_prev); // kernel mm
-            int subs = int(clamp(ceil(half_span * px_per_unit), 1.0, 4.0));
+            // The ghost the sub-samples prevent is at most the tap's own weight of the edge's contrast: the outer
+            // taps, which carry under 2 % (red, the widest channel; green and blue carry nothing there), take
+            // fewer of them. Up close most taps took all 4, a third of the pass's fetches for under 1 % of it.
+            float k_max = max(k.r, max(k.g, k.b));
+            float max_subs = k_max < 0.01 ? 1.0 : (k_max < 0.02 ? 2.0 : 4.0);
+            int subs = int(clamp(ceil(half_span * px_per_unit), 1.0, max_subs));
             vec3 k_sub = k / float(subs);
             for (int j = 0; j < 4; ++j)
             {

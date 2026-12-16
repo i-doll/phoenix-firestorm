@@ -29,6 +29,7 @@
 
 #include "fsrender/budget/fsframebudget.h"
 
+#include "llgl.h"
 #include "llviewercontrol.h"
 
 #include <cmath>
@@ -80,6 +81,31 @@ namespace
     F64 sRaiseSince = -1.0;
     F64 sCPUBoundSince = -1.0;
 
+    // Whether lowering a knob can save anything with the settings as they are. One that can't would take its
+    // ladder steps for nothing, and every step waits for the averages to settle, so recovery came slower.
+    bool knob_useful(FSBudgetKnob knob)
+    {
+        switch (knob)
+        {
+        case FSBudgetKnob::SSRGlossySamples:
+            return false;   // the SSR shader traces one ray whatever the count (screenSpaceReflUtil.glsl, numSamples)
+        case FSBudgetKnob::VRSQuality:
+        {
+            static LLCachedControl<bool> vrs(gSavedSettings, "FSRenderVRS", false);
+            return vrs && gGLManager.mHasNVShadingRateImage && gGLManager.mHasDSA;  // as FSVRS draws it
+        }
+        case FSBudgetKnob::SpotVolumetricSteps:
+        {
+            // the march never goes below 4 steps, and the temporal march takes half the setting (pipeline_effects.cpp)
+            static LLCachedControl<S32> steps(gSavedSettings, "FSRenderSpotVolumetricSteps", 8);
+            static LLCachedControl<bool> temporal(gSavedSettings, "FSRenderSpotVolumetricTemporal", false);
+            return (temporal ? (S32)steps / 2 : (S32)steps) > 4;
+        }
+        default:
+            return true;
+        }
+    }
+
     U32 current_mask()
     {
         static LLCachedControl<bool>* on[KNOBS] = {};
@@ -90,7 +116,7 @@ namespace
             {
                 on[k] = new LLCachedControl<bool>(gSavedSettings, KNOB_INFO[k].mSetting, true);
             }
-            const bool knob_on = *on[k];
+            const bool knob_on = *on[k] && knob_useful((FSBudgetKnob)k);
             if (knob_on)
             {
                 mask |= 1u << k;

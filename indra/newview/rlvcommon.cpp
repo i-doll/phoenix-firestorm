@@ -521,10 +521,23 @@ void RlvStrings::setCustomString(const std::string& strStringName, const std::st
 // Returns a blocked sendim message - script-set message takes priority, otherwise random from list
 const std::string& RlvStrings::getBlockedSendImString()
 {
-    // Check if any script has set a custom message
+    // Check if any script has set a custom message: one from an object holding restrictions first, then one from
+    // an object still in world. A message set only by force never gets an RlvObject, so nothing clears it when its
+    // object goes: those are dropped here
+    for (auto it = m_ScriptBlockedSendImMessages.begin(); it != m_ScriptBlockedSendImMessages.end(); ++it)
+    {
+        if (gRlvHandler.getObject(it->first))
+        {
+            return it->second;
+        }
+    }
+    for (auto it = m_ScriptBlockedSendImMessages.begin(); it != m_ScriptBlockedSendImMessages.end();)
+    {
+        const LLViewerObject* object = gObjectList.findObject(it->first);
+        it = (object && !object->isDead()) ? std::next(it) : m_ScriptBlockedSendImMessages.erase(it);
+    }
     if (!m_ScriptBlockedSendImMessages.empty())
     {
-        // Return the first script-set message (arbitrary choice when multiple scripts set messages)
         return m_ScriptBlockedSendImMessages.begin()->second;
     }
 

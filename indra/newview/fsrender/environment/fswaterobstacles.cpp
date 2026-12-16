@@ -28,6 +28,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/environment/fswaterobstacles.h"
+#include "fsrender/core/fsgpu.h"
 
 #include "llagent.h"
 #include "lldrawable.h"
@@ -538,7 +539,7 @@ namespace
     // it later, in stream order, so the main thread never waits for it (a synchronous glReadPixels waited
     // for the render thread to replay everything queued, 300 to 400 ms with the GPU behind). The counts
     // are logged on a line of their own once they are in.
-    GLuint sCountPBO = 0;                    // main thread makes it; deleted with the stream's order kept
+    FSGPUBuffer sCountPBO;                   // main thread makes it; deleted with the stream's order kept
     S32 sCountPBORes = 0;
     std::atomic<bool> sCountPending{ false }; // a read back is queued and not counted yet
     std::atomic<bool> sCountReady{ false };   // counts below are in, not logged yet
@@ -592,26 +593,22 @@ namespace
             return false;
         }
         const GLsizeiptr bytes = (GLsizeiptr)res * res * 4 * sizeof(F32);
-        if (!sCountPBO || sCountPBORes != res)
+        if (!sCountPBO.isAllocated() || sCountPBORes != res)
         {
-            if (!sCountPBO)
+            // a pixel pack target the CPU reads back
+            if (!sCountPBO.allocate((size_t)bytes, FSGPU::BUFFER_COPY_DST | FSGPU::BUFFER_READBACK, nullptr, GL_STREAM_READ))
             {
-                glGenBuffers(1, &sCountPBO);
+                return false;
             }
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, sCountPBO);
-            glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
             sCountPBORes = res;
         }
-        else
-        {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, sCountPBO);
-        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, sCountPBO.name());
         sMask->bindTarget();
         glReadPixels(0, 0, res, res, GL_RGBA, GL_FLOAT, nullptr);
         sMask->flush();
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         sCountPending.store(true, std::memory_order_relaxed);
-        FSGLStream::recordCall(&gl_count_mask, ((U64)(U32)res << 32) | (U64)sCountPBO);
+        FSGLStream::recordCall(&gl_count_mask, ((U64)(U32)res << 32) | (U64)sCountPBO.name());
         return false;
     }
 
@@ -630,11 +627,10 @@ namespace
 
     void releaseCountPBO()
     {
-        if (sCountPBO)
+        if (sCountPBO.isAllocated())
         {
             // In stream order, after any read back still queued for it
-            glDeleteBuffers(1, &sCountPBO);
-            sCountPBO = 0;
+            sCountPBO.release();
             sCountPBORes = 0;
         }
     }

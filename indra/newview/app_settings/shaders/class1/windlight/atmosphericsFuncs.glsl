@@ -153,23 +153,61 @@ float ambientLighting(vec3 norm, vec3 light_dir)
     return ambient;
 }
 
-// return lit amblit in linear space, leave sunlit and additive in sRGB space
-void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive,
-                         out vec3 atten)
+// <FS:Trish> Weather: the normal's part of the lit amblit, apart, so the lying snow (softenLightF.glsl) can take it
+// again for its own normal from the same calcAtmosphericVars amblit (amb_srgb), without the rest of the atmospherics
+vec3 fsAmblitLinear(vec3 amb_srgb, vec3 norm, vec3 light_dir)
 {
-    calcAtmosphericVars(inPositionEye, light_dir, 1.0, sunlit, amblit, additive, atten);
-
-    amblit *= ambientLighting(norm, light_dir);
+    vec3 amblit = amb_srgb * ambientLighting(norm, light_dir);
 
     if (classic_mode < 1)
     {
         amblit = srgb_to_linear(amblit);
         amblit = vec3(dot(amblit, vec3(0.2126, 0.7152, 0.0722)));
-        sunlit = srgb_to_linear(sunlit);
     }
 
     // multiply to get similar colors as when the "scaleSoftClip" implementation was doubling color values
     // (allows for mixing of light sources other than sunlight e.g. reflection probes)
+    return amblit * sky_ambient_scale;
+}
+
+// calcAtmosphericVarsLinear, also giving calcAtmosphericVars' amblit for fsAmblitLinear
+void fsCalcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive,
+                         out vec3 atten, out vec3 amb_srgb)
+{
+    calcAtmosphericVars(inPositionEye, light_dir, 1.0, sunlit, amb_srgb, additive, atten);
+
+    amblit = fsAmblitLinear(amb_srgb, norm, light_dir);
+
+    if (classic_mode < 1)
+    {
+        sunlit = srgb_to_linear(sunlit);
+    }
+
     sunlit *= sky_sunlight_scale;
-    amblit *= sky_ambient_scale;
+}
+// </FS:Trish>
+
+// return lit amblit in linear space, leave sunlit and additive in sRGB space
+void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 additive,
+                         out vec3 atten)
+{
+    // <FS:Trish> Weather: one body with fsCalcAtmosphericVarsLinear
+    //calcAtmosphericVars(inPositionEye, light_dir, 1.0, sunlit, amblit, additive, atten);
+    //
+    //amblit *= ambientLighting(norm, light_dir);
+    //
+    //if (classic_mode < 1)
+    //{
+    //    amblit = srgb_to_linear(amblit);
+    //    amblit = vec3(dot(amblit, vec3(0.2126, 0.7152, 0.0722)));
+    //    sunlit = srgb_to_linear(sunlit);
+    //}
+    //
+    //// multiply to get similar colors as when the "scaleSoftClip" implementation was doubling color values
+    //// (allows for mixing of light sources other than sunlight e.g. reflection probes)
+    //sunlit *= sky_sunlight_scale;
+    //amblit *= sky_ambient_scale;
+    vec3 amb_srgb;
+    fsCalcAtmosphericVarsLinear(inPositionEye, norm, light_dir, sunlit, amblit, additive, atten, amb_srgb);
+    // </FS:Trish>
 }

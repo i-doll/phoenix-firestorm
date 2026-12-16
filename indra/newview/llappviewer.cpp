@@ -31,6 +31,8 @@
 #include "fsrender/post/fsfsr.h" // <FS:Trish/> FSRenderFSRFrameGenHalveLimit
 #include "fsrender/budget/fsvrampaging.h" // <FS:Trish/> FSVRAMPagingRecovery
 #include "fsdiskthread.h" // <FS:Trish/> FSPerfDiskThread
+#include <mutex> // <FS:Trish/> FSPerfDiskThread: writeDebugInfo
+#include <thread> // <FS:Trish/> the frame limiter's yield
 #include "llkeyframemotion.h" // <FS:Trish/> FSPerfDiskThread
 #include "llvolume.h" // <FS:Trish/> FSPerfBackgroundVolumeFree
 #include "fsgputimers.h" // <FS:Trish/> FSRenderGPUTimings
@@ -229,6 +231,7 @@
 #include "fsrender/debug/fsstallwatch.h" // <FS:Trish/>
 #include "fsasyncfilewriter.h" // <FS:Trish/>
 #include "fsrender/environment/fswindfield.h" // <FS:Trish/> FSRenderWindEffects
+#include "fsweathersound.h" // <FS:Trish/> Weather: rain sound
 #include "llimageworker.h"
 #include "llevents.h"
 
@@ -2493,6 +2496,22 @@ void sendGameControlData()
     LLPanelPreferenceGameControl::updateDataOutput();
 }
 
+// <FS:Trish> the frame limiter's wait: sleeps to 2 ms before the frame time (a sleep can wake up to 2 ms late),
+// then yields until the exact frame time
+static void fs_wait_frame(const LLTimer& timer, F64 frame_s)
+{
+    const F64 sleep_s = frame_s - timer.getElapsedTimeF64() - 0.002;
+    if (sleep_s >= 0.001)
+    {
+        ms_sleep((U32)(sleep_s * 1000.0));
+    }
+    while (timer.getElapsedTimeF64() < frame_s)
+    {
+        std::this_thread::yield();
+    }
+}
+// </FS:Trish>
+
 bool LLAppViewer::doFrame()
 {
     FSRenderThread::frameStart(); // <FS:Trish/> FSRenderThread: start, check setting, stats
@@ -2548,7 +2567,11 @@ bool LLAppViewer::doFrame()
 
     LLEventPump& mainloop(LLEventPumps::instance().obtain("mainloop"));
     LLSD newFrame;
-    LLTimer frameTimer; // <FS:Beq/> relocated - <FS:Ansariel> FIRE-22297: FPS limiter not working properly on Mac/Linux
+    // <FS:Trish> the frame limiter measures the whole period, from the end of one wait to the end of the next, so the
+    // time between two doFrame calls counts too
+    //LLTimer frameTimer; // <FS:Beq/> relocated - <FS:Ansariel> FIRE-22297: FPS limiter not working properly on Mac/Linux
+    static LLTimer frameTimer;
+    // </FS:Trish>
     {
         LLPerfStats::RecordSceneTime T (LLPerfStats::StatType_t::RENDER_IDLE); // perf stats
 // <FS:Beq> profiling enablement.
@@ -2896,14 +2919,27 @@ bool LLAppViewer::doFrame()
                 //F32 min_frame_time = 1.f / (F32)max_fps;
                 F32 min_frame_time = fs_fg_cap > 0.f ? 1.f / fs_fg_cap : 1.f / (F32)max_fps;
                 // </FS:Trish>
-                S32 milliseconds_to_sleep = llclamp((S32)((min_frame_time - frameTimer.getElapsedTimeF64()) * 1000.f), 0, 1000);
-                FSMoving::noteLimiterSleep(milliseconds_to_sleep); // <FS:Trish/> FSRenderMovingRebuildBudget: the sleep is no work
-                if (milliseconds_to_sleep > 0)
+                // <FS:Trish> wait to the exact frame time: the old whole-millisecond sleep rounded down and woke up to
+                // 2 ms late, so frames at a 60 fps cap came 15.7 to 18 ms apart and the camera stepped unevenly
+                //S32 milliseconds_to_sleep = llclamp((S32)((min_frame_time - frameTimer.getElapsedTimeF64()) * 1000.f), 0, 1000);
+                //FSMoving::noteLimiterSleep(milliseconds_to_sleep); // <FS:Trish/> FSRenderMovingRebuildBudget: the sleep is no work
+                //if (milliseconds_to_sleep > 0)
+                //{
+                //    LL_PROFILE_ZONE_NAMED_CATEGORY_APP("sleep2");
+                //    FSSettingsTuner::addCapSleep(milliseconds_to_sleep); // <FS:Trish/> Suggest settings: time the frame limit leaves spare
+                //    ms_sleep(milliseconds_to_sleep);
+                //}
+                const F64 elapsed_s = frameTimer.getElapsedTimeF64(); // plain seconds: llclamp can't mix F64Seconds and F64
+                const F64 wait_s = llclamp((F64)min_frame_time - elapsed_s, 0.0, 1.0);
+                const S32 milliseconds_to_sleep = (S32)ll_round(wait_s * 1000.0);
+                FSMoving::noteLimiterSleep(milliseconds_to_sleep);
+                if (wait_s > 0.0)
                 {
                     LL_PROFILE_ZONE_NAMED_CATEGORY_APP("sleep2");
-                    FSSettingsTuner::addCapSleep(milliseconds_to_sleep); // <FS:Trish/> Suggest settings: time the frame limit leaves spare
-                    ms_sleep(milliseconds_to_sleep);
+                    FSSettingsTuner::addCapSleep(milliseconds_to_sleep);
+                    fs_wait_frame(frameTimer, min_frame_time);
                 }
+                // </FS:Trish>
             }
             // <FS:Trish> FSMenuFPSLimit: the startup, login, loading, teleport and logout screens
             // have nothing worth hundreds of frames a second. Uncapped, the world drawn behind the
@@ -2915,11 +2951,11 @@ bool LLAppViewer::doFrame()
                 if (menu_fps > 0)
                 {
                     const F64 min_frame_time = 1.0 / (F64)llmax((U32)menu_fps, 5u);
-                    const S32 milliseconds_to_sleep = llclamp((S32)((min_frame_time - frameTimer.getElapsedTimeF64()) * 1000.0), 0, 200);
-                    if (milliseconds_to_sleep > 0)
+                    const F64 elapsed_s = frameTimer.getElapsedTimeF64(); // plain seconds: llmin can't mix F64Seconds and F64
+                    if (elapsed_s < min_frame_time)
                     {
                         LL_PROFILE_ZONE_NAMED_CATEGORY_APP("sleep menu fps");
-                        ms_sleep(milliseconds_to_sleep);
+                        fs_wait_frame(frameTimer, llmin(min_frame_time, elapsed_s + 0.2));
                     }
                 }
             }
@@ -3160,6 +3196,7 @@ bool LLAppViewer::cleanup()
     // <FS:Trish> FSPerfDiskThread: finish its lookups before the asset storage goes; their follow ups are
     // dropped with the storage
     LLKeyframeMotion::sFSDeferCacheRead = false;
+    LLError::setFSAsyncFileLog(false); // shutdown's log lines go straight to disk, in case it crashes
     FSDiskThread::shutdown();
     // </FS:Trish>
     delete gAssetStorage;
@@ -3765,6 +3802,7 @@ bool LLAppViewer::initThreads()
     {
         FSDiskThread::setEnabled(enabled);
         LLKeyframeMotion::sFSDeferCacheRead = enabled;
+        LLError::setFSAsyncFileLog(enabled); // and log file lines below warnings from a writer thread
     };
     apply_disk_thread(gSavedSettings.getBOOL("FSPerfDiskThread"));
     // FSPerfBackgroundVolumeFree: free object geometry on a worker
@@ -5343,7 +5381,17 @@ bool LLAppViewer::initWindow()
     return true;
 }
 
-void LLAppViewer::writeDebugInfo(bool isStatic)
+// <FS:Trish> FSPerfDiskThread: writeDebugInfo's queued writes. Each write takes a generation; a queued
+// write that's been overtaken by a later one (a crash or error path writing in place) is dropped, so
+// an older snapshot never replaces a newer one.
+static std::atomic<U32> sFSDebugInfoGen{ 0 };
+static std::timed_mutex sFSDebugInfoMutex;
+// </FS:Trish>
+
+// <FS:Trish> FSPerfDiskThread
+//void LLAppViewer::writeDebugInfo(bool isStatic)
+void LLAppViewer::writeDebugInfo(bool isStatic, bool fs_async)
+// </FS:Trish>
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_LOGGING; // <FS:Beq/> improve instrumentation 
     // <FS:Beq> Linux snapshots report context outside the crash handler.
@@ -5371,6 +5419,32 @@ void LLAppViewer::writeDebugInfo(bool isStatic)
         : getDynamicDebugFile() );
 
     LL_INFOS() << "Writing debug file " << *debug_filename << LL_ENDL;
+
+    // <FS:Trish> FSPerfDiskThread: opening and rewriting the file goes through every file system filter
+    // and could hold the main thread for seconds on a busy disk; serialize here, write there
+    U32 gen = ++sFSDebugInfoGen;
+    if (fs_async && FSDiskThread::isEnabled())
+    {
+        std::ostringstream str;
+        isStatic ?  LLSDSerialize::toPrettyXML(gDebugInfo, str)
+                 :  LLSDSerialize::toPrettyXML(gDebugInfo["Dynamic"], str);
+        if (FSDiskThread::post([gen, filename = *debug_filename, text = str.str()]()
+            {
+                std::lock_guard<std::timed_mutex> lock(sFSDebugInfoMutex);
+                if (gen == sFSDebugInfoGen.load())
+                {
+                    llofstream out(filename.c_str());
+                    out << text;
+                }
+            }))
+        {
+            return;
+        }
+    }
+    // Waits for a queued write in progress, but not forever: this runs on crash paths too
+    std::unique_lock<std::timed_mutex> fs_lock(sFSDebugInfoMutex, std::chrono::milliseconds(500));
+    // </FS:Trish>
+
     llofstream out_file(debug_filename->c_str());
 
     isStatic ?  LLSDSerialize::toPrettyXML(gDebugInfo, out_file)
@@ -8654,6 +8728,7 @@ void LLAppViewer::disconnectViewer()
     LL_INFOS() << "Disconnecting viewer!" << LL_ENDL;
 
     idmcp::shutdown(); // <ID> Stop the embedded MCP server before viewer teardown
+    if (FSWeatherSound::instanceExists()) { FSWeatherSound::instance().silence(); } // <FS:Trish/> Weather: the rain loops play on when update stops
 
     // Dump our frame statistics
 

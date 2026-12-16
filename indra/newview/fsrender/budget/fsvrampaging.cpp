@@ -32,6 +32,14 @@
 // this session. A recovery that didn't bring it down raises the baseline to what is left: that
 // part isn't anything a recovery can move, and it shouldn't trigger another one.
 //
+// Pressure. Windows only pages video memory out when the process is at its budget. Below it, any
+// growth of the non-local use is the driver's own placement: the AMD driver keeps streamed and
+// dynamic buffers and upload staging in system memory, and that grows as a scene loads with most
+// of video memory free. So growth while video memory has had room for a while (not within
+// PRESSURE_WINDOW of being near the budget) raises the baseline with it, and only growth near the
+// budget counts as paged out. Without this, a scene loading on AMD looked like paging and set off
+// a recovery with half of video memory free.
+//
 // Room. Recreated targets are allocated where the OS has room; with less free budget than what is
 // paged out they would only be paged out again. So a recovery waits until the free budget covers
 // the paged-out amount plus a margin, which the texture discard bias makes as it shrinks textures.
@@ -54,6 +62,7 @@
 #include "lldrawable.h"
 #include "llpointer.h"
 #include "llgl.h"
+#include "llimage.h"
 #include "llimagegl.h"
 #include "llrendertarget.h"
 #include "llspatialpartition.h"
@@ -63,13 +72,24 @@
 #include "lltimer.h"
 #include "llviewercontrol.h"
 #include "llviewerdisplay.h"
+#include "llvertexbuffer.h"
 #include "llviewerwindow.h"
 #include "llwindow.h"
 #include "pipeline.h"
+#include "workqueue.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <deque>
+#include <functional>
+#include <unordered_map>
+#include <vector>
+
+#if LL_WINDOWS
+#include "llwin32headers.h"
+#include <psapi.h>
+#endif
 
 namespace
 {
@@ -89,6 +109,9 @@ namespace
     constexpr F32 DEFAULT_BYTES_PER_PIXEL = 96.f; // before any allocation was measured
     constexpr F32 TEXTURE_FLOOR_MB = 2048.f;    // textures the bias isn't expected to shrink below
     constexpr F32 TEXTURE_RECLAIM = 0.5f;       // and the part of the rest counted as room
+    constexpr F64 PRESSURE_WINDOW = 20.0;       // growth this long after being near the budget can be paging
+    constexpr F32 PRESSURE_MIN_MB = 512.f;      // near the budget: within this of it,
+    constexpr F32 PRESSURE_SHARE = 0.06f;       // or within this share of it, whichever is more
 
     F64 sNextCheck = 0.0;
     F64 sNextLog = 0.0;
@@ -103,6 +126,10 @@ namespace
     F32 sPendingFree = 0.f;
 
     F32 sBaselineMB = -1.f;                     // lowest non-local use (MB)
+    F32 sLastNonLocalMB = -1.f;                 // at the last read
+    F64 sLastNearBudget = -1.0e9;               // when video memory was last near the budget
+    F32 sFollowedMB = 0.f;                      // growth with room to spare, taken into the baseline since the last summary
+    F32 sFollowedTotalMB = 0.f;                 // and this session
     U32 sRecoveries = 0;
 
     F32 sCap = MAX_MULTIPLIER;                  // supersampling allowed
@@ -292,7 +319,8 @@ namespace
     }
 
     // While supersampling: video memory filling up or paging steps the cap down a notch
-    void guardSupersampling(F64 now, F32 free_mb, F32 non_local_mb)
+    // pressure: video memory was near the budget lately, the only time growth in system memory can be paging
+    void guardSupersampling(F64 now, F32 free_mb, F32 non_local_mb, bool pressure)
     {
         static LLCachedControl<bool> guard(gSavedSettings, "FSVRAMSupersampleGuard", true);
         if (!guard || sAppliedMultiplier <= 1.f || now - sLastGuardStep < GUARD_STEP_INTERVAL)
@@ -300,7 +328,7 @@ namespace
             return;
         }
         const bool full = free_mb < reserveMB() * 0.5f;
-        const bool paging = sNonLocalAtAllocation >= 0.f && non_local_mb > sNonLocalAtAllocation + GUARD_PAGING_MB;
+        const bool paging = pressure && sNonLocalAtAllocation >= 0.f && non_local_mb > sNonLocalAtAllocation + GUARD_PAGING_MB;
         if (!full && !paging)
         {
             return;
@@ -313,6 +341,162 @@ namespace
                                              llmax(0.f, non_local_mb - sNonLocalAtAllocation), sCap)
                                  << LL_ENDL;
         gResizeScreenTexture = true;
+    }
+
+    // ---- Memory commit (FSMemoryCommit) ----
+    // The viewer commits far more memory than it touches (about 30 GB committed against a 15 to 17 GB working set on
+    // both NVIDIA and AMD), which pushes 32 GB machines into paging. These lines show where it goes: every minute the
+    // commit next to what the viewer itself knows it holds, and every 5 minutes (or when the commit jumps) a walk of
+    // the address space on a worker thread, by kind of memory and by allocation size.
+    // Read only; Windows only.
+    constexpr F64 COMMIT_LOG_INTERVAL = 60.0;
+    constexpr F64 COMMIT_WALK_INTERVAL = 300.0;
+    constexpr F64 COMMIT_JUMP_MIN_INTERVAL = 10.0;
+    constexpr F32 COMMIT_JUMP_MB = 2048.f;      // commit growth since the last line that logs at once, with a walk
+    F64 sNextCommitLog = 0.0;
+    F64 sNextCommitWalk = 0.0;
+    F64 sLastCommitLog = -1.0e9;
+    F32 sLastCommitMB = -1.f;
+    std::atomic<bool> sCommitWalkRunning{ false };
+
+#if LL_WINDOWS
+    // The address space by kind and by allocation. On a worker thread: tens of thousands of
+    // VirtualQuery calls, a few milliseconds to tens of them.
+    void walkAddressSpace()
+    {
+        U64 priv = 0, mapped = 0, image = 0, reserved = 0;
+        std::unordered_map<void*, U64> by_alloc;
+        by_alloc.reserve(65536);
+        MEMORY_BASIC_INFORMATION mbi;
+        char* p = nullptr;
+        U32 regions = 0;
+        while (VirtualQuery(p, &mbi, sizeof(mbi)) == sizeof(mbi))
+        {
+            ++regions;
+            if (mbi.State == MEM_COMMIT)
+            {
+                if (mbi.Type == MEM_PRIVATE)
+                {
+                    priv += mbi.RegionSize;
+                    by_alloc[mbi.AllocationBase] += mbi.RegionSize;
+                }
+                else if (mbi.Type == MEM_MAPPED)
+                {
+                    mapped += mbi.RegionSize;
+                }
+                else if (mbi.Type == MEM_IMAGE)
+                {
+                    image += mbi.RegionSize;
+                }
+            }
+            else if (mbi.State == MEM_RESERVE)
+            {
+                reserved += mbi.RegionSize;
+            }
+            char* next = (char*)mbi.BaseAddress + mbi.RegionSize;
+            if (next <= p)
+            {
+                break;
+            }
+            p = next;
+        }
+
+        // private commit by the size of the allocation it belongs to
+        constexpr U64 MB = 1024ull * 1024ull;
+        const U64 limits[4] = { MB, 16 * MB, 256 * MB, ~0ull };
+        U64 bucket_bytes[4] = {};
+        U32 bucket_count[4] = {};
+        std::vector<U64> sizes;
+        sizes.reserve(by_alloc.size());
+        for (const auto& [base, bytes] : by_alloc)
+        {
+            sizes.push_back(bytes);
+            for (int i = 0; i < 4; ++i)
+            {
+                if (bytes < limits[i])
+                {
+                    bucket_bytes[i] += bytes;
+                    ++bucket_count[i];
+                    break;
+                }
+            }
+        }
+        const size_t top_n = llmin<size_t>(8, sizes.size());
+        std::partial_sort(sizes.begin(), sizes.begin() + top_n, sizes.end(), std::greater<U64>());
+        std::string top;
+        for (size_t i = 0; i < top_n; ++i)
+        {
+            top += llformat("%s%llu", i ? ", " : "", (unsigned long long)(sizes[i] / MB));
+        }
+
+        // No heap totals: HeapSummary holds each heap's lock while it walks it, and with several GB of heap that
+        // stalled every malloc and free on the main thread for 1 to 3 s.
+        auto mb = [](U64 bytes) { return (unsigned long long)(bytes >> 20); };
+        LL_INFOS("FSMemoryCommit") << llformat("Address space: private committed %llu MB in %u allocations (under 1 MB: %u, %llu MB; 1 to 16 MB: %u, "
+                                               "%llu MB; 16 to 256 MB: %u, %llu MB; 256 MB or more: %u, %llu MB; largest MB: %s), mapped %llu MB, "
+                                               "program images %llu MB, reserved only %llu MB, %u regions",
+                                               mb(priv), (U32)by_alloc.size(), bucket_count[0], mb(bucket_bytes[0]), bucket_count[1],
+                                               mb(bucket_bytes[1]), bucket_count[2], mb(bucket_bytes[2]), bucket_count[3], mb(bucket_bytes[3]),
+                                               top.c_str(), mb(mapped), mb(image), mb(reserved), regions)
+                                   << LL_ENDL;
+    }
+#endif
+
+    // Once a frame from tick(): the commit and what the viewer knows it holds, every minute or on a jump
+    void logMemoryCommit(F64 now, F32 used_mb, F32 budget_mb, F32 non_local_mb)
+    {
+#if LL_WINDOWS
+        static LLCachedControl<bool> enabled(gSavedSettings, "FSLogMemoryCommit", false);
+        if (!enabled)
+        {
+            return;
+        }
+        PROCESS_MEMORY_COUNTERS_EX pmc = {};
+        pmc.cb = sizeof(pmc);
+        if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc)))
+        {
+            return;
+        }
+        const F32 commit_mb = toMB(pmc.PrivateUsage);
+        const bool jump = sLastCommitMB >= 0.f && commit_mb - sLastCommitMB >= COMMIT_JUMP_MB && now - sLastCommitLog >= COMMIT_JUMP_MIN_INTERVAL;
+        if (now < sNextCommitLog && !jump)
+        {
+            return;
+        }
+        sNextCommitLog = now + COMMIT_LOG_INTERVAL;
+        sLastCommitLog = now;
+        const F32 grown_mb = sLastCommitMB >= 0.f ? commit_mb - sLastCommitMB : 0.f;
+        sLastCommitMB = commit_mb;
+
+        MEMORYSTATUSEX ms = {};
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        LL_INFOS("FSMemoryCommit") << llformat("Commit %.0f MB (%+.0f MB since the last line%s), working set %.0f MB; system RAM %.0f MB free of %.0f MB, "
+                                               "commit limit %.0f MB free of %.0f MB; video memory %.0f of %.0f MB, in system memory for the GPU %.0f MB; "
+                                               "what the viewer counts: GL textures %.0f MB, vertex buffers %.0f MB, render targets %.0f MB (counted at "
+                                               "4 bytes a pixel), compressed images in memory %.0f MB, %d decoded images, %d objects",
+                                               commit_mb, grown_mb, jump ? ", a jump" : "", toMB(pmc.WorkingSetSize), toMB(ms.ullAvailPhys),
+                                               toMB(ms.ullTotalPhys), toMB(ms.ullAvailPageFile), toMB(ms.ullTotalPageFile), used_mb, budget_mb,
+                                               non_local_mb, toMB(LLImageGL::getTextureBytesAllocated()), toMB(LLVertexBuffer::getBytesAllocated()),
+                                               toMB(LLRenderTarget::sBytesAllocated), toMB((U64)llmax(0, LLImageFormatted::sGlobalFormattedMemory)),
+                                               LLImageRaw::sRawImageCount, gObjectList.getNumObjects())
+                                   << LL_ENDL;
+
+        if ((now >= sNextCommitWalk || jump) && !sCommitWalkRunning.exchange(true))
+        {
+            sNextCommitWalk = now + COMMIT_WALK_INTERVAL;
+            auto walk = []()
+            {
+                walkAddressSpace();
+                sCommitWalkRunning = false;
+            };
+            LL::WorkQueue::ptr_t queue = LL::WorkQueue::getInstance("General");
+            if (!queue || !queue->post(walk))
+            {
+                sCommitWalkRunning = false; // no worker: skip it rather than walk on the main thread
+            }
+        }
+#endif
     }
 }
 
@@ -410,11 +594,26 @@ void FSVRAMPaging::tick()
     {
         return;
     }
+    logMemoryCommit(now, used_mb, budget_mb, non_local_mb);
+    const F32 free_mb = llmax(0.f, budget_mb - used_mb);
+    if (free_mb < llmax(PRESSURE_MIN_MB, budget_mb * PRESSURE_SHARE))
+    {
+        sLastNearBudget = now;
+    }
+    const bool pressure = now - sLastNearBudget <= PRESSURE_WINDOW;
+    // Growth with room to spare is the driver placing buffers in system memory, not the OS paging them out
+    if (sBaselineMB >= 0.f && sLastNonLocalMB >= 0.f && non_local_mb > sLastNonLocalMB && !pressure)
+    {
+        const F32 grown = non_local_mb - sLastNonLocalMB;
+        sBaselineMB += grown;
+        sFollowedMB += grown;
+        sFollowedTotalMB += grown;
+    }
+    sLastNonLocalMB = non_local_mb;
     if (sBaselineMB < 0.f || non_local_mb < sBaselineMB)
     {
         sBaselineMB = non_local_mb;
     }
-    const F32 free_mb = llmax(0.f, budget_mb - used_mb);
     const F32 excess_mb = llmax(0.f, non_local_mb - sBaselineMB);
 
     static LLCachedControl<S32> recover_mb_setting(gSavedSettings, "FSVRAMPagingRecoverMB", 256);
@@ -424,13 +623,17 @@ void FSVRAMPaging::tick()
     {
         sNextLog = now + LOG_INTERVAL;
         sNextPagedLog = now + PAGED_LOG_INTERVAL;
-        LL_INFOS("FSVRAMPaging") << llformat("Video memory %.0f of %.0f MB budget; in system memory for the GPU %.0f MB (lowest this session %.0f MB, "
-                                             "%.0f MB above it); screen targets about %.0f MB at %.2fx; %u recoveries",
-                                             used_mb, budget_mb, non_local_mb, sBaselineMB, excess_mb, sScreenMB, sAppliedMultiplier, sRecoveries)
+        LL_INFOS("FSVRAMPaging") << llformat("Video memory %.0f of %.0f MB budget; in system memory for the GPU %.0f MB (baseline %.0f MB, "
+                                             "%.0f MB above it counted as paged out); %.0f MB grew there with video memory to spare since the "
+                                             "last line (%.0f MB this session: the driver's own placement, not paging, taken into the baseline); "
+                                             "near the budget %s; screen targets about %.0f MB at %.2fx; %u recoveries",
+                                             used_mb, budget_mb, non_local_mb, sBaselineMB, excess_mb, sFollowedMB, sFollowedTotalMB,
+                                             pressure ? "in the last 20 s" : "not lately", sScreenMB, sAppliedMultiplier, sRecoveries)
                                  << LL_ENDL;
+        sFollowedMB = 0.f;
     }
 
-    guardSupersampling(now, free_mb, non_local_mb);
+    guardSupersampling(now, free_mb, non_local_mb, pressure);
 
     // A recovery waiting to be judged: what it didn't bring down is not ours to move
     if (sJudgeAt >= 0.0)

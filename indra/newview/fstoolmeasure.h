@@ -32,7 +32,7 @@
 
 class LLPickInfo;
 
-// <FS:Trish> Measuring tool. While the Measure window picks points, this tool is set as the
+// Measuring tool. While the Measure window picks points, this tool is set as the
 // transient tool so a left click in-world picks a surface point instead of touching, walking or
 // sitting. Esc or a right click stops picking. The picked points are handed to FSFloaterMeasure,
 // which keeps them; the line between them is drawn by renderInWorld() from render_hud_elements(),
@@ -66,6 +66,5 @@ public:
 private:
     static void pickCallback(const LLPickInfo& pick_info);
 };
-// </FS:Trish>
 
 #endif // FS_TOOLMEASURE_H

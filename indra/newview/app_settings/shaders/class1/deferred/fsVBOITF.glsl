@@ -53,7 +53,15 @@
 // the link whole otherwise, though no such program is built.
 
 uniform vec4 fs_vboit_depth;    // ln(near), virtual slices per unit of ln(depth), virtual slices, physical slices
-uniform vec4 fs_vboit_sample;   // 1 / screen width, 1 / screen height, look-back in physical slices, 0
+uniform vec4 fs_vboit_sample;   // 1 / screen width, 1 / screen height, look-back in physical slices,
+                                // transmittance under which a layer takes the cheap lighting (0 = never)
+uniform vec2 fs_vboit_grid_scale; // screen pixels per grid texel (imageSize needs GLSL 4.30; these compile as 4.20)
+
+// FSPerfAlphaVBOITCheapHidden
+float fsVBOITCheapBelow()
+{
+    return fs_vboit_sample.w;
+}
 
 #if __VERSION__ >= 420
 // The units are fixed (fsvboit.cpp binds them the same way); the shader manager never assigns these names
@@ -80,6 +88,14 @@ vec2 fsVBOITSlice(float view_depth)
 }
 
 #ifdef FS_VBOIT_SPLAT
+// The splat draws at the grid's resolution: the screen pixel in the middle of this fragment's grid cell, for
+// reads of screen sized textures (the soft particle depth)
+ivec2 fsVBOITScreenPixel()
+{
+    vec2 screen = 1.0 / fs_vboit_sample.xy;
+    return ivec2(clamp(gl_FragCoord.xy * fs_vboit_grid_scale, vec2(0.0), screen - 1.0));
+}
+
 void fsVBOITOverflow(ivec2 xy, int slice)
 {
     imageAtomicMin(fs_vboit_overflow, xy, uint(slice));
@@ -177,6 +193,11 @@ float fsVBOITTransmittance()
 #ifdef FS_VBOIT_SPLAT
 void fsVBOITSplat(float alpha)
 {
+}
+
+ivec2 fsVBOITScreenPixel()
+{
+    return ivec2(gl_FragCoord.xy);
 }
 #endif
 

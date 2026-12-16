@@ -89,7 +89,7 @@ std::atomic<bool> FSDecodedTextureCache::sUncompressed{ false };
 // static
 FSDecodedTextureCache& FSDecodedTextureCache::instance()
 {
-    // <FS:Trish> Never destroyed: as a static its writer pool was destroyed after main returned, when the fiber
+    // Never destroyed: as a static its writer pool was destroyed after main returned, when the fiber
     // machinery its queue locks is gone; the lock threw (boost lock_error) out of a destructor and every exit
     // ended in std::terminate, with Windows then holding the process for minutes over its crash report.
     // shutdown() closes the pool in LLAppViewer::cleanup; the process's exit ends its thread.
@@ -97,7 +97,6 @@ FSDecodedTextureCache& FSDecodedTextureCache::instance()
     //return sInstance;
     static FSDecodedTextureCache* sInstance = new FSDecodedTextureCache();
     return *sInstance;
-    // </FS:Trish>
 }
 
 // static
@@ -158,7 +157,7 @@ void FSDecodedTextureCache::init(const std::string& cache_dir, bool purge, bool 
 
     gAgent.addRegionChangedCallback([this]() { onRegionChanged(); });
 
-    // <FS:Trish> Up to FSDecodedTextureCacheSizeMB of files: deleting them here, on the main thread before
+    // Up to FSDecodedTextureCacheSizeMB of files: deleting them here, on the main thread before
     // the login screen, froze startup for minutes after a cache clear. The folder is moved aside instead
     // and deleted by the writer thread below.
     if (purge && !read_only)
@@ -169,31 +168,27 @@ void FSDecodedTextureCache::init(const std::string& cache_dir, bool purge, bool 
             gDirUtilp->deleteDirAndContents(mDir);
         }
     }
-    // </FS:Trish>
     LLFile::mkdir(mDir);
 
     mWriter = std::make_unique<LL::ThreadPool>("FSDecodedTextureCache", 1);
     mWriter->start();
 #if LL_WINDOWS
-    // <FS:Trish> Its writes are many MB a texture (more uncompressed) and come in bursts when arriving
+    // Its writes are many MB a texture (more uncompressed) and come in bursts when arriving
     // somewhere: in background mode Windows gives its disk and memory use the lowest priority, so they
     // no longer hold up the rest of the viewer's file access
     mWriter->getQueue().post([]()
         {
             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         });
-    // </FS:Trish>
 #endif
     mWriter->getQueue().post([this]() { scan(); });
-    // <FS:Trish> after the index: the cache is usable while old folders are still being deleted
+    // after the index: the cache is usable while old folders are still being deleted
     if (!read_only)
     {
         mWriter->getQueue().post([this]() { deleteOldDirs(); });
     }
-    // </FS:Trish>
 }
 
-// <FS:Trish>
 namespace
 {
     constexpr const char* OLD_DIR_MARK = ".old.";
@@ -253,12 +248,11 @@ void FSDecodedTextureCache::deleteOldDirs()
         LL_INFOS("DecodedTextureCache") << "Deleted " << old_dirs.size() << " old cache folder(s), " << files << " files" << LL_ENDL;
     }
 }
-// </FS:Trish>
 
 void FSDecodedTextureCache::shutdown()
 {
     mReady = false;
-    mStopping = true; // <FS:Trish/> a background deletion stops
+    mStopping = true; // a background deletion stops
     if (mWriter)
     {
         mWriter->close();
@@ -275,7 +269,7 @@ void FSDecodedTextureCache::clear()
     }
     if (mWriter && !mReadOnly)
     {
-        // <FS:Trish> moved aside and deleted file by file, so exiting soon after doesn't wait for it
+        // moved aside and deleted file by file, so exiting soon after doesn't wait for it
         mWriter->getQueue().post([this]()
             {
                 if (!moveDirAside())
@@ -286,7 +280,6 @@ void FSDecodedTextureCache::clear()
                 mReady = true;
                 deleteOldDirs();
             });
-        // </FS:Trish>
     }
 }
 
@@ -740,14 +733,13 @@ void FSDecodedTextureCache::store(const LLUUID& id, const LLPointer<LLImageRaw>&
     {
         std::lock_guard<std::mutex> lock(mMutex);
         auto it = mEntries.find(id);
-        // <FS:Trish> Each pending write holds its decoded pixels in memory: with the writer at
+        // Each pending write holds its decoded pixels in memory: with the writer at
         // background priority behind a busy disk, stop queueing more than this and keep the rest for
         // another visit
         if (mPendingWrites.size() >= 48)
         {
             return;
         }
-        // </FS:Trish>
         if ((it != mEntries.end() && it->second.mDiscard <= discard) || !mPendingWrites.insert(id).second)
         {
             return;
@@ -1401,12 +1393,11 @@ private:
             "experimental_rendering_tab",
             "experimental_shadows_tab",
             "experimental_performance_tab",
-            // <FS:Trish> Sections moved here from the tabs above when the Experimental tabs were sorted
+            // Sections moved here from the tabs above when the Experimental tabs were sorted
             // by subject (texture uploads; avatar performance, login, skin, hair). Their other settings,
             // which presets never covered, are in preset_excluded_settings.
             "experimental_textures_tab",
             "experimental_avatar_tab"
-            // </FS:Trish>
         };
 
         // Settings on those tabs that are not part of the look, such as driver workarounds that

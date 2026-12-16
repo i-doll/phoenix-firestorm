@@ -21,7 +21,7 @@ class LLProgressBar;
 class LLScrollListCtrl;
 class LLTextBox;
 
-// <FS:Trish> Every write is listed first: "Check" only reads, "Apply" acts on the list shown.
+// Every write is listed first: "Check" only reads, "Apply" acts on the list shown.
 class FSFloaterScriptRepos : public LLFloater
 {
 public:
@@ -144,6 +144,5 @@ private:
     std::string mIgnoreText;        // the ignore list and image choice the rows were made with
     bool mImagesOn{ false };
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERSCRIPTREPOS_H

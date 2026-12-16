@@ -32,12 +32,26 @@ in float target_pos_x;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 uniform float minimum_alpha;
+uniform float fs_shelter_min_alpha; // <FS:Trish/> Weather
 
 void main()
 {
     float alpha = texture(diffuseMap,vary_texcoord0.xy).a;
 
     alpha *= vertex_color.a;
+
+    // <FS:Trish> Weather: the shelter map counts a surface from this alpha (after the tint) whole,
+    // without the stipple below; 0 outside that pass
+    if (fs_shelter_min_alpha > 0.0)
+    {
+        if (alpha < fs_shelter_min_alpha)
+        {
+            discard;
+        }
+        frag_color = vec4(1,1,1,1);
+        return;
+    }
+    // </FS:Trish>
 
     if (alpha < 0.05) // treat as totally transparent
     {

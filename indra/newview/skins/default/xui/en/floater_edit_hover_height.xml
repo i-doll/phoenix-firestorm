@@ -5,9 +5,9 @@
  can_minimize="true"
  can_close="true"
  can_resize="true"
- min_height="75"
+ min_height="117"
  min_width="280"
- height="75"
+ height="117"
  layout="topleft"
  name="HoverHeight"
  single_instance="true"
@@ -16,6 +16,13 @@
  save_visibility="true"
  title="Set Hover Height"
  width="515">
+  <!-- <FS:Trish> Hover per outfit and while sitting -->
+  <string name="editing_general">Editing the general hover height</string>
+  <string name="editing_outfit">Editing the hover height of outfit &quot;[NAME]&quot;</string>
+  <string name="editing_sitting">Editing the hover height while sitting</string>
+  <string name="outfit_tooltip">Outfit &quot;[NAME]&quot; keeps its own hover height, used whenever it is worn. Unchecked, it uses the general hover height.</string>
+  <string name="no_outfit_tooltip">Wear an outfit from the Outfits list to give it its own hover height.</string>
+  <!-- </FS:Trish> -->
       <slider
      enabled="false"
      decimal_digits="3"
@@ -71,4 +78,36 @@
      name="PlusButton"
      height="15"
      width="24"/>
+  <!-- <FS:Trish> Hover per outfit and while sitting -->
+  <check_box
+     follows="left|top"
+     height="15"
+     label="Remember for this outfit"
+     layout="topleft"
+     left="10"
+     name="FSHoverOutfitCheck"
+     top_pad="6"
+     width="237"/>
+  <check_box
+     control_name="FSHoverSitSeparate"
+     follows="left|top"
+     height="15"
+     label="Separate hover height while sitting"
+     layout="topleft"
+     left_pad="4"
+     name="FSHoverSitCheck"
+     tool_tip="While sitting, use a hover height of its own, set by changing the hover while seated."
+     top_delta="0"
+     width="250"/>
+  <text
+     follows="left|top|right"
+     height="15"
+     layout="topleft"
+     left="10"
+     name="FSHoverEditingText"
+     top_pad="6"
+     width="495">
+    Editing the general hover height
+  </text>
+  <!-- </FS:Trish> -->
 </floater>

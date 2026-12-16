@@ -401,6 +401,7 @@ void FSParallelAvatar::finishPose(LLVOAvatar* avatar)
 
     // Only visible avatars are queued. System avatar mesh vertices need to be reskinned.
     avatar->mNeedsSkin = true;
+    avatar->mFSPosedFrame = LLFrameTimer::getFrameCount(); // Weather: snow trails
 }
 
 //static

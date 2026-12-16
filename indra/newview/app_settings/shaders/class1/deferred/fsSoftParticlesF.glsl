@@ -41,6 +41,10 @@ uniform float fs_soft_particle_water;
 uniform sampler2D fs_soft_depth;
 uniform vec4 waterPlane;
 
+#ifdef FS_VBOIT_SPLAT
+ivec2 fsVBOITScreenPixel(); // fsVBOITF.glsl: the splat copies draw at the VBOIT grid's resolution
+#endif
+
 // distance from the camera of a window depth
 float fsSoftParticleDistance(float window_depth)
 {
@@ -59,7 +63,11 @@ float fsSoftParticleFade()
     {
         return 1.0;
     }
+#ifdef FS_VBOIT_SPLAT
+    float scene = texelFetch(fs_soft_depth, fsVBOITScreenPixel(), 0).r;
+#else
     float scene = texelFetch(fs_soft_depth, ivec2(gl_FragCoord.xy), 0).r;
+#endif
     float gap = fsSoftParticleDistance(scene) - fsSoftParticleDistance(gl_FragCoord.z);
     return clamp(gap * fs_soft_particle.x, 0.0, 1.0);
 }

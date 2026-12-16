@@ -53,8 +53,12 @@ namespace FSAvatarOcclusion
     constexpr U32 MAX_AVATARS = 16;
     constexpr U32 CAPSULES_PER_AVATAR = 14;
 
-    // FSRenderAvatarOcclusion: whether the soften program gets the permutation
+    // FSRenderAvatarOcclusion: whether the occlusion darkens anything
     bool enabled();
+
+    // Weather: whether the soften program gets the permutation: for the occlusion, or for
+    // the lying snow (FSWeather::loaded() and FSWeatherLyingSnow), which keeps off the capsules
+    bool linked();
 
     // Builds this view's capsules and binds them for the bound soften program, which must have
     // been built with FS_AVATAR_OCCLUSION (a no-op otherwise). The eye space is the current

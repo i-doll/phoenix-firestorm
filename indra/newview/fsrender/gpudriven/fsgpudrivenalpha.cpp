@@ -958,7 +958,8 @@ namespace
 
         const U32 command = (U32)sCommands.size();
         sCommands.push_back({ params.mCount, 1, c.mEntry->mIndex + params.mOffset, (GLint)c.mEntry->mVertex, command });
-        sRecords.push_back({ sMatrices.modelIndex(params.mModelMatrix, proj, view), tex_matrix, data, 0 });
+        sRecords.push_back({ sMatrices.modelIndex(params.mModelMatrix, proj, view), tex_matrix, data,
+                             fsGDDWeatherSlotBits(params) }); // the wearer's weather slot in bits 24-29
         sCommandSlot.push_back(slot);
         sCommandSource.push_back(c.mEntry->mSource);
         sCommandParams.push_back(&params);
@@ -975,7 +976,7 @@ namespace
         }
         for (size_t c = 0; c < sRecords.size(); ++c)
         {
-            sRecords[c].mSkin = sPaletteOffsets[c];
+            sRecords[c].mSkin = (sRecords[c].mSkin & FS_GDD_SKIN_KEPT_BITS) | sPaletteOffsets[c]; // the weather slot kept
         }
         return true;
     }
@@ -1189,6 +1190,7 @@ void fsGDDAlphaFlush(const fs_gdd_alpha_bind_t& bind)
                                    << "is left out" << LL_ENDL;
         return;
     }
+    LLRenderPass::fsApplyAvatarWeatherView(); // weather: the slots are in the records, the view isn't
     if (slot_family(slot) == F_FULLBRIGHT)
     {   // as the stock loop does when it switches to a fullbright program: the exposure map, if the program reads it
         LLGLSLShader::sFSLazyTextureEnable = true;

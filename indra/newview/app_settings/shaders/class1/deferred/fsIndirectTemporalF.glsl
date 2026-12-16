@@ -35,13 +35,12 @@
 // The bent normal offsets are view-space vectors: the history's are turned from last frame's
 // camera to this one's before blending.
 //
-// <FS:Trish> Less flicker: the history is read as the 2x2 texels around the point's last position, each kept only
+// Less flicker: the history is read as the 2x2 texels around the point's last position, each kept only
 // where it saw the same surface (bilateral), so a silhouette or a sloped surface no longer resets the whole texel
 // whenever its blended depth drifts. Each texel also counts the frames it has held still (the bent target's alpha,
 // which nothing else reads): a fresh one takes the new frame at 1/n, a settled one at 1/FS_IND_MAX_FRAMES, so
 // disocclusions converge quickly and stable areas average longer than a fixed weight did. A history the clamp
 // pulled far is counted as nearly new, so a light switched on or off still follows within a few frames.
-// </FS:Trish>
 
 /*[EXTRA_CODE_HERE]*/
 
@@ -55,15 +54,15 @@ uniform sampler2D fs_indirect_gi_history;   // the last frame's result, same lay
 uniform sampler2D fs_indirect_bent_history;
 uniform mat4 fs_ind_inv_proj;               // this frame's inverse projection
 uniform mat4 fs_ind_to_prev_view;           // this frame's camera space to last frame's
-uniform mat4 fs_ind_proj;                   // the projection (last frame's is taken to be the same)
+uniform mat4 fs_ind_proj;                   // last frame's projection (a zoom changes it)
+uniform vec2 fs_ind_full_res;               // the full-resolution screen this half-resolution grid was taken from
 uniform float fs_ind_history;               // the largest weight of the history, 0 when there is none
 uniform int fs_ind_fixed;                   // 1: the walk's fixed 4x4 pattern (no TAA or FSR), filtered 5x5
-// <FS:Trish> FSRenderTemporalFilter: the motion vectors (RG16F, last frame's UV - this frame's), where they were made
+// FSRenderTemporalFilter: the motion vectors (RG16F, last frame's UV - this frame's), where they were made
 // this frame: a moving avatar or vehicle finds its own history instead of what stood behind it
 uniform sampler2D fs_ind_motion;
 uniform int fs_ind_use_motion;
 uniform vec2 fs_ind_prev_jitter;            // last frame's jitter less this frame's, in texture coordinates (TAA, FSR)
-// </FS:Trish>
 
 #define FS_IND_MAX_FRAMES 16.0
 
@@ -120,13 +119,19 @@ void main()
         {
             continue;
         }
-        if (o.y == 0 && abs(o.x) == 1)
+        // A neighbour more than a quarter of the depth away is another surface, not this one's slope: on a thin
+        // pole or strand with the background on both sides it set a tolerance that let the background's history in
+        float fs_step = abs(g.a - z);
+        if (fs_step < 0.25 * z)
         {
-            fs_dzx = min(fs_dzx, abs(g.a - z));
-        }
-        else if (o.x == 0 && abs(o.y) == 1)
-        {
-            fs_dzy = min(fs_dzy, abs(g.a - z));
+            if (o.y == 0 && abs(o.x) == 1)
+            {
+                fs_dzx = min(fs_dzx, fs_step);
+            }
+            else if (o.x == 0 && abs(o.y) == 1)
+            {
+                fs_dzy = min(fs_dzy, fs_step);
+            }
         }
         float rel = abs(g.a - z) * inv_tol;
         float w = (i == centre ? 2.0 : 1.0) / (1.0 + rel * rel * 4.0);
@@ -146,11 +151,14 @@ void main()
     float w_hist = 0.0;
     vec4 gi_h = vec4(0);
     vec3 bend_h = vec3(0);
-    float frames_h = 0.0;   // <FS:Trish/> how many frames the history had held still
+    float frames_h = 0.0;   // how many frames the history had held still
     if (fs_ind_history > 0.0)
     {
         // this texel's point, then where it was last frame
-        vec2 tc = vary_fragcoord.xy;
+        // The full-resolution pixel the walk took this texel from (fsIndirectHalfF.glsl: texel * 2), not the
+        // middle of the 2x2 block: the point, and the motion vector read below, are that pixel's
+        //vec2 tc = vary_fragcoord.xy;
+        vec2 tc = (vec2(min(texel * 2, ivec2(fs_ind_full_res) - 1)) + 0.5) / fs_ind_full_res;
         vec4 r = fs_ind_inv_proj * vec4(tc * 2.0 - 1.0, 1.0, 1.0);
         vec3 ray = r.xyz / r.w;
         vec3 pos = ray * (z / max(-ray.z, 1e-6));
@@ -159,7 +167,7 @@ void main()
         if (prev.w > 0.0)
         {
             vec2 prev_tc = prev.xy / prev.w * 0.5 + 0.5;
-            // <FS:Trish> FSRenderTemporalFilter: through the motion vectors where they differ from the camera's motion
+            // FSRenderTemporalFilter: through the motion vectors where they differ from the camera's motion
             // (the object moved on its own); its depth then isn't known, so this frame's stands in for the test below
             float fs_prev_z = -prev_view.z;
             if (fs_ind_use_motion != 0)
@@ -174,15 +182,17 @@ void main()
                 }
             }
             prev_tc += fs_ind_prev_jitter;  // this frame's jitter off, last frame's grid on
-            // </FS:Trish>
             if (all(greaterThanEqual(prev_tc, vec2(0.0))) && all(lessThanEqual(prev_tc, vec2(1.0))))
             {
-                // <FS:Trish> the four texels around it, each by its bilinear share and by whether it saw this surface
+                // the four texels around it, each by its bilinear share and by whether it saw this surface
                 // (a texel of another surface, a disocclusion, adds nothing; with none left the history starts over)
                 float prev_z = fs_prev_z; // FSRenderTemporalFilter
                 // the tolerance grows with the surface's slope across a texel (grazing and far surfaces)
                 float tol = 0.03 + 2.0 * fs_dz / max(prev_z, 0.1);
-                vec2 p = prev_tc * vec2(size) - 0.5;
+                // each history texel's point is its full-resolution pixel's (above), half a full pixel past the
+                // half-resolution texel's corner
+                //vec2 p = prev_tc * vec2(size) - 0.5;
+                vec2 p = (prev_tc * fs_ind_full_res - 0.5) * 0.5;
                 vec2 p0 = floor(p);
                 vec2 f = p - p0;
                 ivec2 hmax = textureSize(fs_indirect_gi_history, 0) - ivec2(1);
@@ -216,7 +226,6 @@ void main()
                     frames_h = b.a * smoothstep(0.05, 0.5, sum_w);
                     w_hist = 1.0;
                 }
-                // </FS:Trish>
             }
         }
     }
@@ -226,7 +235,7 @@ void main()
     vec3 margin = (hi - lo) * 0.25 + vec3(0.002);
     vec3 gi_hist = clamp(gi_h.rgb, lo - margin, hi + margin);
 
-    // <FS:Trish> the history's weight from its age: 1 - 1/n, n the frames it held still counting this one, at most
+    // the history's weight from its age: 1 - 1/n, n the frames it held still counting this one, at most
     // FS_IND_MAX_FRAMES and fs_ind_history. A history the clamp moved a lot (the light changed) counts as young again.
     float frames = 1.0;
     if (w_hist > 0.0)
@@ -236,9 +245,8 @@ void main()
         frames = min(frames_h + 1.0, FS_IND_MAX_FRAMES);
         w_hist = min(1.0 - 1.0 / frames, fs_ind_history);
     }
-    // </FS:Trish>
 
     // Without history weight the history isn't touched at all, whatever it holds
     frag_data[0] = vec4(max(w_hist > 0.0 ? mix(gi, gi_hist, w_hist) : gi, vec3(0.0)), z);
-    frag_data[1] = vec4(w_hist > 0.0 ? mix(bend, bend_h, w_hist) : bend, frames); // <FS:Trish/> a: frames held still
+    frag_data[1] = vec4(w_hist > 0.0 ? mix(bend, bend_h, w_hist) : bend, frames); // a: frames held still
 }

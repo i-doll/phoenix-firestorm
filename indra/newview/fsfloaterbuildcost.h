@@ -48,7 +48,7 @@ class LLTextBox;
 class LLViewerObject;
 class LLVOAvatar;
 
-// <FS:Trish> Linkset cost breakdown. The build window shows a linkset's land impact, download, physics
+// Linkset cost breakdown. The build window shows a linkset's land impact, download, physics
 // and server weights as totals only. This window lists every prim of the selected linkset with its
 // own share (the ObjectCost capability's per prim answer), its download weight (worked out by the
 // viewer), its triangles and vertices at the level of detail drawn now and its textures, most costly
@@ -182,6 +182,5 @@ private:
     LLTextBox*          mStatus = nullptr;
     std::unique_ptr<LLListContextMenu> mMenu;
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERBUILDCOST_H

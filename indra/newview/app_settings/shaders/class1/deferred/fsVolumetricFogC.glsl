@@ -184,7 +184,11 @@ void main()
     float light_score[FS_VFOG_COLUMN_LIGHTS];
     int light_count = 0;
     float froxel_angle = 2.0 / (fs_vfog_grid.x * fs_vfog_proj.x);
-    float grid_end = fs_vfog_depth.y * ray_len;
+    // Only as far as the last slice injected here (its far boundary, back from the slices' log scale): a bright light
+    // wholly behind the wall took one of the column's slots, the injection then skipped it in every slice, and with
+    // enough of them a light in front of the wall lost its slot
+    float last_depth = min(fs_vfog_depth.x * exp(float(last + 1) / float(slices) * fs_vfog_depth.z), fs_vfog_depth.y);
+    float grid_end = last_depth * ray_len;
     int count = min(fs_vfog_light_count, FS_VFOG_MAX_LIGHTS);
     for (int i = 0; i < count; ++i)
     {

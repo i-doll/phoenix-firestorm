@@ -6303,6 +6303,7 @@ void LLSelectMgr::processObjectProperties(LLMessageSystem* msg, void** user_data
             // <FS:Trish> Don't spam the log for background property scans
             //if (!area_search_floater || !area_search_floater->isActive()) // Don't spam the log when areasearch is active.
             if ((!area_search_floater || !area_search_floater->isActive()) &&
+                !FSAreaSearch::selectedRecently() && // replies still arriving after it closed
                 !FSRegionLuaScripts::instance().isScanning() &&
                 !FSRegionObjectScanner::anyScanning()) // Don't spam the log for background property scans.
             // </FS:Trish>

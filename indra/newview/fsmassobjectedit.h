@@ -6,7 +6,7 @@
 #ifndef FS_MASSOBJECTEDIT_H
 #define FS_MASSOBJECTEDIT_H
 
-#include "fsregionobjectscanner.h" // <FS:Trish/>
+#include "fsregionobjectscanner.h"
 #include "llfloater.h"
 #include "llframetimer.h"
 #include "llpermissions.h"
@@ -42,7 +42,7 @@ public:
 
 private:
     enum class Operation { ADD, REPLACE, DELETE_ITEMS };
-    using ObjectInfo = FSRegionObjectScanner::ObjectInfo; // <FS:Trish/> the scan lives in FSRegionObjectScanner
+    using ObjectInfo = FSRegionObjectScanner::ObjectInfo; // the scan lives in FSRegionObjectScanner
 
     struct ContentKey
     {
@@ -111,7 +111,7 @@ private:
     LLButton* mDeleteButton{ nullptr };
     LLButton* mRefreshOccurrencesButton{ nullptr };
 
-    FSRegionObjectScanner mScanner; // <FS:Trish/>
+    FSRegionObjectScanner mScanner;
     std::map<LLUUID, ObjectInfo>& mObjects{ mScanner.objects() };
     std::map<LLUUID, boost::signals2::connection> mNameCacheConnections;
     std::map<LLUUID, uuid_vec_t> mCreatorObjectIDs;

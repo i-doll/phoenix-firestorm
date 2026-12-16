@@ -317,6 +317,19 @@
     <key>description</key><string>Keeps the shadows of static objects and terrain in the far sun shadow maps in a cache, so far fewer objects are sorted and drawn into them each update.</string>
   </map>
   <map>
+    <key>id</key><string>shadow_static_cache_gltf</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:generateSunShadow</string><string>-gpu:local light shadows</string></array>
+    <key>min_ms</key><real>0.8</real>
+    <key>fraction</key><real>0.1</real>
+    <key>when</key><array><string>RenderShadowDetail ge 1</string><string>FSPerfShadowStaticCache eq 1</string><string>FSPerfShadowStaticCacheGLTF eq 0</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSPerfShadowStaticCacheGLTF</string><key>value</key><string>1</string></map>
+    </array>
+    <key>looks</key><string>None expected</string>
+    <key>description</key><string>Objects with PBR materials that don't move are kept in the far sun shadow cache too, instead of being drawn into the far shadow maps at every update.</string>
+  </map>
+  <map>
     <key>id</key><string>shadow_resolution</string>
     <key>bound</key><string>gpu</string>
     <key>zones</key><array><string>gpu:generateSunShadow</string><string>-gpu:local light shadows</string><string>gpu:soften shadow</string></array>
@@ -1045,6 +1058,32 @@
     <key>description</key><string>Dust motes off: the drifting specks in lit air are no longer drawn.</string>
   </map>
   <map>
+    <key>id</key><string>core_prepass_at_cut</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:alpha oit core</string></array>
+    <key>min_ms</key><real>0.5</real>
+    <key>fraction</key><real>0.25</real>
+    <key>when</key><array><string>FSRenderAlphaHybridOIT eq 1</string><string>FSRenderAlphaCorePrepass eq 1</string><string>FSRenderVRSRiggedAlpha eq 0</string><string>FSPerfAlphaCorePrepassAtCut eq 0</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSPerfAlphaCorePrepassAtCut</string><key>value</key><string>1</string></map>
+    </array>
+    <key>looks</key><string>Hair layers behind nearly solid hair stop showing through faintly</string>
+    <key>description</key><string>Hair that counts as solid, not only fully opaque hair, hides the hair layers behind it before they are lit, so stacked hair costs less.</string>
+  </map>
+  <map>
+    <key>id</key><string>vboit_cheap_hidden</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:alpha oit fringe</string></array>
+    <key>min_ms</key><real>0.5</real>
+    <key>fraction</key><real>0.15</real>
+    <key>when</key><array><string>FSRenderAlphaVBOIT eq 1</string><string>FSPerfAlphaVBOITCheapHidden lt 0.08</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSPerfAlphaVBOITCheapHidden</string><key>value</key><string>0.08</string></map>
+    </array>
+    <key>looks</key><string>Hair and glass layers deep behind others may lose some shine</string>
+    <key>description</key><string>See-through layers that the ones in front of them hide more than 92 % are lit the cheap way: one sun shadow sample, sky light instead of reflections, the four nearest lights.</string>
+  </map>
+  <map>
     <key>id</key><string>rigged_alpha_no_discard</string>
     <key>bound</key><string>gpu</string>
     <key>zones</key><array><string>gpu:alpha avatars</string></array>
@@ -1160,6 +1199,149 @@
     </array>
     <key>looks</key><string>Flat, low contrast areas very slightly softer</string>
     <key>description</key><string>NVIDIA RTX and GTX 16xx only: tiles of the opaque pass that were low in contrast, the sky and blurred areas shade once per few pixels. Edges stay at full rate.</string>
+  </map>
+  <map>
+    <key>id</key><string>fsr_render_scale</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:renderDeferredLighting</string><string>gpu:renderGeomDeferred</string><string>gpu:renderGeomPostDeferred</string></array>
+    <key>min_ms</key><real>4.0</real>
+    <key>fraction</key><real>0.35</real>
+    <key>when</key><array><string>FSRenderFSR eq 1</string><string>FSRenderFSRRatio lt 135</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSRenderFSRRatio</string><key>value</key><string>150</string></map>
+    </array>
+    <key>looks</key><string>Fine detail a little softer; FSR rebuilds most of it</string>
+    <key>description</key><string>FSR renders the scene at two thirds of the window size on each axis (about 44% of the pixels) and scales it up, instead of rendering at full size and only smoothing edges. Lighting, transparency and most effects cost by the pixel, so this is usually the biggest single saving.</string>
+  </map>
+  <map>
+    <key>id</key><string>shadow_splits_full_range_off</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:generateSunShadow</string></array>
+    <key>min_ms</key><real>1.5</real>
+    <key>fraction</key><real>0.35</real>
+    <key>when</key><array><string>RenderShadowDetail ge 1</string><string>FSRenderShadowSplitsFullRange eq 1</string><string>RenderFarClip gt 256</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSRenderShadowSplitsFullRange</string><key>value</key><string>0</string></map>
+    </array>
+    <key>looks</key><string>Distant shadows go; nearby shadows get sharper</string>
+    <key>description</key><string>The sun shadow maps stop stretching over the whole draw distance. With a long draw distance they drew everything out to the horizon into the shadow maps; now they cover the usual shadow distance, so far fewer objects are drawn into them.</string>
+  </map>
+  <map>
+    <key>id</key><string>light_caustics_off</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:FS light caustics</string></array>
+    <key>min_ms</key><real>0.3</real>
+    <key>fraction</key><real>1.0</real>
+    <key>when</key><array><string>FSRenderLightCaustics eq 1</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSRenderLightCaustics</string><key>value</key><string>0</string></map>
+    </array>
+    <key>looks</key><string>No sunlight reflected from shiny surfaces onto the ones near them</string>
+    <key>description</key><string>Light caustics off: polished metal, glossy floors and mirrors no longer throw reflected sunlight onto nearby surfaces. A half resolution screen pass is saved.</string>
+  </map>
+  <map>
+    <key>id</key><string>visibility_bitmask_off</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:indirect half</string><string>gpu:gtao half</string></array>
+    <key>min_ms</key><real>0.6</real>
+    <key>fraction</key><real>0.3</real>
+    <key>when</key><array><string>FSRenderVisibilityBitmask eq 1</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSRenderVisibilityBitmask</string><key>value</key><string>0</string></map>
+    </array>
+    <key>looks</key><string>Thin objects shade the area behind them a little more</string>
+    <key>description</key><string>The bounce light and ambient occlusion walk goes back to plain horizons instead of a visibility bitmask, which is cheaper per step. Light and sky no longer reach past thin objects as well.</string>
+  </map>
+  <map>
+    <key>id</key><string>weather_ground_reach</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:weather ground layer</string><string>gpu:far shelter map</string></array>
+    <key>min_ms</key><real>0.5</real>
+    <key>fraction</key><real>0.3</real>
+    <key>when</key><array><string>FSWeatherEnabled eq 1</string><string>FSWeatherGroundReach gt 100</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSWeatherGroundReach</string><key>value</key><string>x0.5</string><key>min</key><real>60.0</real></map>
+    </array>
+    <key>looks</key><string>Wet ground, puddles and lying snow end closer to you</string>
+    <key>description</key><string>The weather on the ground (wet ground, puddles, rain rings, lying snow) reaches half as far from the camera, so the ground layer and the far roof map cover less.</string>
+  </map>
+  <map>
+    <key>id</key><string>deep_snow_node_rate</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:deep snow nodes</string></array>
+    <key>min_ms</key><real>0.2</real>
+    <key>fraction</key><real>0.8</real>
+    <key>when</key><array><string>FSWeatherDeepSnow eq 1</string><string>FSPerfDeepSnowNodeRate eq 0</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSPerfDeepSnowNodeRate</string><key>value</key><string>10</string></map>
+    </array>
+    <key>looks</key><string>None expected</string>
+    <key>description</key><string>The deep snow's shape is worked out again 10 times a second instead of every frame while you stand still; moving, footprints and roof changes still update it at once.</string>
+  </map>
+  <map>
+    <key>id</key><string>deep_snow_range</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:deep snow</string><string>gpu:deep snow nodes</string><string>gpu:deep snow edge field</string><string>gpu:deep snow below</string></array>
+    <key>min_ms</key><real>0.5</real>
+    <key>fraction</key><real>0.4</real>
+    <key>when</key><array><string>FSWeatherDeepSnow eq 1</string><string>FSWeatherDeepSnowRange gt 35</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSWeatherDeepSnowRange</string><key>value</key><string>35</string></map>
+    </array>
+    <key>looks</key><string>Deep snow fades into the flat cover closer to you</string>
+    <key>description</key><string>Deep snow reaches 35 m from the camera instead of further: its finest detail near you stays the same, and the coarser rings further out are no longer drawn.</string>
+  </map>
+  <map>
+    <key>id</key><string>deep_snow_off</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:deep snow</string><string>gpu:deep snow nodes</string><string>gpu:deep snow edge field</string><string>gpu:deep snow below</string></array>
+    <key>min_ms</key><real>0.8</real>
+    <key>fraction</key><real>0.9</real>
+    <key>when</key><array><string>FSWeatherDeepSnow eq 1</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSWeatherDeepSnow</string><key>value</key><string>0</string></map>
+    </array>
+    <key>looks</key><string>Lying snow is a flat cover; feet no longer sink into it</string>
+    <key>description</key><string>Deep snow off: the lying snow stays as a flat cover with footprints shaded into it, instead of a grid of snow that rises over the ground.</string>
+  </map>
+  <map>
+    <key>id</key><string>snow_trail_range</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:snow trails</string></array>
+    <key>min_ms</key><real>0.3</real>
+    <key>fraction</key><real>0.5</real>
+    <key>when</key><array><string>FSWeatherSnowTrails eq 1</string><string>FSWeatherSnowTrailRange gt 15</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSWeatherSnowTrailRange</string><key>value</key><string>15</string></map>
+    </array>
+    <key>looks</key><string>Footprints show only within 15 m</string>
+    <key>description</key><string>Footprints and tracks show within 15 m of the camera only: the second, coarser footprint map that carries them further out is no longer drawn.</string>
+  </map>
+  <map>
+    <key>id</key><string>weather_quality</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:precipitation</string></array>
+    <key>min_ms</key><real>0.6</real>
+    <key>fraction</key><real>0.35</real>
+    <key>when</key><array><string>FSWeatherEnabled eq 1</string><string>FSWeatherQuality gt 0</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSWeatherQuality</string><key>value</key><string>-1</string><key>min</key><real>0.0</real></map>
+    </array>
+    <key>looks</key><string>Fewer raindrops or snowflakes</string>
+    <key>description</key><string>Falling rain, snow or sand draws fewer drops or flakes; the drops pass costs about in proportion. At high, this also turns off deep snow carving.</string>
+  </map>
+  <map>
+    <key>id</key><string>lens_drops_off</string>
+    <key>bound</key><string>gpu</string>
+    <key>zones</key><array><string>gpu:FS Weather Lens Drops</string></array>
+    <key>min_ms</key><real>0.3</real>
+    <key>fraction</key><real>1.0</real>
+    <key>when</key><array><string>FSWeatherLensDrops eq 1</string></array>
+    <key>set</key><array>
+      <map><key>setting</key><string>FSWeatherLensDrops</string><key>value</key><string>0</string></map>
+    </array>
+    <key>looks</key><string>No raindrops, frost or dust on the camera lens</string>
+    <key>description</key><string>Lens effects of the weather off: drops, frost and dust are no longer drawn over the screen.</string>
   </map>
   <map>
     <key>id</key><string>occluded_discard</string>

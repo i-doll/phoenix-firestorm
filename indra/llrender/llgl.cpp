@@ -34,8 +34,7 @@
 #include "llsys.h"
 
 #include "llgl.h"
-#include "fsglstream.h" // <FS:Trish/> FSRenderThread
-#include "fsreversez.h" // <FS:Trish/> FSRenderReverseZ
+#include "fsgl.h" // <FS:Trish/> FSRenderThread, FSRenderReverseZ, parallel shader compile
 #include "llglstates.h"
 #include "llrender.h"
 
@@ -1420,27 +1419,6 @@ void LLGLManager::getGLInfo(LLSD& info)
 #endif
 }
 
-// <FS:Trish>
-S32 LLGLManager::getAvailableVRAMMegabytes() const
-{
-    if (mHasNVXGpuMemoryInfo)
-    {
-        GLint available_kb = 0;
-        glGetIntegerv(GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX, &available_kb);
-        return available_kb > 0 ? available_kb / 1024 : -1;
-    }
-    if (mHasATIMemInfo)
-    {
-        // Free memory in the texture pool first, then the largest free block and the same for
-        // shared memory. Only the first one matters here.
-        GLint texture_free_kb[4] = {};
-        glGetIntegerv(GL_TEXTURE_FREE_MEMORY_ATI, texture_free_kb);
-        return texture_free_kb[0] > 0 ? texture_free_kb[0] / 1024 : -1;
-    }
-    return -1;
-}
-// </FS:Trish>
-
 std::string LLGLManager::getGLInfoString()
 {
     std::string info_str;
@@ -1646,29 +1624,6 @@ void LLGLManager::reloadExtensionsString()
 #endif
 }
 
-// <FS:Trish> Parallel shader compile
-#if LL_GL_FUNC_POINTER
-static PFNGLMAXSHADERCOMPILERTHREADSKHRPROC fs_glMaxShaderCompilerThreads = nullptr;
-// GL_NV_shading_rate_image (FSRenderVRS)
-PFNGLBINDSHADINGRATEIMAGENVPROC fs_glBindShadingRateImageNV = nullptr;
-PFNGLSHADINGRATEIMAGEPALETTENVPROC fs_glShadingRateImagePaletteNV = nullptr;
-PFNGLSHADINGRATEIMAGEBARRIERNVPROC fs_glShadingRateImageBarrierNV = nullptr;
-#endif
-
-void LLGLManager::fsSetMaxShaderCompilerThreads()
-{
-#if LL_GL_FUNC_POINTER
-    if (mHasParallelShaderCompile && fs_glMaxShaderCompilerThreads)
-    {
-        // 0xFFFFFFFF asks for the implementation's maximum
-        // <FS:Trish> FSRenderThread: this pointer isn't proxied, run it where the context is
-        FSGLStream::runSync([]() { fs_glMaxShaderCompilerThreads(0xFFFFFFFFu); });
-        // </FS:Trish>
-    }
-#endif
-}
-// </FS:Trish>
-
 void LLGLManager::initExtensions()
 {
     reloadExtensionsString();
@@ -1684,12 +1639,6 @@ void LLGLManager::initExtensions()
     {
         mHasAnisotropic = mGLExtensions.contains("GL_EXT_texture_filter_anisotropic");
     }
-    // <FS:Trish> OpenGL DSA (fe85b9f7a70)
-    // The DSA call sites in this tree use the OpenGL 4.5 entry points loaded
-    // below. Do not enable the path from the extension string alone.
-    mHasDSA = mGLVersion >= 4.49f;
-    // </FS:Trish>
-
 
     mHasNVXGpuMemoryInfo = mGLExtensions.contains("GL_NVX_gpu_memory_info");
     mHasATIMemInfo = mGLExtensions.contains("GL_ATI_meminfo"); //Basic AMD method, also see mHasAMDAssociations
@@ -1703,109 +1652,7 @@ void LLGLManager::initExtensions()
     glGetIntegerv(GL_MAX_ELEMENTS_INDICES, (GLint*) &mGLMaxIndexRange);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, (GLint*) &mGLMaxTextureSize);
 
-    // <FS:Trish> Parallel shader compile (FSPerfParallelShaderCompile). Loaded outside the
-    // version-ordered loader below, which returns early on older contexts.
-#if LL_GL_FUNC_POINTER
-    fs_glMaxShaderCompilerThreads = nullptr;
-    if (mGLExtensions.contains("GL_KHR_parallel_shader_compile"))
-    {
-        fs_glMaxShaderCompilerThreads = (PFNGLMAXSHADERCOMPILERTHREADSKHRPROC)LL_GET_PROC_ADDRESS("glMaxShaderCompilerThreadsKHR");
-    }
-    if (!fs_glMaxShaderCompilerThreads && mGLExtensions.contains("GL_ARB_parallel_shader_compile"))
-    {
-        fs_glMaxShaderCompilerThreads = (PFNGLMAXSHADERCOMPILERTHREADSKHRPROC)LL_GET_PROC_ADDRESS("glMaxShaderCompilerThreadsARB");
-    }
-    mHasParallelShaderCompile = fs_glMaxShaderCompilerThreads != nullptr;
-#endif
-    LL_INFOS("RenderInit") << "Parallel shader compile available: " << mHasParallelShaderCompile << LL_ENDL;
-    // </FS:Trish>
-
-    // <FS:Trish> Variable rate shading (FSRenderVRS): NVIDIA Turing and newer
-#if LL_GL_FUNC_POINTER
-    fs_glBindShadingRateImageNV = nullptr;
-    fs_glShadingRateImagePaletteNV = nullptr;
-    fs_glShadingRateImageBarrierNV = nullptr;
-    if (mGLExtensions.contains("GL_NV_shading_rate_image"))
-    {
-        fs_glBindShadingRateImageNV = (PFNGLBINDSHADINGRATEIMAGENVPROC)LL_GET_PROC_ADDRESS("glBindShadingRateImageNV");
-        fs_glShadingRateImagePaletteNV = (PFNGLSHADINGRATEIMAGEPALETTENVPROC)LL_GET_PROC_ADDRESS("glShadingRateImagePaletteNV");
-        fs_glShadingRateImageBarrierNV = (PFNGLSHADINGRATEIMAGEBARRIERNVPROC)LL_GET_PROC_ADDRESS("glShadingRateImageBarrierNV");
-    }
-    mHasNVShadingRateImage = fs_glBindShadingRateImageNV && fs_glShadingRateImagePaletteNV && fs_glShadingRateImageBarrierNV;
-#endif
-    LL_INFOS("RenderInit") << "NV shading rate image available: " << mHasNVShadingRateImage << LL_ENDL;
-    // </FS:Trish>
-
-    // <FS:Trish> Representative fragment test for occlusion queries (FSPerfRepresentativeFragmentTest):
-    // NVIDIA Turing and newer. State only, no entry points.
-    mHasNVRepresentativeFragmentTest = mGLExtensions.contains("GL_NV_representative_fragment_test");
-    LL_INFOS("RenderInit") << "NV representative fragment test available: " << mHasNVRepresentativeFragmentTest << LL_ENDL;
-    // </FS:Trish>
-
-    // <FS:Trish> Single pass sun shadow cascades (FSPerfShadowSinglePass): the vertex shader picks the
-    // viewport (gl_ViewportIndex). Needs viewport arrays (OpenGL 4.1, loaded below) and one of these.
-    mFSVertexViewportIndex = 0;
-    if (mGLVersion >= 4.09f)
-    {
-        if (mGLExtensions.contains("GL_ARB_shader_viewport_layer_array"))
-        {
-            mFSVertexViewportIndex = 1;
-        }
-        else if (mGLExtensions.contains("GL_NV_viewport_array2"))
-        {
-            mFSVertexViewportIndex = 2;
-        }
-        else if (mGLExtensions.contains("GL_AMD_vertex_shader_viewport_index"))
-        {
-            mFSVertexViewportIndex = 3;
-        }
-    }
-    LL_INFOS("RenderInit") << "Vertex shader viewport index: " << mFSVertexViewportIndex << LL_ENDL;
-    // </FS:Trish>
-
-    // <FS:Trish> GPU-driven draws (FSPerfGPUDrivenDraws): glMultiDrawElementsIndirect with base instances and
-    // glCopyBufferSubData (OpenGL 4.3, loaded below), and a shader storage block the vertex shader can read.
-    mFSHasGPUDrivenDraws = false;
-    if (mGLVersion >= 4.29f && !mIsApple &&
-        mGLExtensions.contains("GL_ARB_shader_storage_buffer_object") &&
-        mGLExtensions.contains("GL_ARB_multi_draw_indirect"))
-    {
-        GLint vs_blocks = 0;
-        glGetIntegerv(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS, &vs_blocks);
-        mFSHasGPUDrivenDraws = vs_blocks >= 1;
-    }
-    LL_INFOS("RenderInit") << "GPU-driven draws available: " << mFSHasGPUDrivenDraws << LL_ENDL;
-    // </FS:Trish>
-    // <FS:Trish> Bindless textures for the GPU-driven PBR pass (FSPerfGPUDrivenPBRBindless)
-    for (void*& proc : mFSBindlessProcs)
-    {
-        proc = nullptr;
-    }
-#if LL_WINDOWS || LL_SDL_WINDOW // LL_GET_PROC_ADDRESS is only defined for these
-    if (mFSHasGPUDrivenDraws && mGLExtensions.contains("GL_ARB_bindless_texture"))
-    {
-        mFSBindlessProcs[0] = (void*)LL_GET_PROC_ADDRESS("glGetTextureSamplerHandleARB");
-        mFSBindlessProcs[1] = (void*)LL_GET_PROC_ADDRESS("glMakeTextureHandleResidentARB");
-        mFSBindlessProcs[2] = (void*)LL_GET_PROC_ADDRESS("glMakeTextureHandleNonResidentARB");
-        if (!mFSBindlessProcs[0] || !mFSBindlessProcs[1] || !mFSBindlessProcs[2])
-        {
-            mFSBindlessProcs[0] = mFSBindlessProcs[1] = mFSBindlessProcs[2] = nullptr;
-        }
-    }
-#endif
-    LL_INFOS("RenderInit") << "Bindless textures available: " << (mFSBindlessProcs[0] != nullptr) << LL_ENDL;
-    // </FS:Trish>
-
-    // <FS:Trish> Reverse-Z depth (FSRenderReverseZ): glClipControl is core in OpenGL 4.5 (loaded with
-    // the rest below), and GL_ARB_clip_control gives older contexts the same entry point
-#if LL_GL_FUNC_POINTER
-    if (mGLVersion < 4.49f && mGLExtensions.contains("GL_ARB_clip_control"))
-    {
-        glClipControl = (PFNGLCLIPCONTROLPROC)LL_GET_PROC_ADDRESS("glClipControl");
-    }
-#endif
-    // </FS:Trish>
-
+    fsInitExtensions(); // <FS:Trish/> Firestorm extensions and entry points, fsgl.cpp
     mInited = true;
 
 #if LL_GL_FUNC_POINTER
@@ -2496,27 +2343,7 @@ void LLGLManager::initExtensions()
     glGetnUniformuiv = (PFNGLGETNUNIFORMUIVPROC)LL_GET_PROC_ADDRESS("glGetnUniformuiv");
     glReadnPixels = (PFNGLREADNPIXELSPROC)LL_GET_PROC_ADDRESS("glReadnPixels");
     glTextureBarrier = (PFNGLTEXTUREBARRIERPROC)LL_GET_PROC_ADDRESS("glTextureBarrier");
-
-
-    // <FS:Trish> OpenGL DSA (fe85b9f7a70): needs every entry point it calls; off on AMD/Windows
-    if (mHasDSA && (!glCreateBuffers || !glNamedBufferData || !glNamedBufferSubData ||
-                    !glCreateTextures || !glTextureSubImage2D))
-    {
-        LL_WARNS("RenderInit") << "Disabling OpenGL DSA: driver did not expose all required entry points ("
-                               << mGLVendor << ", " << mGLRenderer << ", " << mDriverVersionVendorString << ")"
-                               << LL_ENDL;
-        mHasDSA = false;
-    }
-
-#if LL_WINDOWS
-    if (mHasDSA && mIsAMD)
-    {
-        LL_WARNS("RenderInit") << "Disabling OpenGL DSA on AMD/Windows; using legacy texture and VBO updates ("
-                               << mGLRenderer << ", " << mDriverVersionVendorString << ")" << LL_ENDL;
-        mHasDSA = false;
-    }
-#endif
-    // </FS:Trish>
+    fsCheckDSAEntryPoints(); // <FS:Trish/> OpenGL DSA, fsgl.cpp
 
     // GL_VERSION_4_6
     if (mGLVersion < 4.59f)

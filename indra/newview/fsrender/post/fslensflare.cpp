@@ -34,6 +34,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/post/fslensflare.h"
+#include "fsrender/core/fsframedata.h"
 #include "fsrender/core/fsdrawutil.h" // render-architecture: fsDrawScreenTriangle
 #include "fsrender/core/fstargetutil.h" // render-architecture: shared target (re)allocation
 
@@ -80,8 +81,11 @@ namespace
     U32 sLightsFrame = 0;           // frame the lights were picked for
     // The picked lights as the lens effects pass uses them (fsLensFlarePrepareF). 32 bit floats, so
     // the places and strengths keep the precision the per pixel arithmetic had.
-    LLRenderTarget* sPrepared = nullptr;
+    // Two, written in turn: the one written last frame is the history the next prepare matches its lights to
+    LLRenderTarget* sPreparedTargets[2] = { nullptr, nullptr };
+    LLRenderTarget* sPrepared = nullptr;    // the one written last
     U32 sPreparedFrame = 0;         // frame the lights were prepared for
+    U32 sPreparedIndex = 0;
 
     struct SunScreen
     {
@@ -173,12 +177,16 @@ void FSLensFlare::pickLights(LLRenderTarget* levels, U32 count, LLRenderTarget& 
     {
         free_target(sPicks);
         free_target(sLights);
-        free_target(sPrepared);
+        free_target(sPreparedTargets[0]);
+        free_target(sPreparedTargets[1]);
+        sPrepared = nullptr;
         return;
     }
 
     bool made = false;
-    if (!ensure_target(sPicks, TILES, 2, made) || !ensure_target(sLights, KEEP, 2, made))
+    // 32-bit: the energy is a coarse texel's luminance times its area (1024 pixels at the usual level), past half
+    // float's 65504 for any bright lamp, and the ranking then saw ties
+    if (!ensure_target(sPicks, TILES, 2, made, GL_RGBA32F) || !ensure_target(sLights, KEEP, 2, made, GL_RGBA32F))
     {
         return;
     }
@@ -306,6 +314,7 @@ void FSLensFlare::prepareLights(bool hq, U32 width, U32 height, LLRenderTarget& 
 {
     static LLCachedControl<F32> render_exposure(gSavedSettings, "RenderExposure", 1.f);
 
+    const U32 last_prepared = sPreparedFrame;
     sPreparedFrame = 0;
     const U32 frame = LLFrameTimer::getFrameCount();
     if (!hq || sLightsFrame != frame || !sLights || !sLights->isComplete() || !tri ||
@@ -314,11 +323,20 @@ void FSLensFlare::prepareLights(bool hq, U32 width, U32 height, LLRenderTarget& 
         return;
     }
 
+    // Under a sub-pixel camera jitter (FSR, TAA), the lights are matched to last frame's and their small moves
+    // and flicker eased (fsLensFlarePrepareF.glsl); without one, prepared from this frame alone as before
+    const FSFrameData& fs_frame = FSFrameData::get();
+    const bool jittered = fs_frame.mJitterX != 0.f || fs_frame.mJitterY != 0.f;
+    LLRenderTarget* history = sPreparedTargets[sPreparedIndex];
     bool made = false;
-    if (!ensure_target(sPrepared, KEEP, 2, made, GL_RGBA32F))
+    if (!ensure_target(sPreparedTargets[sPreparedIndex ^ 1], KEEP, 2, made, GL_RGBA32F))
     {
         return;
     }
+    LLRenderTarget* target = sPreparedTargets[sPreparedIndex ^ 1];
+    // not across a teleport, region crossing or camera cut: last frame's lights were somewhere else
+    const bool use_history = jittered && !gSnapshot && last_prepared != 0 && last_prepared + 1 == frame && history &&
+                             history->isComplete() && fs_frame.mActive && fs_frame.mHistoryValid;
 
     LL_PROFILE_GPU_ZONE("lens flare prepare");
 
@@ -326,15 +344,33 @@ void FSLensFlare::prepareLights(bool hq, U32 width, U32 height, LLRenderTarget& 
     LLGLDisable blend(GL_BLEND);
     LLGLDisable cull(GL_CULL_FACE);
 
-    sPrepared->bindTarget();
+    target->bindTarget();
     gFSLensFlarePrepareProgram.bind();
     gFSLensFlarePrepareProgram.bindTexture(LLShaderMgr::DEFERRED_BLOOM, sLights, false, LLTexUnit::TFO_POINT);
     gFSLensFlarePrepareProgram.bindTexture(LLShaderMgr::EXPOSURE_MAP, &exposure);
     gFSLensFlarePrepareProgram.uniform1f(sExposure, llclamp((F32)render_exposure, 0.5f, 4.f)); // as tonemap() clamps it
     gFSLensFlarePrepareProgram.uniform2f(LLShaderMgr::DEFERRED_SCREEN_RES, (F32)width, (F32)height);
+    // eased fully up to 1.5 pixels of the target, not at all from 4; a still light keeps 70 % of last frame's
+    // place and 90 % of its strength. A glint smaller than a pixel lights more or fewer pixels with each jitter
+    // step, so its strength swings far more than its place
+    static LLStaticHashedString s_history("fs_flare_history");
+    const F32 px = 1.f / (F32)llmax(height, 1U);
+    // the strength's 90 % is a 60 fps frame's: by the time since the last frame, so lights fade in and out alike at
+    // any frame rate (the place's easing stays per frame: it evens out the jitter, which steps once a frame)
+    const F32 dt = llclamp(LLFrameTimer::getFrameDeltaTimeF32(), 0.001f, 0.25f);
+    const F32 strength_keep = powf(0.9f, dt * 60.f);
+    gFSLensFlarePrepareProgram.uniform4f(s_history, use_history ? strength_keep : 0.f, 1.5f * px, 4.f * px, 0.7f);
+    static LLStaticHashedString s_match("fs_flare_match");
+    gFSLensFlarePrepareProgram.uniform1f(s_match, 0.06f); // about 60 pixels a frame at 1080p
+    if (use_history)
+    {
+        gFSLensFlarePrepareProgram.bindTexture(LLShaderMgr::SCENE_MAP, history, false, LLTexUnit::TFO_POINT);
+    }
     fsDrawScreenTriangle(tri);
     gFSLensFlarePrepareProgram.unbind();
-    sPrepared->flush();
+    target->flush();
+    sPreparedIndex ^= 1;
+    sPrepared = target;
 
     sPreparedFrame = frame;
 }
@@ -377,7 +413,9 @@ void FSLensFlare::release()
     free_target(sState[1]);
     free_target(sPicks);
     free_target(sLights);
-    free_target(sPrepared);
+    free_target(sPreparedTargets[0]);
+    free_target(sPreparedTargets[1]);
+    sPrepared = nullptr;
     sStateValid = false;
     sStateFrame = 0;
     sLightsFrame = 0;

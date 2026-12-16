@@ -41,8 +41,9 @@ layout(std430) readonly buffer FSGDDSkinPalettes
     vec4 fs_gdd_skin[];
 };
 uint fsGDDSkinBase();   // the program's vertex shader: its draw record's palette offset
-// The record's top bit is skin SSS's exclusion (FS_GDD_SKIN_EXCLUDE_BIT, fsskinpalettebuffer.h), not offset
-#define FS_GDD_SKIN_BASE (fsGDDSkinBase() & 0x7FFFFFFFu)
+// The record's top bit is skin SSS's exclusion (FS_GDD_SKIN_EXCLUDE_BIT, fsskinpalettebuffer.h), bits 24-29 the
+// weather slot (FS_GDD_WEATHER_SLOT_SHIFT), not offset
+#define FS_GDD_SKIN_BASE (fsGDDSkinBase() & 0x00FFFFFFu)
 
 mat3x4 fsGDDSkinJoint(int i)
 {
@@ -111,6 +112,21 @@ uniform vec3 skin_origin;
 #if defined(FS_SKIN_ONCE) && !defined(FS_GDD_RIGGED)
 uniform int fs_skin_once;
 #endif
+
+// <FS:Trish> Weather: a vertex's rest pose normal for the snow on avatars (fsAvatarWeatherF.glsl fs_av_facing_slot),
+// the normal attribute before skinning; 0 when the attribute already holds a normal skinned earlier this frame
+// (FSRenderSkinOnce), so the snow there is placed by the normal as drawn
+vec3 fsAvatarRestNormal(vec3 n)
+{
+#if defined(FS_SKIN_ONCE) && !defined(FS_GDD_RIGGED)
+    if (fs_skin_once != 0)
+    {
+        return vec3(0.0);
+    }
+#endif
+    return n;
+}
+// </FS:Trish>
 
 // The vertex input a skinned program's caller blends (region 0 its position, 1 its normal, 2 its tangent's
 // direction): with FS_SKIN_ONCE_GDD, a preskinned command's copy of it; otherwise the attribute itself.

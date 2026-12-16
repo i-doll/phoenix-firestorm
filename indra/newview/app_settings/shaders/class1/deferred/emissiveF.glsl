@@ -29,6 +29,14 @@ out vec4 frag_color;
 
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
+// <FS:Trish> Weather: glow goes dark under the snow on avatars (fsAvatarWeatherF.glsl)
+#ifdef FS_AVATAR_WEATHER
+uniform int fs_av_slot; // the avatar's slot, LLRenderPass::fsApplyAvatarWeather
+in vec3 fs_av_normal;
+in vec2 fs_av_uv;
+float fs_avatar_weather_glow(vec3 n, vec2 uv, int slot);
+#endif
+// </FS:Trish>
 
 // <FS:Trish> Soft particles (FSRenderSoftParticles): the glow fades with the particle
 #ifdef FS_SOFT_PARTICLES
@@ -43,6 +51,9 @@ void main()
     frag_color = max(vec4(0, 0, 0, a), vec4(0));
 #ifdef FS_SOFT_PARTICLES
     frag_color.a *= fsSoftParticleFade(); // <FS:Trish/> soft particles
+#endif
+#ifdef FS_AVATAR_WEATHER
+    frag_color.a *= fs_avatar_weather_glow(normalize(fs_av_normal), fs_av_uv, fs_av_slot); // <FS:Trish/> Weather
 #endif
 }
 

@@ -33,7 +33,7 @@ public:
     void processObjectProperties(LLMessageSystem* msg);
     bool isScanning() const { return mScanning; }
 
-    // <FS:Trish> Shared with the Script Repositories window
+    // Shared with the Script Repositories window
     struct ScannedPrim
     {
         LLUUID id;
@@ -68,7 +68,6 @@ public:
     static bool substituteScript(LLViewerObject* object, const ScannedPrim& prim, LLViewerInventoryItem* old_script,
         const LLViewerInventoryItem* agent_source, const std::string& target, const std::string& fallback_target,
         bool running, const LLUUID& experience, LLEventPump& pump, bool& original_removed, std::string& error);
-    // </FS:Trish>
 
 private:
     enum class Operation
@@ -100,7 +99,7 @@ private:
     void substitutionCoro();
     void finishOperation();
 
-    ScannedPrim toScanned(const ObjectInfo& info) const; // <FS:Trish/>
+    ScannedPrim toScanned(const ObjectInfo& info) const;
 
     static void onIdle(void* userdata);
     void requestObjectProperties(bool select);
@@ -111,7 +110,7 @@ private:
     LLFrameTimer mScanTimer;
     S32 mPendingProperties{ 0 };
     bool mScanning{ false };
-    bool mWindowLock{ false }; // <FS:Trish/>
+    bool mWindowLock{ false };
 };
 
 #endif // FS_REGIONLUASCRIPTS_H

@@ -283,6 +283,11 @@ public:
     static bool canOverrideEnvironment(const LLUUID& idRlvObject = LLUUID::null);
 
     /*
+     * Returns true if the user (or the specified object) can change the local weather (checks @setweather)
+     */
+    static bool canChangeWeather(const LLUUID& idRlvObject = LLUUID::null);
+
+    /*
      * Returns true if a postprocessing shader is currently active
      */
     static bool hasPostProcess();

@@ -32,6 +32,9 @@
 #include "material_codes.h"
 
 // viewer includes
+// <FS:Trish> Weather
+#include "fsweathermath.h" // SHELTER_RIDDEN_MOVING_MPS
+// </FS:Trish>
 #include "llagent.h"
 #include "llagentcamera.h"
 #include "llcriticaldamp.h"
@@ -1529,6 +1532,48 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
     if (LLPipeline::isAvatarOnlyRender() && !LLPipeline::isAvatarOnlyObject(mDrawable->getVObj()))
     {
         return;
+    }
+    // </FS:Trish>
+
+    // <FS:Trish> Weather: the shelter map holds the static scene. Attachments (rigged ones included),
+    // animesh and physical objects don't keep rain off; keyframed ones and linksets made active by an
+    // edit do. Moving ridden linksets and fast non-physical ones are left out too, so a sled is not its
+    // own roof over its snow trail: out above 0.2 m/s (ridden 0.05), back in below half that, so a slow
+    // elevator does not blink. Sat-on furniture at rest stays a roof. Only low linksets (up to 1.2 m
+    // tall) are left out: a moving bus, train, gondola or elevator keeps sheltering its passengers.
+    if (LLPipeline::sShelterRender)
+    {
+        const LLViewerObject* root = mDrawable->getVObj();
+        if (root && (root->isAttachment() || root->isAnimatedObject() || root->isAvatar() || root->flagUsePhysics()))
+        {
+            return;
+        }
+        const LLVector4a* exts = getSpatialExtents();
+        if (exts[1].getF32ptr()[VZ] - exts[0].getF32ptr()[VZ] > 1.2f)
+        {
+            mFSShelterMoving = false; // tall: always a roof
+        }
+        else if (root)
+        {
+            const F32 speed = root->getVelocity().length();
+            F32 out_above = 0.2f;
+            if (speed > 0.025f)
+            {
+                for (const LLPointer<LLViewerObject>& child : root->getChildren())
+                {
+                    if (child.notNull() && child->isAvatar())
+                    {
+                        out_above = fsweather::SHELTER_RIDDEN_MOVING_MPS; // a seated avatar
+                        break;
+                    }
+                }
+            }
+            mFSShelterMoving = speed > (mFSShelterMoving ? 0.5f * out_above : out_above);
+            if (mFSShelterMoving)
+            {
+                return;
+            }
+        }
     }
     // </FS:Trish>
 

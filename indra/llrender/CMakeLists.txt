@@ -11,12 +11,19 @@ include(LLWindow)
 
 set(llrender_SOURCE_FILES
     fsgeometrystore.cpp # <FS:Trish/> FSPerfGeometryStore
+    fsgl.cpp # <FS:Trish/> the fork's llgl.cpp code
+    fsglslshader.cpp # <FS:Trish/> the fork's llglslshader.cpp code
     fsglretire.cpp # <FS:Trish/> bindless handles released behind GPU fences
     fsglstream.cpp # <FS:Trish/> FSRenderThread
     fsgputimers.cpp # <FS:Trish/> FSRenderGPUTimings
+    fsimagegl.cpp # <FS:Trish/> the fork's llimagegl.cpp code
+    fsrender.cpp # <FS:Trish/> the fork's llrender.cpp code
+    fsrendertarget.cpp # <FS:Trish/> the fork's llrendertarget.cpp code
     fsreversez.cpp # <FS:Trish/> FSRenderReverseZ
+    fsshadermgr.cpp # <FS:Trish/> the fork's llshadermgr.cpp code
     fstaajitter.cpp # <FS:Trish/> FSRenderTAA
     fstextureupload.cpp # <FS:Trish/> FSPerfTextureUploadPBO
+    fsvertexbuffer.cpp # <FS:Trish/> the fork's llvertexbuffer.cpp code
     llcubemap.cpp
     llcubemaparray.cpp
     llfontbitmapcache.cpp
@@ -45,13 +52,27 @@ set(llrender_SOURCE_FILES
 set(llrender_HEADER_FILES
     fsgddrangeallocator.h # <FS:Trish/> FSPerfGeometryStore, shared with the GPU-driven arenas
     fsgeometrystore.h # <FS:Trish/> FSPerfGeometryStore
+    fsgl.h # <FS:Trish/> the fork's llgl.cpp code
+    fsglslshader.h # <FS:Trish/> the fork's llglslshader.cpp code
     fsglretire.h # <FS:Trish/> bindless handles released behind GPU fences
     fsglstream.h # <FS:Trish/> FSRenderThread
     fsgputimers.h # <FS:Trish/> FSRenderGPUTimings
+    fsimagegl.h # <FS:Trish/> the fork's llimagegl.cpp code
+    fsrender.h # <FS:Trish/> the fork's llrender.cpp code
+    fsrendertarget.h # <FS:Trish/> the fork's llrendertarget.cpp code
     fsreversez.h # <FS:Trish/> FSRenderReverseZ
+    fsshadermgr.h # <FS:Trish/> the fork's llshadermgr.cpp code
     fstaajitter.h # <FS:Trish/> FSRenderTAA
     fsglstream_funcs.inl # <FS:Trish/> FSRenderThread
     fstextureupload.h # <FS:Trish/> FSPerfTextureUploadPBO
+    fsvertexbuffer.h # <FS:Trish/> the fork's llvertexbuffer.cpp code
+    fsglslshadermembers.h # <FS:Trish/> the fork's LLGLSLShader members, included inside the class
+    fsimageglmembers.h # <FS:Trish/> the fork's LLImageGL members, included inside the class
+    fsrendermembers.h # <FS:Trish/> the fork's LLRender members, included inside the class
+    fsrendertargetmembers.h # <FS:Trish/> the fork's LLRenderTarget members, included inside the class
+    fsshadermgrmembers.h # <FS:Trish/> the fork's LLShaderMgr members, included inside the class
+    fstexunitmembers.h # <FS:Trish/> the fork's LLTexUnit members, included inside the class
+    fsvertexbuffermembers.h # <FS:Trish/> the fork's LLVertexBuffer members, included inside the class
     CMakeLists.txt
 
     llcubemap.h

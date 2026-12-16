@@ -195,6 +195,7 @@ private:
     bool fsPillMode() const;
     void fsRenderPill(const LLVector3& render_position, const LLVector3& x_pixel_vec, const LLVector3& y_pixel_vec,
                       const LLColor4& bg_color, F32 alpha_factor);
+    bool fsUpdatePillSize(S32 start_segment, F32& width); // updateSize for a pill: true if it sized the tag
     bool            mFSPill = false;            // an avatar tag that may be drawn as a pill
     LLUUID          mFSAvatarID;
     bool            mFSHasRing = false;

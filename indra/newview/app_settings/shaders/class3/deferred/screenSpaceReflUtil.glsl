@@ -53,6 +53,35 @@ uniform float maxStretch;
 
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 
+// <FS:Trish> The trace runs through the scene map, which last frame drew: its points are projected and unprojected
+// with last frame's projection (pipeline_lightingsupport.cpp: this frame's jitter and depth convention, as
+// projection_matrix has them). With this frame's, a zoom put every hit up to a couple of hundred pixels off.
+// A program never given them (the [2][3] term of a perspective matrix is never 0) keeps this frame's.
+uniform mat4 fs_ssr_prev_proj;
+uniform mat4 fs_ssr_prev_inv_proj;
+vec2 getScreenCoordinate(vec2 screenpos);
+float ndcZFromScreenDepth(float d);
+
+vec4 fsSSRProject(vec3 pos)
+{
+    return fs_ssr_prev_proj[2][3] != 0.0 ? fs_ssr_prev_proj * vec4(pos, 1.0) : projection_matrix * vec4(pos, 1.0);
+}
+
+// getPositionWithDepth for a point of the scene map. Its uv carries last frame's jitter, which the projection above
+// with ssrJitterOffset added put there (generateProjectedPosition): taken back out before the inverse, so a point
+// projected and unprojected comes back where it was, not up to a pixel off at every jitter step
+vec4 fsSSRScenePosition(vec2 tc, float depth)
+{
+    tc -= ssrJitterOffset;
+    if (fs_ssr_prev_proj[2][3] == 0.0)
+    {
+        return getPositionWithDepth(tc, depth);
+    }
+    vec4 p = fs_ssr_prev_inv_proj * vec4(getScreenCoordinate(tc), ndcZFromScreenDepth(depth), 1.0);
+    return vec4(p.xyz / p.w, 1.0);
+}
+// </FS:Trish>
+
 // <FS:Trish> FSRenderReverseZ: the trace below works in the standard depth convention (0 near,
 // 1 far, as the care package's Hi-Z pyramid holds it). Under REVERSE_Z the depth buffers hold
 // 1 at the near plane and 0 at the far one, and hiZReduceF keeps the largest (nearest) depth;
@@ -94,7 +123,8 @@ float random(vec2 uv)
 
 vec2 generateProjectedPosition(vec3 pos)
 {
-    vec4 samplePosition = projection_matrix * vec4(pos, 1.0);
+    //vec4 samplePosition = projection_matrix * vec4(pos, 1.0);
+    vec4 samplePosition = fsSSRProject(pos); // <FS:Trish/> last frame's projection
     samplePosition.xy = (samplePosition.xy / samplePosition.w) * 0.5 + 0.5;
     // Compensate for SMAA T2x jitter difference between current and previous frame.
     // mSceneMap was rendered with the previous frame's jittered projection;
@@ -109,13 +139,14 @@ float getLinearDepth(vec2 tc)
     // and reflected UVs have chaotic derivatives that could cause
     // auto-LOD selection to sample coarse Hi-Z levels.
     float depth = textureLod(sceneDepth, tc, 0).r;
-    vec4 pos = getPositionWithDepth(tc, depth);
+    vec4 pos = fsSSRScenePosition(tc, depth);
     return -pos.z;
 }
 
 float projectDepth(vec3 viewPos)
 {
-    vec4 clip = projection_matrix * vec4(viewPos, 1.0);
+    //vec4 clip = projection_matrix * vec4(viewPos, 1.0);
+    vec4 clip = fsSSRProject(viewPos); // <FS:Trish/> last frame's projection
     // <FS:Trish> FSRenderReverseZ: projection_matrix then yields the stored depth itself
     //return (clip.z / clip.w) * 0.5 + 0.5;
 #ifdef REVERSE_Z
@@ -160,10 +191,10 @@ float ssrHitConfidence(vec3 hit, vec3 viewRay, bool crossed, float overshoot, ou
     if (ssrStdDepth(depth) >= 1.0)
         return 0.0;
 
-    vec3 surface = getPositionWithDepth(hit.xy, depth).xyz;
+    vec3 surface = fsSSRScenePosition(hit.xy, depth).xyz;
     if (-surface.z > maxZDepth)
         return 0.0;
-    vec3 ray = getPositionWithDepth(hit.xy, ssrStdDepth(hit.z)).xyz;
+    vec3 ray = fsSSRScenePosition(hit.xy, ssrStdDepth(hit.z)).xyz;
     // <FS:Trish> GCP: the end depth error is ramped against the depth relative thickness and the overshoot
     // fades the hit from one allowance to two, so near misses around silhouettes fade instead of dropping
     // out in blocks under the old hard cut
@@ -189,19 +220,23 @@ float ssrHitConfidence(vec3 hit, vec3 viewRay, bool crossed, float overshoot, ou
 
     // All five samples are at pixel centres. Using the subpixel ray hit as the centre
     // skewed these derivatives as the ray crossed the pixel, especially at silhouettes.
-    vec3 centre = getPositionWithDepth((vec2(px) + 0.5) / screen_res, depth).xyz;
+    vec3 centre = fsSSRScenePosition((vec2(px) + 0.5) / screen_res, depth).xyz;
     ivec2 pR = min(px + ivec2(1, 0), maxPixel);
     ivec2 pL = max(px - ivec2(1, 0), ivec2(0));
     ivec2 pD = min(px + ivec2(0, 1), maxPixel);
     ivec2 pU = max(px - ivec2(0, 1), ivec2(0));
-    vec3 posR = getPositionWithDepth((vec2(pR) + 0.5) / screen_res, texelFetch(sceneDepth, pR, 0).r).xyz;
-    vec3 posL = getPositionWithDepth((vec2(pL) + 0.5) / screen_res, texelFetch(sceneDepth, pL, 0).r).xyz;
-    vec3 posD = getPositionWithDepth((vec2(pD) + 0.5) / screen_res, texelFetch(sceneDepth, pD, 0).r).xyz;
-    vec3 posU = getPositionWithDepth((vec2(pU) + 0.5) / screen_res, texelFetch(sceneDepth, pU, 0).r).xyz;
+    vec3 posR = fsSSRScenePosition((vec2(pR) + 0.5) / screen_res, texelFetch(sceneDepth, pR, 0).r).xyz;
+    vec3 posL = fsSSRScenePosition((vec2(pL) + 0.5) / screen_res, texelFetch(sceneDepth, pL, 0).r).xyz;
+    vec3 posD = fsSSRScenePosition((vec2(pD) + 0.5) / screen_res, texelFetch(sceneDepth, pD, 0).r).xyz;
+    vec3 posU = fsSSRScenePosition((vec2(pU) + 0.5) / screen_res, texelFetch(sceneDepth, pU, 0).r).xyz;
     vec3 dx = abs(posR.z - centre.z) < abs(centre.z - posL.z) ? posR - centre : centre - posL;
     vec3 dy = abs(posD.z - centre.z) < abs(centre.z - posU.z) ? posD - centre : centre - posU;
     vec3 normal = cross(dx, dy);
-    if (normal.z < 0.0) normal = -normal;
+    // <FS:Trish> Turned toward the eye, not toward +z: off the middle of the screen a surface the camera sees can
+    // face away from +z (seen at a slant toward the edge), and flipping it rejected valid hits on its front
+    //if (normal.z < 0.0) normal = -normal;
+    if (dot(normal, centre) > 0.0) normal = -normal;
+    // </FS:Trish>
     //return dot(viewRay, normal) < 0.0 ? confidence : 0.0;
     if (!(dot(viewRay, normal) < 0.0))
         return 0.0;
@@ -215,7 +250,15 @@ float ssrHitConfidence(vec3 hit, vec3 viewRay, bool crossed, float overshoot, ou
     float invC = 1.0 / max(-surface.z, 1e-4);
     float bendX = abs(1.0 / max(-posL.z, 1e-4) + 1.0 / max(-posR.z, 1e-4) - 2.0 * invC);
     float bendY = abs(1.0 / max(-posU.z, 1e-4) + 1.0 / max(-posD.z, 1e-4) - 2.0 * invC);
-    hitInfo.w = 1.0 - smoothstep(edgeFraction, 2.0 * edgeFraction, max(bendX, bendY) / invC);
+    // ...but only where the depth also jumps to one side: an inside corner (a floor meeting a wall, the shore under
+    // water) bends without a jump, and is one surface on both sides. Faded there, the reflection of a wall's foot
+    // dropped out along the line where it meets the floor, and the probe's (often the sky's) showed through as a
+    // thin light streak between the reflection and the edge.
+    float jumpX = max(abs(1.0 / max(-posL.z, 1e-4) - invC), abs(1.0 / max(-posR.z, 1e-4) - invC));
+    float jumpY = max(abs(1.0 / max(-posU.z, 1e-4) - invC), abs(1.0 / max(-posD.z, 1e-4) - invC));
+    float silhouette = smoothstep(2.0 * edgeFraction, 4.0 * edgeFraction, max(jumpX, jumpY) / invC);
+    //hitInfo.w = 1.0 - smoothstep(edgeFraction, 2.0 * edgeFraction, max(bendX, bendY) / invC);
+    hitInfo.w = 1.0 - smoothstep(edgeFraction, 2.0 * edgeFraction, max(bendX, bendY) / invC) * silhouette;
     hitInfo.xyz = normalize(cross(posR - posL, posD - posU));
     return confidence;
 }
@@ -349,8 +392,8 @@ vec4 hiZTrace(vec3 origin, vec3 dir, vec3 viewRay, int maxIterations, out float 
             // <FS:Trish> FSRenderReverseZ: back to the stored convention
             //float z0 = getPositionWithDepth(pos.xy, cellDepth).z;
             //float z1 = getPositionWithDepth(pos.xy, pos.z).z;
-            float z0 = getPositionWithDepth(pos.xy, ssrStdDepth(cellDepth)).z;
-            float z1 = getPositionWithDepth(pos.xy, ssrStdDepth(pos.z)).z;
+            float z0 = fsSSRScenePosition(pos.xy, ssrStdDepth(cellDepth)).z;
+            float z1 = fsSSRScenePosition(pos.xy, ssrStdDepth(pos.z)).z;
             // </FS:Trish>
             // <FS:Trish> FSRenderSSRPrecise: a ray that passes behind a nearer surface and comes out
             // behind a farther one went through the farther one somewhere the nearer one hides. That
@@ -366,7 +409,7 @@ vec4 hiZTrace(vec3 origin, vec3 dir, vec3 viewRay, int maxIterations, out float 
             // across one cell than the surface is thick, may have crossed it within that step. Full weight
             // within one allowance, faded by two, passed behind it beyond that.
             vec3 exitPos = origin + rayDir * edgeT;
-            float rayStepZ = abs(getPositionWithDepth(exitPos.xy, ssrStdDepth(exitPos.z)).z - z1);
+            float rayStepZ = abs(fsSSRScenePosition(exitPos.xy, ssrStdDepth(exitPos.z)).z - z1);
             float thickness = max(ssrThickness(z0), rayStepZ);
             overshoot = max(z0 - z1, 0.0) / max(thickness, 1e-4);
             if (overshoot > 2.0)
@@ -619,7 +662,7 @@ float tapScreenSpaceReflection(
         //
         //// Reject sky / far-plane hits (forward-Z: 1.0 = far).
         //float hitDepth = -getPositionWithDepth(hitTC, hitSurfaceDepth).z;
-        vec3 viewSpaceSurface = getPositionWithDepth(hitTC, hitSurfaceDepth).xyz;
+        vec3 viewSpaceSurface = fsSSRScenePosition(hitTC, hitSurfaceDepth).xyz;
         float hitDepth = -viewSpaceSurface.z;
         // </FS:Trish>
         if (hitDepth > maxZDepth)

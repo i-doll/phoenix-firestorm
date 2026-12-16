@@ -3431,4 +3431,13 @@ Your current position: [AVATAR_POS]
   <string name="InventoryReceivedItemsRedirectCleared">Received items will use their normal inventory destinations again.</string>
   <!-- </ID:i.doll> -->
   <string name="IDMaterialThemeSetsColor">The Idyll skin sets this colour.</string> <!-- <ID:MaterialTheme/> -->
+  <!-- <FS:Trish> Friends' last seen -->
+  <string name="FSLastSeenOnline">Online</string>
+  <string name="FSLastSeenJustNow">Just now</string>
+  <string name="FSLastSeenMinutes">[COUNT] min ago</string>
+  <string name="FSLastSeenHours">[COUNT] h ago</string>
+  <string name="FSLastSeenDays">[COUNT] d ago</string>
+  <string name="FSLastSeenDate">[year,datetime,local]-[mthnum,datetime,local]-[day,datetime,local]</string>
+  <string name="FSLastSeenToolTip">Last seen online [weekday,datetime,local] [day,datetime,local] [mth,datetime,local] [year,datetime,local], [hour,datetime,local]:[min,datetime,local]</string>
+  <!-- </FS:Trish> -->
 </strings>

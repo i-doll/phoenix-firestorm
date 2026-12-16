@@ -176,7 +176,7 @@ public:
     {
         FSChatHistoryHeader* pInstance = new FSChatHistoryHeader;
         // Chat can trigger frequently, cache the node.
-        // <FS:Trish> As LLPanel::buildFromFile does: with the factory map and the callback
+        // As LLPanel::buildFromFile does: with the factory map and the callback
         // registrar scopes pushed, and the file name on the factory's stack
         //LLXMLNodePtr root = getCachedChatHistoryXMLNode(file_name);
         //if (root.notNull())
@@ -189,7 +189,6 @@ public:
         //    LL_WARNS() << "Couldn't parse chat history header from: " << file_name << LL_ENDL;
         //}
         pInstance->buildFromCachedFile(file_name);
-        // </FS:Trish>
         return pInstance;
     }
 
@@ -1530,9 +1529,9 @@ LLView* FSChatHistory::getSeparator()
         return NULL;
     }
 
-    LLUICtrlFactory::instance().pushFileName(mMessageSeparatorFilename); // <FS:Trish/> As LLUICtrlFactory::createFromFile does
+    LLUICtrlFactory::instance().pushFileName(mMessageSeparatorFilename); // As LLUICtrlFactory::createFromFile does
     LLView* view = LLUICtrlFactory::getInstance()->createFromXML(root, NULL, mMessageSeparatorFilename, LLPanel::child_registry_t::instance(), NULL);
-    LLUICtrlFactory::instance().popFileName(); // <FS:Trish/>
+    LLUICtrlFactory::instance().popFileName();
     if (view)
     {
         LLPanel* separator = dynamic_cast<LLPanel*>(view);

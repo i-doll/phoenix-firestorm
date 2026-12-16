@@ -27,9 +27,7 @@
 #include "linden_common.h"
 
 #include "llrender.h"
-#include "fsglstream.h" // <FS:Trish/> FSRenderThread
-#include "fsreversez.h" // <FS:Trish/> FSRenderReverseZ
-#include "fstaajitter.h" // <FS:Trish/> FSRenderTAATextureBias
+#include "fsrender.h" // <FS:Trish/> FSRenderThread, FSRenderReverseZ, filter state cache
 
 #include "llvertexbuffer.h"
 #include "llcubemap.h"
@@ -58,24 +56,6 @@ extern void APIENTRY gl_debug_callback(GLenum source,
 
 thread_local LLRender gGL;
 
-// <FS:Trish> Filter state of registered render target textures, keyed by GL name.
-// Value 0 means unknown; otherwise FILTER_CACHE_VALID | (has mips ? FILTER_CACHE_MIPS : 0) | option.
-// thread_local like gGL, since each GL thread has its own LLTexUnit tracking.
-namespace
-{
-    constexpr U32 FILTER_CACHE_VALID = 0x100;
-    constexpr U32 FILTER_CACHE_MIPS = 0x200;
-    // Never destroyed: a thread's thread_local objects go before the static ones, and gPipeline's render targets,
-    // released by its destructor after main returned, unregistered their textures from a map already gone (an
-    // access violation on every exit). One small map per GL thread, left to the process's exit.
-    std::unordered_map<U32, U32>& filter_cache_state()
-    {
-        thread_local std::unordered_map<U32, U32>* state = new std::unordered_map<U32, U32>();
-        return *state;
-    }
-}
-// </FS:Trish>
-
 // Handy copies of last good GL matrices
 F32 gGLModelView[16];
 F32 gGLLastModelView[16];
@@ -92,7 +72,6 @@ S32 gGLViewport[4];
 U32 LLRender::sUICalls = 0;
 U32 LLRender::sUIVerts = 0;
 U32 LLTexUnit::sWhiteTexture = 0;
-bool LLTexUnit::sFSDSABinds = false; // <FS:Trish/>
 F32 LLRender::sAnisotropicFilteringLevel = 0.f;
 bool LLRender::sGLCoreProfile = false;
 bool LLRender::sNsightDebugSupport = false;
@@ -206,13 +185,6 @@ void LLTexUnit::enable(eTextureType type)
         gGL.flush();
     }
 }
-
-// <FS:Trish> See LLGLSLShader::sFSLazyTextureEnable
-bool LLTexUnit::isEnabledAs(eTextureType type) const
-{
-    return mIndex >= 0 && type != TT_NONE && mCurrTexType == type && !gGL.mDirty;
-}
-// </FS:Trish>
 
 void LLTexUnit::disable(void)
 {
@@ -559,18 +531,7 @@ void LLTexUnit::setTextureAddressMode(eTextureAddressMode mode)
 
 void LLTexUnit::setTextureAddressModeFast(eTextureAddressMode mode, eTextureType tex_type)
 {
-    // <FS:Trish> FSPerfGPUDrivenPBRBindless: a texture that had a bindless handle can't take new parameters,
-    // its image moves to a copy (bound here) first
-    // Only 2D textures get handles; one that is locked and already has this mode keeps it
-    if (tex_type == TT_TEXTURE)
-    {
-        const S32 unit = gGL.getCurrentTexUnitIndex();
-        if (LLImageGL::fsMakeNameWritable(gGL.getTexUnit(unit)->mCurrTexture, unit, (S32)mode, -1, false))
-        {
-            return;
-        }
-    }
-    // </FS:Trish>
+    if (fsAddressModeWritable(mode, tex_type)) { return; } // <FS:Trish/> FSPerfGPUDrivenPBRBindless (fsrender.cpp)
     glTexParameteri(sGLTextureType[tex_type], GL_TEXTURE_WRAP_S, sGLAddressMode[mode]);
     glTexParameteri(sGLTextureType[tex_type], GL_TEXTURE_WRAP_T, sGLAddressMode[mode]);
     if (tex_type == TT_CUBE_MAP || tex_type == TT_CUBE_MAP_ARRAY || tex_type == TT_TEXTURE_3D)
@@ -590,18 +551,7 @@ void LLTexUnit::setTextureFilteringOption(LLTexUnit::eTextureFilterOptions optio
 
 void LLTexUnit::setTextureFilteringOptionFast(LLTexUnit::eTextureFilterOptions option, eTextureType tex_type)
 {
-    // <FS:Trish> FSPerfGPUDrivenPBRBindless: a texture that had a bindless handle can't take new parameters,
-    // its image moves to a copy (bound here) first
-    // Only 2D textures get handles; one that is locked and already has this filtering keeps it
-    if (tex_type == TT_TEXTURE)
-    {
-        const S32 unit = gGL.getCurrentTexUnitIndex();
-        if (LLImageGL::fsMakeNameWritable(gGL.getTexUnit(unit)->mCurrTexture, unit, -1, (S32)option, mHasMipMaps))
-        {
-            return;
-        }
-    }
-    // </FS:Trish>
+    if (fsFilteringOptionWritable(option, tex_type)) { return; } // <FS:Trish/> FSPerfGPUDrivenPBRBindless (fsrender.cpp)
     if (option == TFO_POINT)
     {
         glTexParameteri(sGLTextureType[tex_type], GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -651,63 +601,8 @@ void LLTexUnit::setTextureFilteringOptionFast(LLTexUnit::eTextureFilterOptions o
             glTexParameterf(sGLTextureType[tex_type], GL_TEXTURE_MAX_ANISOTROPY, 1.f);
         }
     }
-
-    // <FS:Trish> Record what was just applied for the texture bound to the active unit
-    if (!filter_cache_state().empty())
-    {
-        // glTexParameter acts on the active unit, which is not necessarily this one
-        const LLTexUnit* active = gGL.getTexUnit(gGL.getCurrentTexUnitIndex());
-        if (active && active->mCurrTexType == tex_type && active->mCurrTexture != 0)
-        {
-            auto it = filter_cache_state().find(active->mCurrTexture);
-            if (it != filter_cache_state().end())
-            {
-                // anisotropic level is a global that can change, never cache it
-                it->second = (option == TFO_ANISOTROPIC) ? 0 : (FILTER_CACHE_VALID | (mHasMipMaps ? FILTER_CACHE_MIPS : 0) | (U32)option);
-            }
-        }
-        else
-        { // can't tell which texture was affected, forget everything
-            for (auto& entry : filter_cache_state())
-            {
-                entry.second = 0;
-            }
-        }
-    }
-    // </FS:Trish>
+    fsRecordFilteringOption(option, tex_type); // <FS:Trish/> filter state cache (fsrender.cpp)
 }
-
-// <FS:Trish> Render target filter state cache
-//static
-void LLTexUnit::registerFilterCacheTexture(U32 tex)
-{
-    if (tex)
-    {
-        filter_cache_state()[tex] = 0;
-    }
-}
-
-//static
-void LLTexUnit::unregisterFilterCacheTexture(U32 tex)
-{
-    filter_cache_state().erase(tex);
-}
-
-bool LLTexUnit::isFilteringOptionCached(eTextureFilterOptions option) const
-{
-    // The state is the texture's, whichever unit is active. A caller that finds it not cached
-    // must make this unit active before setTextureFilteringOption, that's where the
-    // glTexParameter calls land.
-    if (mIndex < 0 || mCurrTexture == 0 || option == TFO_ANISOTROPIC || gGL.mDirty)
-    {
-        return false;
-    }
-
-    auto it = filter_cache_state().find(mCurrTexture);
-    return it != filter_cache_state().end()
-        && it->second == (FILTER_CACHE_VALID | (mHasMipMaps ? FILTER_CACHE_MIPS : 0) | (U32)option);
-}
-// </FS:Trish>
 
 // Useful for debugging that you've manually assigned a texture operation to the correct
 // texture unit based on the currently set active texture in opengl.
@@ -1030,33 +925,6 @@ void LLRender::shutdown()
     // </FS:Trish>
 }
 
-// <FS:Trish> Vulkanstorm 0df59c8a39: sampler objects
-U32 LLRender::getDepthFetchSampler()
-{
-    if (!mDepthFetchSampler && gGLManager.mGLVersion >= 3.29f)
-    {
-        glGenSamplers(1, &mDepthFetchSampler);
-        glSamplerParameteri(mDepthFetchSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-        glSamplerParameteri(mDepthFetchSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glSamplerParameteri(mDepthFetchSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glSamplerParameteri(mDepthFetchSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glSamplerParameteri(mDepthFetchSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    }
-    return mDepthFetchSampler;
-}
-
-void LLTexUnit::bindSampler(U32 sampler)
-{
-    if (mIndex < 0 || mCurrSampler == sampler)
-    {
-        return;
-    }
-    gGL.flush();
-    glBindSampler(mIndex, sampler);
-    mCurrSampler = sampler;
-}
-// </FS:Trish>
-
 void LLRender::refreshState(void)
 {
     mDirty = true;
@@ -1246,27 +1114,7 @@ void LLRender::syncMatrices()
 
             shader->uniformMatrix4fv(name[MM_PROJECTION], 1, GL_FALSE, glm::value_ptr(mat));
             shader->mMatHash[MM_PROJECTION] = mMatHash[MM_PROJECTION];
-
-            // <FS:Trish> FSRenderTAATextureBias: the material shaders' texture LOD bias follows the
-            // jitter, which reloads the projection whenever it is set or cleared (fstaajitter.h)
-            if (FSTAAJitter::lodBiasCompiled())
-            {
-                static LLStaticHashedString s_taa_lod_bias("fs_taa_lod_bias");
-                shader->uniform1f(s_taa_lod_bias, FSTAAJitter::lodBias());
-            }
-            // </FS:Trish>
-            // <FS:Trish> FSRenderAlphaHash: the same way (no-op for programs without it)
-            {
-                static LLStaticHashedString s_alpha_hash("fs_alpha_hash");
-                if (shader->getUniformLocation(s_alpha_hash) >= 0)
-                {
-                    F32 strength = 0.f;
-                    F32 offset = 0.f;
-                    FSTAAJitter::alphaHash(strength, offset);
-                    shader->uniform3f(s_alpha_hash, strength, offset, offset);
-                }
-            }
-            // </FS:Trish>
+            fsSyncJitterUniforms(shader); // <FS:Trish/> FSRenderTAATextureBias, FSRenderAlphaHash
 
             if (!mvp_done)
             {
@@ -1590,44 +1438,11 @@ void LLRender::setSceneBlendType(eBlendType type)
     }
 }
 
-// <FS:Trish>
-void LLRender::fsSetPremultipliedAlpha(bool on)
-{
-    if (mFSPremultipliedAlpha != on)
-    {
-        flush();
-        mFSPremultipliedAlpha = on;
-        // the next blendFunc must reach GL whatever it asks for
-        mCurrBlendColorSFactor = mCurrBlendColorDFactor = BF_UNDEF;
-        mCurrBlendAlphaSFactor = mCurrBlendAlphaDFactor = BF_UNDEF;
-        // and GL must not keep the old func until then: draws that rely on the current blend
-        // state would use the wrong form, so issue BT_ALPHA (premultiplied or not) right away
-        blendFunc(BF_SOURCE_ALPHA, BF_ONE_MINUS_SOURCE_ALPHA);
-    }
-}
-// </FS:Trish>
-
 void LLRender::blendFunc(eBlendFactor sfactor, eBlendFactor dfactor)
 {
     llassert(sfactor < BF_UNDEF);
     llassert(dfactor < BF_UNDEF);
-    // <FS:Trish> FSRenderUICap: the UI buffer keeps coverage in alpha, so it stays premultiplied
-    // over the frame. Additive types (BT_ADD, BT_ADD_WITH_ALPHA) leave alpha alone: covering it
-    // would darken the scene behind the added light. BT_MULT* can't be expressed premultiplied
-    // (the result depends on the scene under the buffer) and composites approximately.
-    if (mFSPremultipliedAlpha)
-    {
-        if (dfactor == BF_ONE)
-        {
-            blendFunc(sfactor, dfactor, BF_ZERO, BF_ONE);
-        }
-        else
-        {
-            blendFunc(sfactor, dfactor, BF_ONE, BF_ONE_MINUS_SOURCE_ALPHA);
-        }
-        return;
-    }
-    // </FS:Trish>
+    if (fsBlendFuncPremultiplied(sfactor, dfactor)) { return; } // <FS:Trish/> FSRenderUICap (fsrender.cpp)
     if (mCurrBlendColorSFactor != sfactor || mCurrBlendColorDFactor != dfactor ||
         mCurrBlendAlphaSFactor != sfactor || mCurrBlendAlphaDFactor != dfactor)
     {
@@ -1661,16 +1476,6 @@ void LLRender::blendFunc(eBlendFactor color_sfactor, eBlendFactor color_dfactor,
                            sGLBlendFactor[alpha_sfactor], sGLBlendFactor[alpha_dfactor]);
     }
 }
-
-// <FS:Trish> Forget bindFast's bound texture on every unit
-void LLRender::invalidateFastBinds()
-{
-    for (LLTexUnit& unit : mTexUnits)
-    {
-        unit.invalidateFastBind();
-    }
-}
-// </FS:Trish>
 
 LLTexUnit* LLRender::getTexUnit(U32 index)
 {

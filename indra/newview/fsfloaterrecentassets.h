@@ -37,7 +37,7 @@ class LLIconCtrl;
 class LLScrollListCtrl;
 class LLTextBox;
 
-// <FS:Trish> Recent textures and materials (FSRecentAppliedAssets), with a picture of the selected one.
+// Recent textures and materials (FSRecentAppliedAssets), with a picture of the selected one.
 // Apply, or a double-click, puts it on the selected faces.
 class FSFloaterRecentAssets : public LLFloater
 {
@@ -65,6 +65,5 @@ private:
 
     boost::signals2::connection mChangedConnection;
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERRECENTASSETS_H

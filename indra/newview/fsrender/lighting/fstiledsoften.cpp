@@ -42,6 +42,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/lighting/fstiledsoften.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/core/fsshaderutil.h" // render-architecture: shared compute program build
 
 #include "fsrender/lighting/fsclusteredlights.h"
@@ -92,6 +93,8 @@ namespace
     bool sClusteredReady = false;
     bool sSkin = false;                 // the sun light program lights avatar skin (FS_SKIN_LIGHTING)
     GLuint sSoftenBuiltFrom = 0;        // the sun light program they were built from
+    LLUUID sSoftenHashFrom;             // and its build's hash: a rebuild can reuse the program name (the weather's
+                                        // reload toggling FS_WEATHER), the hash of its files and defines changes
     // the skin scattering program over the avatar tiles, built on first use
     LLGLSLShader sSkinProgram;
     bool sSkinTried = false;
@@ -107,10 +110,10 @@ namespace
     GLint sLocStride = -1;
 
     // GPU data, for a screen of sWidth x sHeight
-    GLuint sCommands = 0;
-    GLuint sLists = 0;
+    FSGPUBuffer sCommands;
+    GLuint sLists = 0;          // raw: also a buffer texture's store, which FSGPUBuffer has no use for
     GLuint sListTexture = 0;
-    GLuint sReadback = 0;
+    FSGPUBuffer sReadback;
     U32 sWidth = 0;
     U32 sHeight = 0;
     U32 sTilesX = 0;
@@ -189,114 +192,178 @@ namespace
         unload_skin_program();          // built again on first use too
     }
 
-    // The class builds of the sun light program into programs. clustered: with the clustered point lights
-    // (FS_TILED_CLUSTERED, fsClusteredLightUtilF.glsl).
-    bool build_programs(LLGLSLShader (&programs)[FSTiledSoften::CLASS_COUNT], bool clustered)
+    // Sets the class build c of the sun light program up in program, ready for createShader. clustered: with the
+    // clustered point lights (FS_TILED_CLUSTERED, fsClusteredLightUtilF.glsl). False without a vertex shader to swap.
+    bool setup_program(LLGLSLShader& program, U32 c, bool clustered)
     {
         const LLGLSLShader& soften = gDeferredSoftenProgram;
-        FSGLStream::DirectScope direct;
-        const GLuint bound = LLGLSLShader::sCurBoundShader;
-        bool ok = true;
-        for (U32 c = 0; c < FSTiledSoften::CLASS_COUNT && ok; ++c)
-        {
-            LLGLSLShader& program = programs[c];
-            program.unload();   // clears the files, defines and features: set them after
-            program.mName = std::string("FS Tiled Soften Shader (") + CLASS_NAMES[c] + (clustered ? ", clustered lights)" : ")");
-            program.mFeatures = soften.mFeatures;
-            program.mShaderFiles = soften.mShaderFiles;
-            program.mDefines = soften.mDefines;
-            program.mShaderLevel = soften.mShaderLevel;
-            program.mShaderGroup = soften.mShaderGroup;
+        program.unload();   // clears the files, defines and features: set them after
+        program.mName = std::string("FS Tiled Soften Shader (") + CLASS_NAMES[c] + (clustered ? ", clustered lights)" : ")");
+        program.mFeatures = soften.mFeatures;
+        program.mShaderFiles = soften.mShaderFiles;
+        program.mDefines = soften.mDefines;
+        program.mShaderLevel = soften.mShaderLevel;
+        program.mShaderGroup = soften.mShaderGroup;
 
-            // the tile quads in place of the full-screen triangle
-            bool vertex = false;
-            for (auto& file : program.mShaderFiles)
+        // the tile quads in place of the full-screen triangle
+        bool vertex = false;
+        for (auto& file : program.mShaderFiles)
+        {
+            if (file.second == GL_VERTEX_SHADER)
             {
-                if (file.second == GL_VERTEX_SHADER)
+                file.first = "deferred/fsTiledSoftenV.glsl";
+                vertex = true;
+            }
+        }
+
+        // what the class's tiles leave out (softenLightF.glsl)
+        switch (c)
+        {
+        case FSTiledSoften::CLASS_SKY:
+            program.addPermutation("FS_TILE_SKY", "1");
+            break;
+        case FSTiledSoften::CLASS_PBR:
+            program.addPermutation("FS_TILE_NO_LEGACY", "1");
+            program.addPermutation("FS_TILE_NO_SKIN", "1");
+            break;
+        case FSTiledSoften::CLASS_LEGACY:
+            program.addPermutation("FS_TILE_NO_PBR", "1");
+            program.addPermutation("FS_TILE_NO_SKIN", "1");
+            break;
+        default:
+            program.addPermutation("FS_TILE_FULL", "1");
+            break;
+        }
+
+        if (clustered)
+        {
+            program.addPermutation("FS_TILED_CLUSTERED", "1");
+            program.mShaderFiles.push_back(std::make_pair(std::string("deferred/fsClusteredLightUtilF.glsl"), (GLenum)GL_FRAGMENT_SHADER));
+            // FSRenderSkinTranslucencyLocal: light through thin skin from behind, as the clustered program takes
+            // it (the class builds without skin leave it out again, fsClusteredLightUtilF.glsl). Its inputs are
+            // the g-buffer reads and the skin uniforms (fs_bind_skin_lighting in pipeline.cpp) the program has
+            // already, no texture unit more. Without skin lighting of its own, the sun light program gets the
+            // clustered program's skin weight (fsSkinUtil.glsl); its own code only computes that weight then, and
+            // nothing it outputs reads it.
+            const LLGLSLShader& lights = gFSClusteredLightProgram;
+            if (lights.mDefines.count("FS_SKIN_TRANS_LOCAL"))
+            {
+                program.addPermutation("FS_SKIN_TRANS_LOCAL", "1");
+                if (!soften.mDefines.count("FS_SKIN_LIGHTING"))
                 {
-                    file.first = "deferred/fsTiledSoftenV.glsl";
-                    vertex = true;
+                    program.addPermutation("FS_SKIN_LIGHTING", "1");
+                    if (lights.mDefines.count("FS_SKIN_DETECT_MATERIAL"))
+                    {
+                        program.addPermutation("FS_SKIN_DETECT_MATERIAL", "1");
+                    }
+                    program.mShaderFiles.push_back(std::make_pair(std::string("deferred/fsSkinUtil.glsl"), (GLenum)GL_FRAGMENT_SHADER));
                 }
             }
+        }
+        return vertex;
+    }
 
-            // what the class's tiles leave out (softenLightF.glsl)
-            switch (c)
-            {
-            case FSTiledSoften::CLASS_SKY:
-                program.addPermutation("FS_TILE_SKY", "1");
-                break;
-            case FSTiledSoften::CLASS_PBR:
-                program.addPermutation("FS_TILE_NO_LEGACY", "1");
-                program.addPermutation("FS_TILE_NO_SKIN", "1");
-                break;
-            case FSTiledSoften::CLASS_LEGACY:
-                program.addPermutation("FS_TILE_NO_PBR", "1");
-                program.addPermutation("FS_TILE_NO_SKIN", "1");
-                break;
-            default:
-                program.addPermutation("FS_TILE_FULL", "1");
-                break;
-            }
-
+    // After createShader, with the batch resolved: the build lights as the sun light program does (a build that
+    // fell back to a lower shader class would not) and has the tile inputs, and the clustered lights' when clustered
+    bool check_program(LLGLSLShader& program, bool clustered)
+    {
+        bool ok = program.isComplete() && program.mShaderLevel == gDeferredSoftenProgram.mShaderLevel &&
+                  program.getUniformLocation(sTileBase) >= 0 && program.getUniformLocation(sTileTarget) >= 0;
+        if (ok && clustered)
+        {
+            // the light buffers take the two units past the program's own (FSClusteredLights::bindBuffers)
+            ok = program.getUniformLocation(sClusterLights) >= 0 && program.getUniformLocation(sClusterLists) >= 0 &&
+                 FSClusteredLights::hasRoomFor(program);
+        }
+        if (!ok)
+        {
             if (clustered)
             {
-                program.addPermutation("FS_TILED_CLUSTERED", "1");
-                program.mShaderFiles.push_back(std::make_pair(std::string("deferred/fsClusteredLightUtilF.glsl"), (GLenum)GL_FRAGMENT_SHADER));
-                // FSRenderSkinTranslucencyLocal: light through thin skin from behind, as the clustered program takes
-                // it (the class builds without skin leave it out again, fsClusteredLightUtilF.glsl). Its inputs are
-                // the g-buffer reads and the skin uniforms (fs_bind_skin_lighting in pipeline.cpp) the program has
-                // already, no texture unit more. Without skin lighting of its own, the sun light program gets the
-                // clustered program's skin weight (fsSkinUtil.glsl); its own code only computes that weight then, and
-                // nothing it outputs reads it.
-                const LLGLSLShader& lights = gFSClusteredLightProgram;
-                if (lights.mDefines.count("FS_SKIN_TRANS_LOCAL"))
+                LL_WARNS("ShaderLoading") << "FSPerfTiledClusteredLights: " << program.mName
+                                          << " failed to build or has no texture units left; the clustered lights keep their own pass"
+                                          << LL_ENDL;
+            }
+            else
+            {
+                LL_WARNS("ShaderLoading") << "FSPerfTiledSoftenLight: " << program.mName
+                                          << " failed to build; the sun light pass stays full screen" << LL_ENDL;
+            }
+        }
+        return ok;
+    }
+
+    // Builds the class programs of the sets asked for: the plain ones (sPrograms), the clustered lights ones
+    // (sClusteredPrograms), or both. Each program is the whole sun light program, seconds apiece to compile when
+    // the shader cache misses, so they go to the driver in one parallel compile batch where it has that
+    // (FSPerfParallelShaderCompile, LLShaderMgr::fsRunBatched) and compile side by side, not one after another.
+    // A set fails as a whole: its programs are unloaded and its result is false.
+    void build_sets(bool plain, bool clustered, bool& plain_ok, bool& clustered_ok)
+    {
+        FSGLStream::DirectScope direct;
+        const GLuint bound = LLGLSLShader::sCurBoundShader;
+        plain_ok = plain;
+        clustered_ok = clustered;
+        // Run again the classic way when a compile in the batch failed: every program starts over then
+        auto submit = [&]() -> bool
+        {
+            bool ok = true;
+            for (U32 set = 0; set < 2; ++set)
+            {
+                const bool cl = set == 1;
+                if (!(cl ? clustered : plain))
                 {
-                    program.addPermutation("FS_SKIN_TRANS_LOCAL", "1");
-                    if (!soften.mDefines.count("FS_SKIN_LIGHTING"))
+                    continue;
+                }
+                for (U32 c = 0; c < FSTiledSoften::CLASS_COUNT; ++c)
+                {
+                    LLGLSLShader& program = cl ? sClusteredPrograms[c] : sPrograms[c];
+                    if (!setup_program(program, c, cl) || !program.createShader())
                     {
-                        program.addPermutation("FS_SKIN_LIGHTING", "1");
-                        if (lights.mDefines.count("FS_SKIN_DETECT_MATERIAL"))
-                        {
-                            program.addPermutation("FS_SKIN_DETECT_MATERIAL", "1");
-                        }
-                        program.mShaderFiles.push_back(std::make_pair(std::string("deferred/fsSkinUtil.glsl"), (GLenum)GL_FRAGMENT_SHADER));
+                        ok = false;
                     }
                 }
             }
-
-            // A build that fell back to a lower shader class would not light as the sun light program does
-            ok = vertex && program.createShader() && program.mShaderLevel == soften.mShaderLevel &&
-                 program.getUniformLocation(sTileBase) >= 0 && program.getUniformLocation(sTileTarget) >= 0;
-            if (ok && clustered)
+            return ok;
+        };
+        LLShaderMgr::instance()->fsRunBatched(submit);
+        for (U32 set = 0; set < 2; ++set)
+        {
+            const bool cl = set == 1;
+            bool& set_ok = cl ? clustered_ok : plain_ok;
+            if (!set_ok)
             {
-                // the light buffers take the two units past the program's own (FSClusteredLights::bindBuffers)
-                ok = program.getUniformLocation(sClusterLights) >= 0 && program.getUniformLocation(sClusterLists) >= 0 &&
-                     FSClusteredLights::hasRoomFor(program);
+                continue;
             }
-            if (!ok)
+            LLGLSLShader (&programs)[FSTiledSoften::CLASS_COUNT] = cl ? sClusteredPrograms : sPrograms;
+            for (LLGLSLShader& program : programs)
             {
-                if (clustered)
+                set_ok = set_ok && check_program(program, cl);
+            }
+            if (!set_ok)
+            {
+                for (LLGLSLShader& program : programs)
                 {
-                    LL_WARNS("ShaderLoading") << "FSPerfTiledClusteredLights: " << program.mName
-                                              << " failed to build or has no texture units left; the clustered lights keep their own pass"
-                                              << LL_ENDL;
-                }
-                else
-                {
-                    LL_WARNS("ShaderLoading") << "FSPerfTiledSoftenLight: " << program.mName
-                                              << " failed to build; the sun light pass stays full screen" << LL_ENDL;
+                    program.unload();
                 }
             }
         }
         glUseProgram(bound);    // building binds the programs
-        if (!ok)
+    }
+
+    // The clustered lights' set was tried: ready is whether it built
+    void mark_clustered_built(bool ready)
+    {
+        sClusteredTried = true;
+        sClusteredReady = ready;
+        if (ready)
         {
-            for (LLGLSLShader& program : programs)
+            LL_INFOS("ShaderLoading") << "FSPerfTiledClusteredLights: the tile class programs with the clustered lights are ready"
+                                      << LL_ENDL;
+            for (LLGLSLShader& built : sClusteredPrograms)
             {
-                program.unload();
+                built.mUniformsDirty = true;    // the environment's uniforms on their first bind
             }
         }
-        return ok;
     }
 
     // Once per shader load (loadShaders starts over), from the sun light program as it was built
@@ -309,17 +376,29 @@ namespace
         sProgramsTried = true;
 
         const LLGLSLShader& soften = gDeferredSoftenProgram;
+        // what was tried from, built or not: a new sun light program is tried again (classify)
+        sSoftenBuiltFrom = soften.mProgramObject;
+        sSoftenHashFrom = soften.mShaderHash;
         if (!soften.isComplete() || soften.mShaderFiles.empty())
         {
             return false;
         }
-        sSoftenBuiltFrom = soften.mProgramObject;
         sSkin = soften.mDefines.count("FS_SKIN_LIGHTING") != 0;
 
-        if (!build_programs(sPrograms, false))
+        // the clustered lights' set in the same batch when the merge will want it, rather than a second wait on
+        // its first use (clusteredReady)
+        const bool with_clustered = FSClusteredLights::mergeWanted(soften);
+        bool plain_ok = false;
+        bool clustered_ok = false;
+        build_sets(true, with_clustered, plain_ok, clustered_ok);
+        if (!plain_ok)
         {
             unload_programs();
             return false;
+        }
+        if (with_clustered)
+        {
+            mark_clustered_built(clustered_ok);
         }
         LL_INFOS("ShaderLoading") << "FSPerfTiledSoftenLight: the tile class programs are ready" << LL_ENDL;
         sProgramsReady = true;
@@ -383,7 +462,7 @@ namespace
 
         sQuad->setBuffer();
         gGL.syncMatrices();
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, sCommands);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, sCommands.name());
         glDrawArraysIndirect(GL_TRIANGLES, (const void*)(uintptr_t)(list * sizeof(DrawCommand)));
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
 
@@ -482,15 +561,13 @@ namespace
         {
             glDeleteTextures(1, &sListTexture);
         }
-        GLuint buffers[3] = { sCommands, sLists, sReadback };
-        for (GLuint buffer : buffers)
+        sCommands.release();
+        if (sLists)
         {
-            if (buffer)
-            {
-                glDeleteBuffers(1, &buffer);
-            }
+            glDeleteBuffers(1, &sLists);
         }
-        sCommands = sLists = sReadback = sListTexture = 0;
+        sReadback.release();
+        sLists = sListTexture = 0;
         sWidth = sHeight = sTilesX = sTilesY = sStride = 0;
         sSamplePending = false;
         sSampleRequested = false;
@@ -499,7 +576,7 @@ namespace
 
     bool ensure_buffers(U32 width, U32 height)
     {
-        if (sCommands && sWidth == width && sHeight == height)
+        if (sCommands.isAllocated() && sWidth == width && sHeight == height)
         {
             return true;
         }
@@ -528,24 +605,28 @@ namespace
             return false;
         }
 
-        GLuint buffers[3] = {};
-        glGenBuffers(3, buffers);
-        sCommands = buffers[0];
-        sLists = buffers[1];
-        sReadback = buffers[2];
+        glGenBuffers(1, &sLists);
         glGenTextures(1, &sListTexture);
-        if (!sCommands || !sLists || !sReadback || !sListTexture)
+        if (!sLists || !sListTexture)
         {
             release_buffers();
             return false;
         }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, sCommands);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(DrawCommand) * FS_LIST_COUNT, nullptr, GL_DYNAMIC_DRAW);
+        // the commands: reset from the CPU each frame, written by the classifier, drawn from, copied for the sample;
+        // the sample: copied into and read back
+        if (!sCommands.allocate(sizeof(DrawCommand) * FS_LIST_COUNT,
+                                FSGPU::BUFFER_STORAGE | FSGPU::BUFFER_INDIRECT | FSGPU::BUFFER_UPLOAD |
+                                    FSGPU::BUFFER_COPY_DST | FSGPU::BUFFER_COPY_SRC,
+                                nullptr, GL_DYNAMIC_DRAW) ||
+            !sReadback.allocate(sizeof(DrawCommand) * FS_LIST_COUNT, FSGPU::BUFFER_COPY_DST | FSGPU::BUFFER_READBACK,
+                                nullptr, GL_STREAM_READ))
+        {
+            release_buffers();
+            return false;
+        }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, sLists);
         glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)stride * FS_LIST_COUNT * sizeof(GLuint), nullptr,
                      GL_DYNAMIC_COPY);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, sReadback);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(DrawCommand) * FS_LIST_COUNT, nullptr, GL_STREAM_READ);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
         glActiveTexture(GL_TEXTURE0 + FS_TILE_UNIT);
@@ -568,7 +649,7 @@ namespace
         ++sStatFrames;
         if (sSamplePending && !sSampleRequested && sFrame - sSampleFrame >= FS_TILE_STAT_DELAY)
         {
-            FSGLStream::recordCall(&read_sample, (U64)sReadback);
+            FSGLStream::recordCall(&read_sample, (U64)sReadback.name());
             sSampleRequested = true;
         }
         if (sStatTimer.getElapsedTimeF32() < 10.f || (sSamplePending && !sSampleReady.load(std::memory_order_acquire)))
@@ -608,7 +689,7 @@ namespace FSTiledSoften
         sActive = false;
         if (!setting)
         {
-            if (sCommands || sProgramsReady)
+            if (sCommands.isAllocated() || sProgramsReady)
             {
                 // switched off: give the memory and the programs back, built again if it comes back on
                 release_buffers();
@@ -631,8 +712,13 @@ namespace FSTiledSoften
         {
             return false;   // the pass reads the g-buffer pixel for pixel
         }
-        bool rebuild = sProgramsReady &&
-            (!gDeferredSoftenProgram.isComplete() || gDeferredSoftenProgram.mProgramObject != sSoftenBuiltFrom);
+        const bool soften_changed = gDeferredSoftenProgram.mProgramObject != sSoftenBuiltFrom ||
+                                    gDeferredSoftenProgram.mShaderHash != sSoftenHashFrom;
+        bool rebuild = sProgramsReady && (!gDeferredSoftenProgram.isComplete() || soften_changed);
+        if (!sProgramsReady && sProgramsTried && soften_changed)
+        {
+            sProgramsTried = false; // the last try failed; the sun light program was built again since: try once more
+        }
         for (const LLGLSLShader& built : sPrograms)
         {
             rebuild = rebuild || (sProgramsReady && !built.isComplete());
@@ -665,15 +751,11 @@ namespace FSTiledSoften
             command.mFirst = 0;
             command.mBaseInstance = 0;
         }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, sCommands);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(commands), commands);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        sCommands.upload(0, sizeof(commands), commands);
 
-        glUseProgram(sCompute);
-        glActiveTexture(GL_TEXTURE0 + FS_TILE_UNIT);
-        glBindTexture(GL_TEXTURE_2D, flags);
+        FSComputePass pass(sCompute);
+        pass.texture(FS_TILE_UNIT, flags);
         glBindSampler(FS_TILE_UNIT, gGL.getDepthFetchSampler());   // point sampling, whatever the texture's own
-        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
         glUniform1i(sLocFlags, (GLint)FS_TILE_UNIT);
         glUniform2i(sLocScreen, (GLint)width, (GLint)height);
         // Skin tiles go to the full class when the sun light pass lights skin: the sun light program itself, or the
@@ -684,28 +766,19 @@ namespace FSTiledSoften
                                     FSClusteredLights::mergeWanted(gDeferredSoftenProgram));
         glUniform1i(sLocSkin, skin ? 1 : 0);
         glUniform1ui(sLocStride, (GLuint)sStride);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FS_TILE_COMMAND_BINDING, sCommands);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FS_TILE_LIST_BINDING, sLists);
-        glDispatchCompute(sTilesX, sTilesY, 1);
-        // the draws read the commands, and the lists through the buffer texture
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT |
-                        GL_BUFFER_UPDATE_BARRIER_BIT);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FS_TILE_LIST_BINDING, 0);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FS_TILE_COMMAND_BINDING, 0);    // also unbinds the generic binding
-        glActiveTexture(GL_TEXTURE0 + FS_TILE_UNIT);
+        pass.storage(FS_TILE_COMMAND_BINDING, sCommands.name());
+        pass.storage(FS_TILE_LIST_BINDING, sLists);
+        pass.dispatch(sTilesX, sTilesY, 1);
+        // the draws read the commands, and the lists through the buffer texture (the storage unbinds also unbind
+        // the generic binding)
+        pass.end(FSGPU::STORAGE_WRITE,
+                 FSGPU::INDIRECT_READ | FSGPU::SAMPLED_READ | FSGPU::STORAGE_READ | FSGPU::BUFFER_TRANSFER);
         glBindSampler(FS_TILE_UNIT, 0);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
-        glUseProgram(LLGLSLShader::sCurBoundShader);
 
         // a sample of the counts for the statistics line: copied now, read back a few frames later
         if (!sSamplePending && sStatTimer.getElapsedTimeF32() >= 10.f && glGetNamedBufferSubData && glCopyBufferSubData)
         {
-            glBindBuffer(GL_COPY_READ_BUFFER, sCommands);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, sReadback);
-            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(DrawCommand) * FS_LIST_COUNT);
-            glBindBuffer(GL_COPY_READ_BUFFER, 0);
-            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            sReadback.copyFrom(sCommands, 0, 0, sizeof(DrawCommand) * FS_LIST_COUNT);
             sSamplePending = true;
             sSampleRequested = false;
             sSampleReady.store(false, std::memory_order_relaxed);
@@ -738,17 +811,10 @@ namespace FSTiledSoften
         }
         if (!sClusteredTried)
         {
-            sClusteredTried = true;
-            sClusteredReady = build_programs(sClusteredPrograms, true);
-            if (sClusteredReady)
-            {
-                LL_INFOS("ShaderLoading") << "FSPerfTiledClusteredLights: the tile class programs with the clustered lights are ready"
-                                          << LL_ENDL;
-                for (LLGLSLShader& built : sClusteredPrograms)
-                {
-                    built.mUniformsDirty = true;    // the environment's uniforms on their first bind
-                }
-            }
+            bool plain_ok = false;
+            bool clustered_ok = false;
+            build_sets(false, true, plain_ok, clustered_ok);
+            mark_clustered_built(clustered_ok);
         }
         return sClusteredReady;
     }
@@ -766,7 +832,7 @@ namespace FSTiledSoften
 
     LLGLSLShader* skinProgram(const LLRenderTarget& screen)
     {
-        if (!sActive || !sQuad || !sCommands || screen.getWidth() != sWidth || screen.getHeight() != sHeight)
+        if (!sActive || !sQuad || !sCommands.isAllocated() || screen.getWidth() != sWidth || screen.getHeight() != sHeight)
         {
             return nullptr;
         }

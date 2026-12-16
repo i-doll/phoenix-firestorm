@@ -182,9 +182,8 @@ FSFloaterWearableFavorites::~FSFloaterWearableFavorites()
 //virtual
 bool FSFloaterWearableFavorites::postBuild()
 {
-    // <FS:Trish> RLVa: Watch @favwear so the floater can be closed when the restriction toggles on.
+    // RLVa: Watch @favwear so the floater can be closed when the restriction toggles on.
     mRlvBehaviorCallbackConnection = gRlvHandler.setBehaviourCallback(boost::bind(&FSFloaterWearableFavorites::updateRlvRestrictions, this, _1));
-    // </FS:Trish>
 
     mItemsList = getChild<FSWearableFavoritesItemsList>("favorites_list");
     mItemsList->setNoFilteredItemsMsg(getString("search_no_items"));
@@ -229,13 +228,12 @@ bool FSFloaterWearableFavorites::postBuild()
 //virtual
 void FSFloaterWearableFavorites::onOpen(const LLSD& /*info*/)
 {
-    // <FS:Trish> RLVa: Block Favorite Wearables usage while @favwear is active.
+    // RLVa: Block Favorite Wearables usage while @favwear is active.
     if (gRlvHandler.hasBehaviour(RLV_BHVR_FAVWEAR))
     {
         closeFloater();
         return;
     }
-    // </FS:Trish>
 
     if (!mInitialized)
     {
@@ -1010,7 +1008,7 @@ bool FSFloaterWearableFavorites::onOptionsMenuItemChecked(const LLSD& userdata)
     return false;
 }
 
-// <FS:Trish> RLVa: Close Favorite Wearables immediately when @favwear is applied.
+// RLVa: Close Favorite Wearables immediately when @favwear is applied.
 void FSFloaterWearableFavorites::updateRlvRestrictions(ERlvBehaviour behavior)
 {
     if (behavior == RLV_BHVR_FAVWEAR && gRlvHandler.hasBehaviour(RLV_BHVR_FAVWEAR))
@@ -1018,7 +1016,6 @@ void FSFloaterWearableFavorites::updateRlvRestrictions(ERlvBehaviour behavior)
         closeFloater();
     }
 }
-// </FS:Trish>
 
 void FSFloaterWearableFavorites::onDoubleClick()
 {

@@ -56,11 +56,10 @@ namespace
     constexpr U64 FS_GDD_SHRINK_USED_SHARE = 4;
     constexpr F64 FS_GDD_SHRINK_INTERVAL = 30.0;
     constexpr U32 FS_GDD_REFILL_SHARE = 4;          // over budget, the refill size is what was in use plus a quarter of it
-    // <FS:Trish> The drop goes by the most the arena used over this long, not by one sweep's use. The rigged arenas'
+    // The drop goes by the most the arena used over this long, not by one sweep's use. The rigged arenas'
     // use swings with avatars turning impostor and back (their copies go unused and are evicted, then come back):
     // dropped at a low and grown straight back to the same size, 59 times in under an hour, each a full copy.
     constexpr F64 FS_GDD_RECENT_PEAK_SECONDS = 300.0;
-    // </FS:Trish>
     // The arena-full warning: at most this often, with how many times it filled in between
     constexpr F64 FS_GDD_FULL_WARN_INTERVAL = 60.0;
     // Once this much is in use, the size limit is split between vertices and indices as the copies in the
@@ -800,7 +799,7 @@ void FSGDDArena::beginFrame(U32 frame)
         firstSize(first_verts, first_indices); // FSAutoSizeResources: this arena's first size
         const U64 first_bytes = (U64)first_verts * mStride + (U64)first_indices * sizeof(U16);
         const F64 now = LLFrameTimer::getElapsedSeconds();
-        // <FS:Trish> The most it used lately, kept for FS_GDD_RECENT_PEAK_SECONDS, then taken again from the use now
+        // The most it used lately, kept for FS_GDD_RECENT_PEAK_SECONDS, then taken again from the use now
         if (now - mRecentPeakSince >= FS_GDD_RECENT_PEAK_SECONDS)
         {
             mRecentPeakVerts = mVerts.used();
@@ -813,12 +812,10 @@ void FSGDDArena::beginFrame(U32 frame)
             mRecentPeakIndices = llmax(mRecentPeakIndices, mIndices.used());
         }
         const U64 recent_peak_bytes = (U64)mRecentPeakVerts * mStride + (U64)mRecentPeakIndices * sizeof(U16);
-        // </FS:Trish>
         if (mGLBytes >= FS_GDD_SHRINK_MIN_BYTES && mGLBytes >= 2 * first_bytes &&
             usedBytes() * FS_GDD_SHRINK_USED_SHARE < mGLBytes && now - mLastShrink >= FS_GDD_SHRINK_INTERVAL &&
-            // <FS:Trish> and it hasn't needed even half of it lately, or it grows straight back
+            // and it hasn't needed even half of it lately, or it grows straight back
             (recent_peak_bytes * 2 < mGLBytes || LLViewerTexture::sFreeVRAMMegabytes <= 0.f) &&
-            // </FS:Trish>
             // with the texture bias at its cap, textures take what the arena gives back at once, and it
             // can't grow again (no headroom): what doesn't fit is drawn the old way. Keep it until there is room,
             // unless video memory is over its budget already: then the driver is paging to system memory and
@@ -846,12 +843,11 @@ void FSGDDArena::beginFrame(U32 frame)
             }
             else
             {
-                // <FS:Trish> and at least a quarter over the most it used lately, so the next swing up fits
+                // and at least a quarter over the most it used lately, so the next swing up fits
                 //mRefillVerts = (U32)llmin((U64)used_verts * 2, (U64)U32_MAX / 64);
                 //mRefillIndices = (U32)llmin((U64)used_indices * 2, (U64)U32_MAX / 4);
                 mRefillVerts = (U32)llmin(llmax((U64)used_verts * 2, (U64)mRecentPeakVerts * 5 / 4), (U64)U32_MAX / 64);
                 mRefillIndices = (U32)llmin(llmax((U64)used_indices * 2, (U64)mRecentPeakIndices * 5 / 4), (U64)U32_MAX / 4);
-                // </FS:Trish>
             }
         }
         if (fs_auto_size())

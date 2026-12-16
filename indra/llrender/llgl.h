@@ -157,6 +157,9 @@ public:
     void asLLSD(LLSD& info);
     // <FS:Trish> Parallel shader compile: let the driver use all its compiler threads
     void fsSetMaxShaderCompilerThreads();
+    // Firestorm's part of initExtensions() (fsgl.cpp)
+    void fsInitExtensions();
+    void fsCheckDSAEntryPoints();
     // </FS:Trish>
 
     // In ALL CAPS

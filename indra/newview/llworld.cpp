@@ -682,6 +682,12 @@ LLViewerRegion* LLWorld::addRegion(const U64 &region_handle, const LLHost &host,
         // Kill the old host, and then we can continue on and add the new host.  We have to kill even if the host
         // matches, because all the agent state for the new camera is completely different.
         removeRegion(old_host);
+        // <FS:Trish> FSPerfRegionTeardownBudgetMs: removeRegion only retires it, but it goes now, as it did. The new
+        // region's surface gets the same terrain texture (the map tile at this handle, shared by the texture list), so
+        // its patches would join the old surface's terrain pool, and the old surface's destructor would find them
+        // there when it went later: "Terrain pool not empty!"
+        fsFlushDyingRegions(false, region_handle, old_host);
+        // </FS:Trish>
     }
     else
     {
@@ -2048,6 +2054,13 @@ void LLWorld::releaseNonAdjacentRegionExperimental()
                                 << " (" << mRegionList.size() << " regions connected): sending CloseCircuit" << LL_ENDL;
 
     LLMessageSystem* msg = gMessageSystem;
+    // Its seed, for when it's connected again: the simulator won't send it a second time
+    const std::string seed = release->getCapability("Seed");
+    if (!seed.empty())
+    {
+        mFSReleasedSeeds[handle] = { host, seed };
+    }
+
     msg->newMessageFast(_PREHASH_CloseCircuit);
     msg->sendMessage(host);
 
@@ -2067,6 +2080,7 @@ static void fs_enable_simulator(U64 handle, const LLHost& sim, U32 region_size_x
     // Viewer trusts the simulator.
     msg->enableCircuit(sim, true);
     LLWorld::getInstance()->addRegion(handle, sim, region_size_x, region_size_y);
+    LLWorld::getInstance()->fsRestoreReleasedSeed(handle, sim); // FSExperimentalReleaseNonAdjacentRegions
 
     // give the simulator a message it can use to get ip and port
     LL_INFOS() << "simulator_enable() Enabling " << sim << " with code " << msg->getOurCircuitCode() << LL_ENDL;
@@ -2146,6 +2160,29 @@ void LLWorld::fsConnectDeferredNeighbours()
     }
 }
 // </FS:Trish>
+
+void LLWorld::fsRestoreReleasedSeed(U64 handle, const LLHost& host)
+{
+    auto found = mFSReleasedSeeds.find(handle);
+    if (found == mFSReleasedSeeds.end())
+    {
+        return;
+    }
+    const FSReleasedSeed seed = found->second;
+    mFSReleasedSeeds.erase(found);
+    if (seed.mHost != host)
+    {
+        return; // the region moved to another simulator since: its old seed is no use
+    }
+    LLViewerRegion* regionp = getRegion(host);
+    if (!regionp || !regionp->getCapability("Seed").empty())
+    {
+        return;
+    }
+    LL_INFOS("FSRegionRelease") << "Region " << handle << " " << host
+                                << " connected again: reusing the seed capability it had before its release" << LL_ENDL;
+    regionp->setSeedCapability(seed.mSeed);
+}
 
 void LLWorld::noteRegionOffered(U64 handle, bool accepted)
 {

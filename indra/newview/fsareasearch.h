@@ -172,6 +172,9 @@ public:
     void onCopySlappLink();
 
     bool isActive() const { return mActive; }
+    // Selected objects for their properties in the last minute: the replies can still be arriving after the
+    // floater is closed, and they're not selections LLSelectMgr knows of
+    static bool selectedRecently() { return LLFrameTimer::getTotalSeconds() - sLastSelectSent < 60.0; }
 
 private:
     struct SlappBoolEntry
@@ -203,6 +206,7 @@ private:
     boost::signals2::connection mRlvBehaviorCallbackConnection{};
     void updateRlvRestrictions(ERlvBehaviour behavior);
 
+    static inline F64 sLastSelectSent{ -1000.0 }; // see selectedRecently
     S32 mRequested{ 0 };
     bool mRefresh{ false };
     S32 mSearchableObjects{ 0 };

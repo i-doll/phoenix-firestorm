@@ -35,6 +35,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/lighting/fsspd.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/core/fsshaderutil.h" // render-architecture: shared compute program build
 
 #include "fsglstream.h"
@@ -74,10 +75,10 @@ namespace
     bool sProgramsTried = false;
     bool sProgramsReady = false;
     U32 sImages = 0;            // image units a dispatch may write (FS_SPD_IMAGES)
-    GLuint sCounter = 0;
+    FSGPUBuffer sCounter;
 
     // The SSR Hi-Z levels 1 and on (as level 0 and on), for a scene map of sHiZSrcWidth x sHiZSrcHeight
-    GLuint sHiZ = 0;
+    FSGPUTexture sHiZ;
     U32 sHiZWidth = 0;
     U32 sHiZHeight = 0;
     U32 sHiZLevels = 0;
@@ -123,11 +124,7 @@ namespace
             }
             p = Program();
         }
-        if (sCounter)
-        {
-            glDeleteBuffers(1, &sCounter);
-        }
-        sCounter = 0;
+        sCounter.release();
         sProgramsReady = false;
     }
 
@@ -188,15 +185,11 @@ namespace
 
         // the group counter, 0 between dispatches
         const GLuint zero = 0;
-        glGenBuffers(1, &sCounter);
-        if (!sCounter)
+        if (!sCounter.allocate(sizeof(GLuint), FSGPU::BUFFER_STORAGE, &zero, GL_DYNAMIC_DRAW))
         {
             delete_programs();
             return false;
         }
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, sCounter);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(GLuint), &zero, GL_DYNAMIC_DRAW);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
         LL_INFOS("ShaderLoading") << "FSPerfSinglePassDownsample: compute programs ready; up to " << sImages
                                   << " levels per dispatch" << LL_ENDL;
@@ -213,12 +206,11 @@ namespace
 
     void release_hiz()
     {
-        if (sHiZ)
+        if (sHiZ.isAllocated())
         {
             bind_untracked(FS_SPD_UNIT_HIZ, 0);
-            glDeleteTextures(1, &sHiZ);
         }
-        sHiZ = 0;
+        sHiZ.release();
         sHiZWidth = sHiZHeight = sHiZLevels = 0;
         sHiZSrcWidth = sHiZSrcHeight = 0;
         sHiZBuilt = false;
@@ -226,25 +218,25 @@ namespace
 
     bool ensure_hiz(U32 width, U32 height, U32 levels)
     {
-        if (sHiZ && width == sHiZWidth && height == sHiZHeight && levels == sHiZLevels)
+        if (sHiZ.isAllocated() && width == sHiZWidth && height == sHiZHeight && levels == sHiZLevels)
         {
             return true;
         }
         release_hiz();
         FSGLStream::DirectScope direct;
-        glGenTextures(1, &sHiZ);
-        if (!sHiZ)
+        // stored by the downsampler, sampled by it for the next group and by the SSR
+        FSGPUTextureDesc desc;
+        desc.mWidth = width;
+        desc.mHeight = height;
+        desc.mLevels = levels;
+        desc.mFormat = GL_R32F;
+        desc.mUsage = FSGPU::TEXTURE_STORAGE | FSGPU::TEXTURE_SAMPLED;
+        desc.mMinFilter = GL_NEAREST_MIPMAP_NEAREST;
+        desc.mMagFilter = GL_NEAREST;
+        if (!sHiZ.allocate(desc))
         {
             return false;
         }
-        glActiveTexture(GL_TEXTURE0 + FS_SPD_UNIT_HIZ);
-        glBindTexture(GL_TEXTURE_2D, sHiZ);
-        glTexStorage2D(GL_TEXTURE_2D, (GLsizei)levels, GL_R32F, (GLsizei)width, (GLsizei)height);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
         sHiZWidth = width;
         sHiZHeight = height;
         sHiZLevels = levels;
@@ -276,11 +268,11 @@ namespace FSSPD
         const GLenum format = half_float ? GL_R16F : GL_R32F;
         gGL.flush();
 
-        glUseProgram(p.mProgram);
+        FSComputePass pass(p.mProgram);
         glUniform1i(p.mSrc, (GLint)FS_SPD_UNIT_SOURCE);
         glUniform1i(p.mOp, (GLint)op);
         glUniform1i(p.mRule, (GLint)rule);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FS_SPD_COUNTER_BINDING, sCounter);
+        pass.storage(FS_SPD_COUNTER_BINDING, sCounter.name());
         // point sampling and no comparison for a depth texture; a texture's own (mipmapped) filtering otherwise,
         // which lets texelFetch reach the level read
         const GLuint depth_sampler = src_is_depth ? gGL.getDepthFetchSampler() : 0;
@@ -291,7 +283,6 @@ namespace FSSPD
         U32 cur_w = width;
         U32 cur_h = height;
         U32 done = 0;
-        U32 images_bound = 0;
         while (done < levels)
         {
             U32 count = llmin(levels - done, sImages);
@@ -311,16 +302,13 @@ namespace FSSPD
                 }
             }
 
-            glActiveTexture(GL_TEXTURE0 + FS_SPD_UNIT_SOURCE);
-            glBindTexture(GL_TEXTURE_2D, cur_src);
+            pass.texture(FS_SPD_UNIT_SOURCE, cur_src);
             glBindSampler(FS_SPD_UNIT_SOURCE, cur_depth ? depth_sampler : 0);
-            glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
 
             for (U32 k = 0; k < count; ++k)
             {
-                glBindImageTexture(k, dst, dst_level + (GLint)(done + k), GL_FALSE, 0, GL_READ_WRITE, format);
+                pass.image(k, dst, GL_READ_WRITE, format, dst_level + (S32)(done + k));
             }
-            images_bound = llmax(images_bound, count);
 
             const U32 w1 = half_size(cur_w);
             const U32 h1 = half_size(cur_h);
@@ -331,8 +319,14 @@ namespace FSSPD
             glUniform2i(p.mSrcSize, (GLint)cur_w, (GLint)cur_h);
             glUniform1i(p.mLevels, (GLint)count);
             glUniform1ui(p.mGroups, (GLuint)(groups_x * groups_y));
-            glDispatchCompute(groups_x, groups_y, 1);
-            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+            pass.dispatch(groups_x, groups_y, 1);
+            // a further dispatch samples the last level, stores the next ones and counts on the group counter (the
+            // last dispatch's barrier is end()'s, below)
+            if (done + count < levels)
+            {
+                FSGPU::barrier(FSGPU::IMAGE_WRITE | FSGPU::STORAGE_WRITE,
+                               FSGPU::SAMPLED_READ | FSGPU::IMAGE_WRITE | FSGPU::STORAGE_WRITE);
+            }
 
             // a further dispatch reads the last level made
             for (U32 k = 0; k < count; ++k)
@@ -346,16 +340,9 @@ namespace FSSPD
             done += count;
         }
 
-        for (U32 k = 0; k < images_bound; ++k)
-        {
-            glBindImageTexture(k, 0, 0, GL_FALSE, 0, GL_READ_WRITE, format);
-        }
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FS_SPD_COUNTER_BINDING, 0);   // also unbinds the generic binding
-        glActiveTexture(GL_TEXTURE0 + FS_SPD_UNIT_SOURCE);
+        // the counter's unbind also unbinds the generic binding
+        pass.end(FSGPU::IMAGE_WRITE | FSGPU::STORAGE_WRITE, FSGPU::SAMPLED_READ | FSGPU::IMAGE_WRITE | FSGPU::STORAGE_WRITE);
         glBindSampler(FS_SPD_UNIT_SOURCE, 0);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glActiveTexture(GL_TEXTURE0 + gGL.getCurrentTexUnitIndex());
-        glUseProgram(LLGLSLShader::sCurBoundShader);
         return true;
     }
 
@@ -364,7 +351,7 @@ namespace FSSPD
         sHiZBuilt = false;
         if (!enabled())
         {
-            if (sHiZ)
+            if (sHiZ.isAllocated())
             {
                 release_hiz();  // the setting went off
             }
@@ -390,7 +377,7 @@ namespace FSSPD
         }
         // the nearest depth, as hiZReduceF.glsl keeps it (the largest under reverse Z)
         const bool reverse_z = LLGLSLShader::sGlobalDefines.count("REVERSE_Z") > 0;
-        if (!reduce(depth_tex, true, 0, width, height, sHiZ, 0, levels, reverse_z ? OP_MAX : OP_MIN, RULE_ODD_OVERLAP,
+        if (!reduce(depth_tex, true, 0, width, height, sHiZ.name(), 0, levels, reverse_z ? OP_MAX : OP_MIN, RULE_ODD_OVERLAP,
                     false))
         {
             return false;
@@ -409,11 +396,11 @@ namespace FSSPD
     void bindSSRHiZ(LLGLSLShader& shader, U32 width, U32 height)
     {
         static LLStaticHashedString fs_hiz_spd("fs_hiz_spd");
-        const bool use = sHiZBuilt && sHiZ && width == sHiZSrcWidth && height == sHiZSrcHeight;
+        const bool use = sHiZBuilt && sHiZ.isAllocated() && width == sHiZSrcWidth && height == sHiZSrcHeight;
         shader.uniform1i(fs_hiz_spd, use ? 1 : 0);
         if (use)
         {
-            bind_untracked(FS_SPD_UNIT_HIZ, sHiZ);
+            bind_untracked(FS_SPD_UNIT_HIZ, sHiZ.name());
         }
     }
 

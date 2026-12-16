@@ -367,6 +367,15 @@ public:
     // rigged passes carry it in their draw records instead (FS_GDD_SKIN_EXCLUDE_BIT, fsskinpalettebuffer.h).
     static bool fsSkinExcluded(const LLDrawInfo& params);
     static void fsApplySkinExclude(const LLDrawInfo& params);
+    // Weather (FSWeatherOnAvatars): the slot of the avatar a draw belongs to (FSAvatarWeather::slot, 0 for the world,
+    // HUDs and impostors) into the bound program's fs_av_slot uniform, which applyModelMatrix(params) does for every
+    // batch. The avatar pool and the alpha loop call it themselves after binding a program.
+    static void fsApplyAvatarWeather(const LLDrawInfo& params);
+    // face: the draw is the avatar's face (LLDrawInfo::mFSWeatherFace, the system head mesh), which takes no snow
+    static void fsApplyAvatarWeather(const LLVOAvatar* avatar, bool face = false);
+    // The GPU-driven programs, whose draws' slots ride in their records (fsGDDWeatherSlotBits): only the view
+    // fsAvatarWeatherF.glsl turns the avatars' up with, set on the bound program after binding it
+    static void fsApplyAvatarWeatherView();
     // </FS:Trish>
     void pushBatches(U32 type, bool texture = true, bool batch_textures = false);
     void pushUntexturedBatches(U32 type);

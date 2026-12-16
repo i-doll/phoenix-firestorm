@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace FSAvatarTriangleBudgetImpl
@@ -52,6 +53,7 @@ namespace FSAvatarTriangleBudgetImpl
 
     std::vector<Mesh> sMeshes;      // one avatar's, reused
     bool sWasOn = false;
+    std::unordered_set<LLUUID> sBudgeted;  // avatars whose meshes may carry a bias: cleared when they leave the budget
 
     // summed over the log interval
     U32 sFrames = 0;
@@ -184,6 +186,7 @@ void FSAvatarTriangleBudget::frame(bool log_enabled, F32 interval_seconds)
         if (sWasOn)
         {
             sWasOn = false;
+            sBudgeted.clear();
             for (LLCharacter* character : LLCharacter::sInstances)
             {
                 LLVOAvatar* avatar = static_cast<LLVOAvatar*>(character);
@@ -212,8 +215,17 @@ void FSAvatarTriangleBudget::frame(bool log_enabled, F32 interval_seconds)
         if (!avatar || avatar->isDead() || avatar->isSelf() || avatar->isControlAvatar() || avatar->isImpostor() ||
             avatar->isVisuallyMuted() || !avatar->isVisible())
         {
+            // An impostor, muted or out of view: its meshes go back to their own detail, once, as it leaves the budget
+            if (avatar && !avatar->isDead() && sBudgeted.erase(avatar->getID()))
+            {
+                for (const auto& child : avatar->getChildren())
+                {
+                    clear(child);
+                }
+            }
             continue;
         }
+        sBudgeted.insert(avatar->getID());
         budget_avatar(avatar, (F32)budget);
     }
 

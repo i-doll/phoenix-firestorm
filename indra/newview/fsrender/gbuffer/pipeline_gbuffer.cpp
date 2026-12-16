@@ -394,6 +394,11 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
         FSGPUOcclusion::flushPhaseTwo();
         // </FS:Trish>
 
+        // <FS:Trish> Weather: deep snow, after every opaque pool so its depth hides the feet below the snow's top, and
+        // before the late occlusion so the queries see it. Leaves the GL state as the pool loop had it.
+        FSDeepSnow::instance().render(camera);
+        // </FS:Trish>
+
         // <FS:Trish> FSRenderSceneImpostors: the far groups' cards, in place of the geometry postSort left out. Before
         // the late occlusion queries, so the boxes behind a card test against its depth.
         FSSceneImpostors::render(camera);
@@ -468,10 +473,12 @@ void fs_take_tag_depth(LLPipeline& pipe)
             pipe.mRT->screen.flush();
             pipe.mFSTagDepth.copyContents(src, 0, 0, depth_w, depth_h, 0, 0, depth_w, depth_h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
             pipe.mRT->screen.bindTarget();
+            // the water haze and the shoreline foam read this copy instead of taking their own of the same depth
+            // a moment later, whichever of the reasons above took it (they took two more copies unless the tags did)
+            sFSTagDepthHazeFrame = LLFrameTimer::getFrameCount();
             if (tag_ignore_alpha)
             {
                 pipe.mFSTagDepthFrame = LLFrameTimer::getFrameCount();
-                sFSTagDepthHazeFrame = pipe.mFSTagDepthFrame;
             }
             if (soft_particles)
             {

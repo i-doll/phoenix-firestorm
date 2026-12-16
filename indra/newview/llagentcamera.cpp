@@ -57,6 +57,7 @@
 // [/RLVa:KB]
 #include "fscommon.h"
 #include "lltrans.h"
+#include "fsthunder.h" // <FS:Trish/> Weather: thunder shake
 
 using namespace LLAvatarAppearanceDefines;
 
@@ -1693,6 +1694,7 @@ void LLAgentCamera::updateCamera()
 
     // Try to move the camera
 
+    fs_thunder_camera_shake(position_agent, focus_agent); // <FS:Trish/> Weather: a close strike turns the view a little
     if (!LLViewerCamera::getInstance()->updateCameraLocation(position_agent, mCameraUpVector, focus_agent))
         return;
 

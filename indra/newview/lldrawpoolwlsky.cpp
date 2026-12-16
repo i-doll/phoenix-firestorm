@@ -47,6 +47,7 @@
 #include "llsettingsvo.h"
 #include "llviewercontrol.h"
 #include "llagent.h" // <FS:Trish/> FSRenderSeaHorizon
+#include "fsprecipitation.h" // <FS:Trish/> Weather: northern lights
 
 extern bool gCubeSnapshot;
 
@@ -262,6 +263,8 @@ void LLDrawPoolWLSky::renderSkyHazeDeferred(const LLVector3& camPosLocal, F32 ca
             }
             sky_shader->uniform4f(s_sea_horizon, sea.mV[VX], sea.mV[VY], sea.mV[VZ], sea.mV[VW]);
         }
+        fs_bind_flash(*sky_shader, false); // Weather: thunder, 0 for the environment map program
+        FSPrecipitation::bindNorthernLights(*sky_shader); // Weather: northern lights, 0 in probe captures
         // </FS:Trish>
 
         /// Render the skydome
@@ -440,6 +443,7 @@ void LLDrawPoolWLSky::renderSkyCloudsDeferred(const LLVector3& camPosLocal, F32 
             lining *= fs_moonlight_share();
         }
         cloudshader->uniform1f(s_silver_lining, lining);
+        fs_bind_flash(*cloudshader, false); // Weather: thunder
         // </FS:Trish>
 
         /// Render the skydome

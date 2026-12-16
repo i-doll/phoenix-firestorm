@@ -78,26 +78,44 @@ vec2 refine(sampler2D tex, vec2 uv, int r)
     return w_sum > 0.0 ? sum / w_sum / vec2(size) : (vec2(best) + 0.5) / vec2(size);
 }
 
-void main()
+// The light at coarse texel best: placed, its colour and energy; false where it is sky or the sun's own glow
+bool pickAt(ivec2 best, float peak, ivec2 size, out vec4 pick, out vec3 color)
 {
-    int col = int(gl_FragCoord.x);
-    int row = int(gl_FragCoord.y);
-    ivec2 tile = ivec2(col % TILES_X, col / TILES_X);
+    vec2 uv = (vec2(best) + 0.5) / vec2(size);
+    uv = refine(diffuseRect, uv, 1);
+    uv = refine(specularRect, uv, 2);
+    uv = refine(emissiveRect, uv, 3);
 
-    ivec2 size = textureSize(diffuseRect, 0);
-    ivec2 lo = tile * size / ivec2(TILES_X, TILES_Y);
-    ivec2 hi = (tile + 1) * size / ivec2(TILES_X, TILES_Y);
+    vec3 c = texelFetch(diffuseRect, best, 0).rgb;
+    color = c / max(max(c.r, max(c.g, c.b)), 1e-4);
+    float energy = lumAt(diffuseRect, best, size) * fs_pick_area;
+    pick = vec4(uv, energy, peak);
 
-    // The texel that is brightest and stands out most from the texels two out on each side:
-    // a lamp is a peak, a lit wall a plateau
-    ivec2 best = lo;
+    // Not the sky (the sun has its own flare), and not the glow the sun spreads onto whatever
+    // stands in front of it
+    float aspect = screen_res.x / max(screen_res.y, 1.0);
+    float sun_dist = length((uv - fs_flare_sun.xy) * vec2(aspect, 1.0));
+    bool near_sun = fs_flare_sun.w > 0.0 && sun_dist < fs_flare_sun.z * 3.0 + 0.05;
+    return !(isSky(textureLod(depthMap, uv, 0.0).r) > 0.0 || near_sun);
+}
+
+// The best scoring texel of the tile [lo, hi), skipping those within 2 texels of skip; its score,
+// 0 when there is none
+float scanTile(ivec2 lo, ivec2 hi, ivec2 size, ivec2 skip, out ivec2 best, out float best_peak)
+{
+    best = lo;
+    best_peak = 0.0;
     float best_score = 0.0;
-    float best_peak = 0.0;
     for (int y = lo.y; y < hi.y; ++y)
     {
         for (int x = lo.x; x < hi.x; ++x)
         {
             ivec2 p = ivec2(x, y);
+            ivec2 d = abs(p - skip);
+            if (max(d.x, d.y) <= 2)
+            {
+                continue;
+            }
             float l = lumAt(diffuseRect, p, size);
             if (l <= 0.0)
             {
@@ -115,30 +133,40 @@ void main()
             }
         }
     }
+    return best_score;
+}
 
+void main()
+{
+    int col = int(gl_FragCoord.x);
+    int row = int(gl_FragCoord.y);
+    ivec2 tile = ivec2(col % TILES_X, col / TILES_X);
+
+    ivec2 size = textureSize(diffuseRect, 0);
+    ivec2 lo = tile * size / ivec2(TILES_X, TILES_Y);
+    ivec2 hi = (tile + 1) * size / ivec2(TILES_X, TILES_Y);
+
+    // The texel that is brightest and stands out most from the texels two out on each side:
+    // a lamp is a peak, a lit wall a plateau. When it turns out to be sky (a bright cloud or the
+    // sun's glow), the tile is scanned again for the best one at least 3 texels from it, so a
+    // lamp in the same tile still gives a flare. Rescanning around the final winner, rather than
+    // keeping a runner-up during the scan, can't lose the lamp to a later winner that lands next
+    // to the runner-up.
     vec4 pick = vec4(0.0);
     vec3 color = vec3(1.0);
-    if (best_score > 0.0)
+    ivec2 best;
+    float best_peak;
+    if (scanTile(lo, hi, size, ivec2(-100), best, best_peak) > 0.0 && !pickAt(best, best_peak, size, pick, color))
     {
-        vec2 uv = (vec2(best) + 0.5) / vec2(size);
-        uv = refine(diffuseRect, uv, 1);
-        uv = refine(specularRect, uv, 2);
-        uv = refine(emissiveRect, uv, 3);
-
-        vec3 c = texelFetch(diffuseRect, best, 0).rgb;
-        color = c / max(max(c.r, max(c.g, c.b)), 1e-4);
-        float energy = lumAt(diffuseRect, best, size) * fs_pick_area;
-
-        // Not the sky (the sun has its own flare), and not the glow the sun spreads onto whatever
-        // stands in front of it
-        float aspect = screen_res.x / max(screen_res.y, 1.0);
-        float sun_dist = length((uv - fs_flare_sun.xy) * vec2(aspect, 1.0));
-        bool near_sun = fs_flare_sun.w > 0.0 && sun_dist < fs_flare_sun.z * 3.0 + 0.05;
-        if (isSky(textureLod(depthMap, uv, 0.0).r) > 0.0 || near_sun)
+        pick = vec4(0.0);
+        color = vec3(1.0);
+        ivec2 second;
+        float second_peak;
+        if (scanTile(lo, hi, size, best, second, second_peak) > 0.0 && !pickAt(second, second_peak, size, pick, color))
         {
-            energy = 0.0;
+            pick = vec4(0.0);
+            color = vec3(1.0);
         }
-        pick = vec4(uv, energy, best_peak);
     }
 
     frag_color = row == 0 ? pick : vec4(color, 1.0);

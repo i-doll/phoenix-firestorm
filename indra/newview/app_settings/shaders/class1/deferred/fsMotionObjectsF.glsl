@@ -30,6 +30,11 @@
 // surfaces, and anything in front of or behind the draw, keep the camera motion written before.
 
 out vec4 frag_color;
+#ifdef FS_MVO_MASK_OUT
+// FSMotionVectors::riggedAlphaMask, drawn with the motion: this layer's coverage into the mask target on attachment 1
+// when it is attached (blended there only), nowhere otherwise
+layout(location = 1) out vec4 fs_mask_out;
+#endif
 
 uniform sampler2D depthMap;
 uniform vec2 fs_mvo_size;               // the depth's size
@@ -125,5 +130,8 @@ void main()
     frag_color = vec4(fs_coverage);
 #else
     frag_color = vec4(motion, 0.0, 0.0);
+#endif
+#ifdef FS_MVO_MASK_OUT
+    fs_mask_out = vec4(fs_coverage);
 #endif
 }

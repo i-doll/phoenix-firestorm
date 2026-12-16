@@ -604,7 +604,7 @@ void FSFloaterNearbyChat::reloadMessages(bool clean_messages/* = false*/)
 {
     if (clean_messages)
     {
-        // <FS:Trish> Messages received live stay live. Transcripts read empty at login until the
+        // Messages received live stay live. Transcripts read empty at login until the
         // Chat Service state is loaded, which then reloads the history; the messages received in
         // between were already logged, came back from the log as history and were all greyed.
         //mMessageArchive.clear();
@@ -635,7 +635,6 @@ void FSFloaterNearbyChat::reloadMessages(bool clean_messages/* = false*/)
         {
             mMessageArchive.erase(mMessageArchive.begin(), mMessageArchive.end() - 200);
         }
-        // </FS:Trish>
     }
 
     mChatHistory->clear();

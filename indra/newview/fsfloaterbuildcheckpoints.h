@@ -32,7 +32,7 @@
 
 class LLScrollListCtrl;
 
-// <FS:Trish> Build checkpoints. Named snapshots of the position, rotation and scale of every prim of
+// Build checkpoints. Named snapshots of the position, rotation and scale of every prim of
 // the selected linksets, kept per account in build_checkpoints.xml. Restore puts the objects that are
 // still around and modifiable back, sending the same MultipleObjectUpdate the build tools send, and
 // records it in the build undo history (FSBuildHistory) so Ctrl+Z takes it back.
@@ -70,6 +70,5 @@ private:
     LLSD                mCheckpoints;
     LLScrollListCtrl*   mList = nullptr;
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERBUILDCHECKPOINTS_H

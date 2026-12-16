@@ -31,8 +31,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <thread>
+#include <vector>
 #include "llmemory.h"
+#include "llapp.h"      // isExiting
+#include "llthread.h"   // on_main_thread
+#include "workqueue.h"  // main thread frees on a worker
 
 namespace
 {
@@ -142,6 +147,61 @@ namespace
         ll_aligned_free<HEADER>(h);
     }
 
+    // Blocks the main thread gives back to the C runtime are freed on a "General" worker, a batch at a time. A
+    // region going (thousands of vertex buffers' CPU copies) overflowed the shared caches, and each free past
+    // that took the process heap's lock from the main thread while the decode and mesh threads held it: up to
+    // 2.4 s in one frame. Only the main thread touches the batch.
+    constexpr size_t LATER_BLOCKS = 128;
+    constexpr size_t LATER_BYTES = 32u << 20;
+    // never destroyed: blocks are released during static destruction too (and then freed in place)
+    std::vector<Header*>& sLater = *new std::vector<Header*>();
+    size_t sLaterBytes = 0;
+
+    void free_batch(std::vector<Header*>&& batch)
+    {
+        if (batch.empty())
+        {
+            return;
+        }
+        if (auto queue = LL::WorkQueue::getInstance("General"))
+        {
+            auto owned = std::make_shared<std::vector<Header*>>(std::move(batch));
+            if (queue->post([owned]() { for (Header* h : *owned) { raw_free(h); } }))
+            {
+                return;
+            }
+            batch = std::move(*owned);
+        }
+        for (Header* h : batch)
+        {
+            raw_free(h); // no worker (shutting down)
+        }
+    }
+
+    void flush_later()
+    {
+        std::vector<Header*> batch;
+        batch.swap(sLater);
+        sLaterBytes = 0;
+        free_batch(std::move(batch));
+    }
+
+    // raw_free, from the main thread through the batch for blocks the low-fragmentation heap doesn't serve
+    void release_to_runtime(Header* h)
+    {
+        if (h->mCapacity <= SMALL || !on_main_thread() || LLApp::isExiting())
+        {
+            raw_free(h);
+            return;
+        }
+        sLater.push_back(h);
+        sLaterBytes += h->mCapacity;
+        if (sLater.size() >= LATER_BLOCKS || sLaterBytes >= LATER_BYTES)
+        {
+            flush_later();
+        }
+    }
+
     // Into the shared cache of its class, or back to the C runtime over the limit
     void to_shared(Header* h)
     {
@@ -150,7 +210,7 @@ namespace
         if (!sEnabled.load(std::memory_order_relaxed) ||
             sSharedBytes.load(std::memory_order_relaxed) + cap > sLimit.load(std::memory_order_relaxed))
         {
-            raw_free(h);
+            release_to_runtime(h);
             return;
         }
         Shared& s = sShared[k];
@@ -267,7 +327,7 @@ namespace FSBlockPool
         llassert_always(h->mMagic == MAGIC);    // only blocks from allocate(): anything else is a mismatched free
         if (h->mClass == NO_CLASS || !sEnabled.load(std::memory_order_relaxed))
         {
-            raw_free(h);
+            release_to_runtime(h);
             return;
         }
         const U32 k = h->mClass;
@@ -330,9 +390,13 @@ namespace FSBlockPool
             while (list)
             {
                 Header* next = list->mNext;
-                raw_free(list);
+                release_to_runtime(list);
                 list = next;
             }
+        }
+        if (on_main_thread())
+        {
+            flush_later(); // what's left of the batch goes now, not with the next region
         }
     }
 

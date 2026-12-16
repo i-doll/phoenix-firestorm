@@ -793,7 +793,13 @@ void LLPipeline::renderSpotVolumetrics()
     if (temporal)
     {
         const U32 frame = LLFrameTimer::getFrameCount();
-        bool history = mFSSpotVolumeHistoryFrame != 0 && mFSSpotVolumeHistoryFrame + 1 == frame;
+        // not across a teleport, region crossing, camera cut or resize, nor into or out of a snapshot (FSFrameData)
+        const FSFrameData& fs_fd = FSFrameData::get();
+        // nor across a change of the composite's multiplier: the point glow is drawn divided by the projector
+        // strength and multiplied back after, so the history was in other units, and moving the slider flashed it
+        const F32 fs_vol_scale = fs_spots ? (F32)strength : 1.f;
+        bool history = mFSSpotVolumeHistoryFrame != 0 && mFSSpotVolumeHistoryFrame + 1 == frame && fs_fd.mActive &&
+                       fs_fd.mHistoryValid && mFSSpotVolumeHistoryScale == fs_vol_scale;
         for (LLRenderTarget& target : mFSSpotVolumeHistory)
         {
             if (!target.isComplete() || target.getWidth() != width || target.getHeight() != height)
@@ -812,10 +818,13 @@ void LLPipeline::renderSpotVolumetrics()
             static LLStaticHashedString s_inv_proj("fs_vol_inv_proj");
             static LLStaticHashedString s_reproject("fs_vol_reproject");
             static LLStaticHashedString s_history("fs_vol_history");
+            static LLStaticHashedString s_to_prev_view("fs_vol_to_prev_view");
             const glm::mat4 proj = get_current_projection();
-            // this frame's camera space to last frame's, then last frame's projection (the same
-            // projection: a changed field of view only costs a frame of blur)
-            const glm::mat4 reproject = proj * gGLInverseDeltaModelView;
+            // this frame's camera space to last frame's, then last frame's projection (a zoom changes it; the same
+            // unjittered matrix as get_current_projection, FSFrameData::captureCamera)
+            //const glm::mat4 reproject = proj * gGLInverseDeltaModelView;
+            const glm::mat4 prev_proj = fs_fd.mActive && fs_fd.mHasPrevCamera ? fs_fd.mPrevCamera.mProj : proj;
+            const glm::mat4 reproject = prev_proj * gGLInverseDeltaModelView;
 
             LLGLSLShader& resolve = gFSSpotVolumetricTemporalProgram;
             next.bindTarget();
@@ -824,6 +833,7 @@ void LLPipeline::renderSpotVolumetrics()
             resolve.bindTexture(LLShaderMgr::DEFERRED_SPECULAR, &prev, false, LLTexUnit::TFO_BILINEAR);
             resolve.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(glm::inverse(proj)));
             resolve.uniformMatrix4fv(s_reproject, 1, GL_FALSE, glm::value_ptr(reproject));
+            resolve.uniformMatrix4fv(s_to_prev_view, 1, GL_FALSE, glm::value_ptr(gGLInverseDeltaModelView));
             resolve.uniform1f(s_history, history ? 0.85f : 0.f);
             {
                 LLGLDisable blend(GL_BLEND);
@@ -834,6 +844,7 @@ void LLPipeline::renderSpotVolumetrics()
 
             mFSSpotVolumeHistoryIndex = 1 - mFSSpotVolumeHistoryIndex;
             mFSSpotVolumeHistoryFrame = frame;
+            mFSSpotVolumeHistoryScale = fs_vol_scale;
             fs_volume = &next;
         }
     }
@@ -1301,6 +1312,20 @@ void LLPipeline::renderBloom()
         gFSBloomPrefilterProgram.uniform1f(s_knee, llmax((F32)knee, 0.f));
         // <FS:Trish> FSRenderBloomHQFilter: firefly weights that keep the shape of evenly bright areas
         gFSBloomPrefilterProgram.uniform1i(s_bloom_hq, bloom_hq ? 1 : 0);
+        // </FS:Trish>
+        // <FS:Trish> The bright pass cap: the levels are summed into the first one, the streaks add up to
+        // 1.2 * 6 * strength times the level count in blue, and the lens dirt multiplies by up to 1 + its
+        // strength, all in half float. The cap keeps the end result finite (60,000 of 65,504).
+        {
+            static LLCachedControl<F32> cap_streaks(gSavedSettings, "FSRenderAnamorphicStreaks", 0.05f);
+            static LLCachedControl<bool> cap_dirt_on(gSavedSettings, "FSRenderBloomLensDirt", false);
+            static LLCachedControl<F32> cap_dirt(gSavedSettings, "FSRenderBloomLensDirtStrength", 1.f);
+            static LLStaticHashedString s_bloom_cap("fs_bloom_cap");
+            const F32 streak_gain = 1.2f * 6.f * llclamp((F32)cap_streaks, 0.f, 4.f);
+            const F32 dirt_gain = cap_dirt_on ? llclamp((F32)cap_dirt, 0.f, 10.f) : 0.f;
+            const F32 headroom = (F32)count * (1.f + streak_gain) * (1.f + dirt_gain);
+            gFSBloomPrefilterProgram.uniform1f(s_bloom_cap, llmin(60000.f / headroom, 8000.f));
+        }
         // </FS:Trish>
         fsDrawScreenTriangle(mScreenTriangleVB);
         gFSBloomPrefilterProgram.unbind();

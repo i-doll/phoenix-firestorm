@@ -21,6 +21,8 @@
 *.nib binary
 *.rtf binary
 *.ttf binary
+# <FS:Trish/> Weather: the rain loops and thunder clips
+*.ogg binary
 
 # Executables
 *.dll binary

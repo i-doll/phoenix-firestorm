@@ -76,6 +76,7 @@
 // </FS:Ansariel> [FS communication UI]
 #include "fslslbridge.h"
 #include "fsradar.h"
+#include "fsweatherscript.h" // Weather: @setweather, @getweather
 
 // Boost includes
 #include <boost/algorithm/string.hpp>
@@ -2680,6 +2681,26 @@ void RlvBehaviourToggleHandler<RLV_BHVR_SETDEBUG>::onCommandToggle(ERlvBehaviour
     }
 }
 
+// Handles: @setweather=n|y toggles
+template<> template<>
+void RlvBehaviourToggleHandler<RLV_BHVR_SETWEATHER>::onCommandToggle(ERlvBehaviour eBhvr, bool fHasBhvr)
+{
+    // the weather floater is closed and locked while the weather is held
+    if (fHasBhvr)
+    {
+        LLFloaterReg::const_instance_list_t weatherFloaters = LLFloaterReg::getFloaterList("fs_weather"); // a copy: closing changes the list
+        for (LLFloater* pFloater : weatherFloaters)
+            pFloater->closeFloater();
+        RLV_VERIFY(RlvUIEnabler::instance().addGenericFloaterFilter("fs_weather"));
+    }
+    else
+    {
+        RLV_VERIFY(RlvUIEnabler::instance().removeGenericFloaterFilter("fs_weather"));
+    }
+    // held: the set weather shows even with the user's own weather off; released: the user's weather comes back
+    FSWeatherScript::instance().onRestricted(fHasBhvr);
+}
+
 // Handles: @setenv=n|y toggles
 template<> template<>
 void RlvBehaviourToggleHandler<RLV_BHVR_SETENV>::onCommandToggle(ERlvBehaviour eBhvr, bool fHasBhvr)
@@ -3487,6 +3508,21 @@ void RlvHandler::onForceWearCallback(const uuid_vec_t& idItems, U32 nFlags) cons
     }
 }
 
+// Handles: @setweather:<rain|snow|dust|sleet|hail|drizzle|off [amount] [wind <lull> <gust>] [from <deg>] [thunder <1-3>] [fog <0-100>] [fogtint <r> <g> <b>|#rrggbb] [fogtintstrength <0-100>] [tint <r> <g> <b>|#rrggbb] [tintstrength <0-100>] [fallspeed <25-400>] [flutter <0-100>] [look <normal|blood|ash|acid|autumn>] [northernlights <0-100>] [snowdepth <0-100>] [puddles <0-100>]|clear|clearsnow|fillsnow|fillpuddles|clearpuddles>=force
+template<> template<>
+ERlvCmdRet RlvForceHandler<RLV_BHVR_SETWEATHER>::onCommand(const RlvCommand& rlvCmd)
+{
+    if (!RlvActions::canChangeWeather(rlvCmd.getObjectID()))
+        return RLV_RET_FAILED_LOCK;
+    switch (FSWeatherScript::instance().force(rlvCmd.getOption(), rlvCmd.getObjectID()))
+    {
+        case FSWeatherScript::Result::Done:
+            return RLV_RET_SUCCESS;
+        default:
+            return RLV_RET_FAILED_OPTION;
+    }
+}
+
 // Handles: @setgroup:<uuid|name>[;<role>]=force
 template<> template<>
 ERlvCmdRet RlvForceHandler<RLV_BHVR_SETGROUP>::onCommand(const RlvCommand& rlvCmd)
@@ -4052,6 +4088,16 @@ ERlvCmdRet RlvBehaviourCamZoomMinMaxHandler::onCommand(const RlvCommand& rlvCmd,
     }
 
     fRefCount = true;
+    return RLV_RET_SUCCESS;
+}
+
+// Handles: @getweather=<channel>
+template<> template<>
+ERlvCmdRet RlvReplyHandler<RLV_BHVR_GETWEATHER>::onCommand(const RlvCommand& rlvCmd, std::string& strReply)
+{
+    if (rlvCmd.hasOption())
+        return RLV_RET_FAILED_OPTION;
+    strReply = FSWeatherScript::instance().reply();
     return RLV_RET_SUCCESS;
 }
 

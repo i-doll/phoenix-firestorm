@@ -44,6 +44,7 @@
 
 #include "fsrender/shadows/fsshadowdepthfit.h"
 #include "fsrender/core/fsdrawutil.h" // render-architecture: fsDrawScreenTriangle
+#include "fsrender/core/fsgpu.h"
 #include "fsreversez.h"
 
 #include "fsglstream.h"
@@ -104,9 +105,9 @@ namespace
     // and writes sResult before it publishes RB_READY.
     enum { RB_IDLE = 0, RB_PENDING, RB_READY };
     std::atomic<int> sState{ RB_IDLE };
-    GLsync sFence = nullptr;
+    FSGPUFence sFence;
     F32 sResult[2] = { 0.f, 0.f };   // nearest, farthest: the RG32F texel as it is stored
-    U32 sPBO = 0;
+    FSGPUBuffer sPBO;               // main thread; the GL thread reads it by the name gl_poll is given
 
     // main thread: the camera of the frame whose depth is being read back
     LLVector3 sPendingOrigin;
@@ -132,19 +133,16 @@ namespace
     // GL thread, in stream order right after the copy into the pack buffer
     void gl_fence(U64)
     {
-        if (sFence)
-        {
-            glDeleteSync(sFence);
-        }
-        sFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (!sFence)
+        sFence.signal();
+        if (!sFence.pending())
         {
             sState.store(RB_IDLE, std::memory_order_release);
         }
     }
 
-    // GL thread: copies the result out once the GPU has passed the fence. The pack buffer binding
-    // is put back as found: the main thread's stream tracks it.
+    // GL thread: copies the result out once the GPU has passed the fence, from the buffer named pbo (sPBO
+    // itself is the main thread's). The pack buffer binding is put back as found: the main thread's stream
+    // tracks it.
     void gl_poll(U64 pbo)
     {
         if (sState.load(std::memory_order_relaxed) != RB_PENDING)
@@ -154,23 +152,15 @@ namespace
         // No fence: this poll was queued for a read back that is done, and the main thread has since
         // started a new one whose gl_fence runs after it. Setting IDLE here dropped that new one
         // (a failed fence sets IDLE in gl_fence itself).
-        if (!sFence)
+        if (!sFence.pending())
         {
             return;
         }
-        const GLenum status = glClientWaitSync(sFence, 0, 0);
-        if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+        // A failed wait counts as done: the read below then waits for the copy itself
+        if (!sFence.done())
         {
-            if (status == GL_WAIT_FAILED)
-            {
-                glDeleteSync(sFence);
-                sFence = nullptr;
-                sState.store(RB_IDLE, std::memory_order_release);
-            }
             return;
         }
-        glDeleteSync(sFence);
-        sFence = nullptr;
 
         GLint prev = 0;
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prev);
@@ -183,11 +173,7 @@ namespace
     // GL thread
     void gl_release(U64)
     {
-        if (sFence)
-        {
-            glDeleteSync(sFence);
-            sFence = nullptr;
-        }
+        sFence.reset();
         sState.store(RB_IDLE, std::memory_order_release);
     }
 
@@ -207,7 +193,7 @@ namespace
         }
         else if (state == RB_PENDING)
         {
-            FSGLStream::recordCall(&gl_poll, (U64)sPBO);
+            FSGLStream::recordCall(&gl_poll, (U64)sPBO.name());
         }
     }
 
@@ -241,11 +227,7 @@ namespace
     void release_readback()
     {
         FSGLStream::recordCall(&gl_release, 0);
-        if (sPBO)
-        {
-            glDeleteBuffers(1, &sPBO);
-            sPBO = 0;
-        }
+        sPBO.release();
         sHave = false;
         sSmoothValid = false;
         sRangeCut = false;
@@ -385,7 +367,7 @@ void FSShadowDepthFit::reduce(LLRenderTarget& depth_target, LLVertexBuffer* scre
 
     if (!enabled())
     {
-        if (!sLevels.empty() || sPBO || sHave)
+        if (!sLevels.empty() || sPBO.isAllocated() || sHave)
         {
             release();
         }
@@ -395,6 +377,12 @@ void FSShadowDepthFit::reduce(LLRenderTarget& depth_target, LLVertexBuffer* scre
     // reallocate twice a snapshot (a live preview takes several), each with framebuffer and error checks
     // that wait for the render thread
     if (gCubeSnapshot || gSnapshot || !screen_triangle || !depth_target.getDepth() || !programs_ready())
+    {
+        return;
+    }
+    // The levels are only read by the read back below, which waits while the last one is still on its way: drawing
+    // them meanwhile was a full screen pass and a chain of smaller ones every frame for nothing
+    if (sState.load(std::memory_order_acquire) != RB_IDLE)
     {
         return;
     }
@@ -464,16 +452,11 @@ void FSShadowDepthFit::reduce(LLRenderTarget& depth_target, LLVertexBuffer* scre
     // "shadow depth fit" GPU zone: 1.5 to 2.5 ms on an AMD RX 7900 XTX, 0.14 ms on NVIDIA).
     if (sState.load(std::memory_order_acquire) == RB_IDLE && reduced)
     {
-        if (!sPBO)
+        if (!sPBO.isAllocated())
         {
-            glGenBuffers(1, &sPBO);
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, sPBO);
-            glBufferData(GL_PIXEL_PACK_BUFFER, sizeof(sResult), nullptr, GL_STREAM_READ);
+            sPBO.allocate(sizeof(sResult), FSGPU::BUFFER_READBACK, nullptr, GL_STREAM_READ);
         }
-        else
-        {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, sPBO);
-        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, sPBO.name());
         glReadPixels(0, 0, 1, 1, GL_RG, GL_FLOAT, nullptr);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         sState.store(RB_PENDING, std::memory_order_relaxed);

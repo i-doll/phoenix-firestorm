@@ -57,6 +57,7 @@
 #include "fsrender/gbuffer/fsmotionvectors.h"
 
 #include "fsrender/core/fsframedata.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/core/fsframehooks.h"
 #include "fsrender/core/fsrenderlifecycle.h"
 #include "fsrender/core/fstargetutil.h"
@@ -162,7 +163,7 @@ namespace
     };
     struct FlexiState
     {
-        GLuint mBuffer = 0;     // the positions (vec4) of mStart..mEnd as the last motion pass saw them
+        FSGPUBuffer mBuffer;    // the positions (vec4) of mStart..mEnd as the last motion pass saw them
         GLsizeiptr mCapacity = 0;
         U32 mEnd = 0;
         U32 mFrame = 0;         // the frame they are of; 0: none yet
@@ -174,10 +175,7 @@ namespace
     {
         for (auto& f : sFlexis)
         {
-            if (f.second.mBuffer)
-            {
-                glDeleteBuffers(1, &f.second.mBuffer);
-            }
+            f.second.mBuffer.release();
         }
         sFlexis.clear();
     }
@@ -185,30 +183,25 @@ namespace
     // The rigged programs' two palettes: one uniform buffer, orphaned for each skin drawn and written with only the
     // joints that skin has (the shader indexes no others), not the whole maximum for both halves
     constexpr GLuint PALETTE_BINDING = 12;  // past LLGLSLShader's UB_* blocks (0 to 4), below the fork's (13 to 15)
-    GLuint sPaletteBuffer = 0;
+    FSGPUBuffer sPaletteBuffer;
 
     void upload_palettes(const std::vector<F32>& cur, const std::vector<F32>& prev)
     {
         const size_t joint_floats = 12;
         const size_t max_joints = (size_t)LLSkinningUtil::getMaxJointCount();
         const size_t half = max_joints * joint_floats;
-        if (!sPaletteBuffer)
-        {
-            glGenBuffers(1, &sPaletteBuffer);
-        }
-        glBindBuffer(GL_UNIFORM_BUFFER, sPaletteBuffer);
-        glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)(half * 2 * sizeof(F32)), nullptr, GL_STREAM_DRAW);
+        sPaletteBuffer.allocate(half * 2 * sizeof(F32), FSGPU::BUFFER_UNIFORM | FSGPU::BUFFER_UPLOAD, nullptr, GL_STREAM_DRAW);
         const size_t cur_floats = llmin(cur.size(), half);
         const size_t prev_floats = llmin(prev.size(), half);
         if (cur_floats)
         {
-            glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)(cur_floats * sizeof(F32)), cur.data());
+            sPaletteBuffer.upload(0, cur_floats * sizeof(F32), cur.data());
         }
         if (prev_floats)
         {
-            glBufferSubData(GL_UNIFORM_BUFFER, (GLintptr)(half * sizeof(F32)), (GLsizeiptr)(prev_floats * sizeof(F32)), prev.data());
+            sPaletteBuffer.upload(half * sizeof(F32), prev_floats * sizeof(F32), prev.data());
         }
-        glBindBufferBase(GL_UNIFORM_BUFFER, PALETTE_BINDING, sPaletteBuffer);
+        glBindBufferBase(GL_UNIFORM_BUFFER, PALETTE_BINDING, sPaletteBuffer.name());
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
 
@@ -399,11 +392,7 @@ namespace
         release_flexis();
         fsDeleteTarget(sAlphaMask);
         sAlphaMaskFrame = 0;
-        if (sPaletteBuffer)
-        {
-            glDeleteBuffers(1, &sPaletteBuffer);
-            sPaletteBuffer = 0;
-        }
+        sPaletteBuffer.release();
     }
 
     // Built on first use, after each shader load: the global defines (REVERSE_Z) are those of the G-buffer
@@ -456,6 +445,10 @@ namespace
         if (kind == KIND_ALPHA_RIGGED_MASK)
         {
             shader.addPermutation("FS_MVO_MASK", "1");
+        }
+        else if (kind == KIND_ALPHA_RIGGED)
+        {
+            shader.addPermutation("FS_MVO_MASK_OUT", "1"); // the rigged alpha mask with the motion, when attached
         }
         shader.mShaderLevel = LLViewerShaderMgr::instance()->getShaderLevel(LLViewerShaderMgr::SHADER_DEFERRED);
         if (!shader.createShader())
@@ -775,7 +768,7 @@ namespace
             const ModelState* model = params.mModelMatrix ? &visit_model(params.mModelMatrix, params.mFSOwner, frame) : nullptr;
             set_model(shader, mx, model);
             shader.uniform1i(sFlexiFirst, (S32)params.mStart);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FLEXI_BINDING, st.mBuffer);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, FLEXI_BINDING, st.mBuffer.name());
             bound = true;
             if (tex)
             {
@@ -803,15 +796,12 @@ namespace
             FlexiState& st = *c.mState;
             if (st.mCapacity < c.mBytes)
             {
-                if (st.mBuffer)
-                {
-                    glDeleteBuffers(1, &st.mBuffer);
-                }
-                glCreateBuffers(1, &st.mBuffer);
-                glNamedBufferData(st.mBuffer, c.mBytes, nullptr, GL_DYNAMIC_COPY);
+                // read by the motion shader's storage block, written by the copy below
+                st.mBuffer.release();
+                st.mBuffer.allocate((size_t)c.mBytes, FSGPU::BUFFER_STORAGE | FSGPU::BUFFER_COPY_DST, nullptr, GL_DYNAMIC_COPY);
                 st.mCapacity = c.mBytes;
             }
-            glCopyNamedBufferSubData(c.mSrcBuffer, st.mBuffer, (GLintptr)c.mSrcOffset, 0, c.mBytes);
+            st.mBuffer.copyFrom(c.mSrcBuffer, c.mSrcOffset, 0, (size_t)c.mBytes);
             st.mEnd = c.mEnd;
             st.mFrame = frame;
         }
@@ -821,10 +811,7 @@ namespace
             {
                 if (it->second.mSeen + 2 < frame)
                 {
-                    if (it->second.mBuffer)
-                    {
-                        glDeleteBuffers(1, &it->second.mBuffer);
-                    }
+                    it->second.mBuffer.release();
                     it = sFlexis.erase(it);
                 }
                 else
@@ -1098,6 +1085,21 @@ namespace
         static std::vector<FlexiCopy> flexi_copies;
         flexi_copies.clear();
 
+        // The rigged alpha mask: the same draws, writing their coverage where they wrote motion. Read only by FSR's
+        // reactive mask and TAA's resolve: drawn only for them, and let go when neither runs. TAA's jitter-only mode
+        // under FSR has no resolve, so there only the reactive mask counts. Drawn with the rigged alpha motion, as its
+        // second attachment: a second pass over the same draws (the same cut and the same test against the depth)
+        // skinned every hair and clothing layer twice more for it.
+        const bool mask_wanted = FSFSR::reactiveWanted() || (FSTAA::frameActive() && !FSFSR::jitterWanted());
+        if (!mask_wanted && sAlphaMask)
+        {
+            fsDeleteTarget(sAlphaMask);
+            sAlphaMaskFrame = 0;
+        }
+        const bool draw_mask = mask_wanted && have_alpha_rigged &&
+                               fsEnsureTarget(sAlphaMask, motion->getWidth(), motion->getHeight(), GL_R8) != FSTargetResult::Failed &&
+                               sAlphaMask->getTexture();
+
         motion->bindTarget();
         {
             LLGLDepthTest depth(GL_FALSE, GL_FALSE);
@@ -1134,39 +1136,34 @@ namespace
             }
             if (have_alpha_rigged)
             {
+                if (draw_mask)
+                {
+                    // the mask on attachment 1, cleared, and blended there only (each layer's coverage into the
+                    // total: c + d (1 - c)); the motion on attachment 0 stays unblended
+                    gGL.flush();
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, sAlphaMask->getTexture(), 0);
+                    static const GLenum two_buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+                    glDrawBuffers(2, two_buffers);
+                    static const GLfloat no_coverage[] = { 0.f, 0.f, 0.f, 0.f };
+                    glClearBufferfv(GL_COLOR, 1, no_coverage);
+                    gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE_MINUS_SOURCE_COLOR);
+                    glEnablei(GL_BLEND, 1);
+                }
                 draw_rigged(pipe, sAlphaRigged, true, mx, gbuffer, frame);
+                if (draw_mask)
+                {
+                    gGL.flush();
+                    glDisablei(GL_BLEND, 1);
+                    gGL.setSceneBlendType(LLRender::BT_ALPHA);
+                    static const GLenum one_buffer[] = { GL_COLOR_ATTACHMENT0 };
+                    glDrawBuffers(1, one_buffer);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+                    sAlphaMaskFrame = frame;
+                }
             }
             LLGLSLShader::unbind();
         }
         motion->flush();
-        // the rigged alpha mask: the same draws, writing 1 where they wrote motion. Read only by FSR's reactive mask
-        // and TAA's resolve: drawn only for them, and let go when neither runs. TAA's jitter-only mode under FSR has no
-        // resolve, so there only the reactive mask counts.
-        const bool mask_wanted = FSFSR::reactiveWanted() || (FSTAA::frameActive() && !FSFSR::jitterWanted());
-        if (!mask_wanted && sAlphaMask)
-        {
-            fsDeleteTarget(sAlphaMask);
-            sAlphaMaskFrame = 0;
-        }
-        if (mask_wanted && have_alpha_rigged && ensure(sAlphaRiggedMask, KIND_ALPHA_RIGGED_MASK) &&
-            fsEnsureTarget(sAlphaMask, motion->getWidth(), motion->getHeight(), GL_R8) != FSTargetResult::Failed)
-        {
-            sAlphaMask->bindTarget();
-            glClearColor(0.f, 0.f, 0.f, 0.f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            {
-                LLGLDepthTest depth(GL_FALSE, GL_FALSE);
-                LLGLDisable cull(GL_CULL_FACE);
-                // each layer's coverage into the total: c + d (1 - c)
-                LLGLEnable blend(GL_BLEND);
-                gGL.blendFunc(LLRender::BF_ONE, LLRender::BF_ONE_MINUS_SOURCE_COLOR);
-                draw_rigged(pipe, sAlphaRiggedMask, true, mx, gbuffer, frame);
-                LLGLSLShader::unbind();
-                gGL.setSceneBlendType(LLRender::BT_ALPHA);
-            }
-            sAlphaMask->flush();
-            sAlphaMaskFrame = frame;
-        }
         copy_flexis(flexi_copies, frame);
         prune(frame);
     }
@@ -1177,7 +1174,9 @@ namespace
         // also while motion vectors are off: the classic body records until the pass closes the frame
         return enabled() || !sAvDraws.empty() || !sImpDraws.empty() || sHeld;
     }
-    FSFrameHooks::Registration sMake(FSFramePoint::AfterGBuffer, 10, "FS Motion Vectors Objects", FTM_FS_MOTION_OBJECTS, &make, &make_active);
+    FSFrameHooks::Registration sMake(FSFramePoint::AfterGBuffer, 10, "FS Motion Vectors Objects", FTM_FS_MOTION_OBJECTS, &make, &make_active,
+                                     { FSFrameHooks::reads(FSFrameResource::DEPTH, FSGPU::SAMPLED_READ),
+                                       FSFrameHooks::writes(FSFrameResource::MOTION, FSGPU::ATTACHMENT) });
     FSRenderLifecycle::Registration sLifecycle("FSMotionObjects", &unload_programs, &release_gl);
 }
 

@@ -59,7 +59,7 @@
 // void drawBoxOutline(const LLVector3& pos,const LLVector3& size); // llspatialpartition.cpp
 // </FS:Zi>
 #include "llnetmap.h"
-#include "fsrender/gbuffer/fsmotionvectors.h" // <FS:Trish/> FSRenderMotionVectorsObjects: impostor cards
+#include "fsrender/geometry/fsdrawpool.h" // <FS:Trish/> the fork's avatar pool code, moved out of this file
 
 
 static U32 sShaderLevel = 0;
@@ -75,7 +75,6 @@ static bool is_deferred_render = false;
 static bool is_post_deferred_render = false;
 
 extern bool gUseGLPick;
-extern bool gCubeSnapshot; // <FS:Trish/> FSRenderFadeLOD
 
 F32 CLOTHING_GRAVITY_EFFECT = 0.7f;
 F32 CLOTHING_ACCEL_FORCE_FACTOR = 0.2f;
@@ -279,21 +278,6 @@ void LLDrawPoolAvatar::renderPostDeferred(S32 pass)
     is_post_deferred_render = false;
 }
 
-
-// <FS:Trish> Skip setting up avatar shadow passes disabled by RenderAvatarShadowDetail.
-static S32 fsAvatarShadowDetail()
-{
-    static LLCachedControl<S32> detail(gSavedSettings, "RenderAvatarShadowDetail", 2);
-    return llclamp((S32)detail, 0, 2);
-}
-
-static S32 fsAvatarShadowPass(S32 pass)
-{
-    // With detail 1 the second pass is the mask, not the disabled blend pass.
-    return fsAvatarShadowDetail() == 1 && pass == LLDrawPoolAvatar::SHADOW_PASS_AVATAR_ALPHA_BLEND
-        ? LLDrawPoolAvatar::SHADOW_PASS_AVATAR_ALPHA_MASK : pass;
-}
-// </FS:Trish>
 
 S32 LLDrawPoolAvatar::getNumShadowPasses()
 {
@@ -938,70 +922,19 @@ void LLDrawPoolAvatar::renderAvatars(LLVOAvatar* single_avatar, S32 pass)
             }
             // <FS:Trish> FSRenderImpostorDepth: the impostor's depth buffer, on a unit past the program's own
             //avatarp->renderImpostor(avatarp->getMutedAVColor(), sDiffuseChannel);
-            static LLCachedControl<bool> fs_impostor_depth(gSavedSettings, "FSRenderImpostorDepth", false);
-            static LLStaticHashedString s_imp_depth_map("fs_impostor_depth");
-            static LLStaticHashedString s_imp_depth("fs_imp_depth");
-            S32 fs_depth_unit = -1;
-            if (sVertexProgram && sVertexProgram->getUniformLocation(s_imp_depth) >= 0)
-            {
-                const S32 unit = sVertexProgram->mActiveTextureChannels;
-                if (fs_impostor_depth && LLPipeline::sRenderDeferred && !LLPipeline::sReflectionRender && !LLPipeline::sShadowRender &&
-                    avatarp->mImpostor.isComplete() && avatarp->mImpostor.getDepth() && avatarp->mFSImpostorDistance > 0.f &&
-                    unit < llmin(gGLManager.mNumTextureImageUnits, (S32)LL_NUM_TEXTURE_LAYERS))
-                {
-                    gGL.getTexUnit(unit)->bindManual(LLTexUnit::TT_TEXTURE, avatarp->mImpostor.getDepth());
-                    sVertexProgram->uniform1i(s_imp_depth_map, unit);
-                    sVertexProgram->uniform4f(s_imp_depth, avatarp->mFSImpostorDepthAB.mV[0], avatarp->mFSImpostorDepthAB.mV[1],
-                                              avatarp->mFSImpostorDistance, 1.f);
-                    fs_depth_unit = unit;
-                }
-                else
-                {
-                    sVertexProgram->uniform4f(s_imp_depth, 0.f, 0.f, 0.f, 0.f);
-                }
-            }
-            avatarp->renderImpostor(avatarp->getMutedAVColor(), sDiffuseChannel);
-            if (fs_depth_unit >= 0)
-            {
-                sVertexProgram->uniform4f(s_imp_depth, 0.f, 0.f, 0.f, 0.f);
-                gGL.getTexUnit(fs_depth_unit)->unbind(LLTexUnit::TT_TEXTURE);
-            }
-            // FSRenderMotionVectorsObjects: the card's own motion (a no-op outside the main view's G-buffer)
-            if (LLPipeline::sRenderDeferred)
-            {
-                FSMotionVectors::noteImpostorDraw(avatarp, fs_depth_unit >= 0);
-            }
+            fsRenderImpostor(avatarp);
             // </FS:Trish>
         }
-        // <FS:Trish> FSRenderFadeLOD: an avatar the rank cut just turned from impostor to fully drawn
-        // keeps its impostor for a moment, dissolving away over it (impostorF.glsl), instead of the
-        // sprite vanishing in one frame. The main view's G-buffer pass only.
-        else if (!impostor && sVertexProgram == &gDeferredImpostorProgram && !LLPipeline::sReflectionRender &&
-                 !LLPipeline::sShadowRender && !LLPipeline::sImpostorRender && !gCubeSnapshot &&
-                 avatarp->mImpostor.isComplete() && LLVOAvatar::AOA_NORMAL == avatarp->getOverallAppearance())
+        // <FS:Trish> FSRenderFadeLOD: an avatar just drawn fully again dissolves its impostor away
+        else
         {
-            const F32 fade = avatarp->fsImpostorFadeOut();
-            if (fade > 0.f)
-            {
-                static LLStaticHashedString s_impostor_fade("fs_impostor_fade");
-                const U32 num_tex = avatarp->mImpostor.getNumTextures();
-                if (normal_channel > -1 && num_tex >= 3)
-                {
-                    avatarp->mImpostor.bindTexture(2, normal_channel);
-                }
-                if (specular_channel > -1 && num_tex >= 2)
-                {
-                    avatarp->mImpostor.bindTexture(1, specular_channel);
-                }
-                sVertexProgram->uniform1f(s_impostor_fade, fade);
-                avatarp->renderImpostor(avatarp->getMutedAVColor(), sDiffuseChannel);
-                sVertexProgram->uniform1f(s_impostor_fade, 0.f);
-                FSMotionVectors::noteImpostorDraw(avatarp, false);
-            }
+            fsRenderImpostorFadeOut(avatarp, impostor, normal_channel, specular_channel);
         }
         // </FS:Trish>
         return;
     }
+
+    LLRenderPass::fsApplyAvatarWeather(avatarp); // <FS:Trish/> weather: the body and eyes show their avatar's weather
 
     if (pass == 1)
     {

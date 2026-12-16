@@ -239,8 +239,6 @@ extern LLGLSLShader         gDeferredTreeProgram;
 extern LLGLSLShader         gDeferredTreeShadowProgram;
 extern LLGLSLShader         gDeferredLightProgram;
 extern LLGLSLShader         gDeferredMultiLightProgram[LL_DEFERRED_MULTI_LIGHT_COUNT];
-extern LLGLSLShader         gFSBatchedPointLightProgram; // <FS:Trish/> instanced point lights
-extern LLGLSLShader         gFSBatchedSpotLightProgram; // <FS:Trish/> instanced unshadowed spotlights
 extern LLGLSLShader         gDeferredSpotLightProgram;
 extern LLGLSLShader         gDeferredMultiSpotLightProgram;
 extern LLGLSLShader         gDeferredSunProgram;
@@ -275,40 +273,6 @@ extern LLGLSLShader         gDeferredPostTonemapGammaCorrectProgram;
 extern LLGLSLShader         gNoPostTonemapGammaCorrectProgram;
 extern LLGLSLShader         gDeferredPostTonemapLegacyGammaCorrectProgram;
 extern LLGLSLShader         gNoPostTonemapLegacyGammaCorrectProgram;
-// <FS:Trish> Sun rays, bloom and lens effects
-extern LLGLSLShader         gFSSunRaysProgram;
-extern LLGLSLShader         gFSSunRaysCompositeProgram;
-extern LLGLSLShader         gFSUnderwaterRaysProgram; // <FS:Trish/> Underwater light rays
-extern LLGLSLShader         gFSSpotVolumetricProgram;
-extern LLGLSLShader         gFSSpotVolumetricCompositeProgram;
-extern LLGLSLShader         gFSVolumetricCompositeProgram; // <FS:Trish/> FSRenderMergePostPasses: rays and projector light in one pass
-extern LLGLSLShader         gFSSpotVolumetricTemporalProgram; // <FS:Trish/> FSRenderSpotVolumetricTemporal
-extern LLGLSLShader         gFSDustMotesProgram; // <FS:Trish/> Dust motes
-extern LLGLSLShader         gFSBloomPrefilterProgram;
-extern LLGLSLShader         gFSBloomDownProgram;
-extern LLGLSLShader         gFSBloomUpProgram;
-extern LLGLSLShader         gFSBloomStreakProgram; // <FS:Trish/> Anamorphic streaks
-extern LLGLSLShader         gFSDualFilterDownProgram; // <FS:Trish/> FSRenderDualFilterBlur
-extern LLGLSLShader         gFSDualFilterUpProgram; // <FS:Trish/> FSRenderDualFilterBlur
-extern LLGLSLShader         gFSLensDirtProgram;
-extern LLGLSLShader         gFSLensEffectsProgram;
-extern LLGLSLShader         gFSAvatarMatteProgram;
-extern LLGLSLShader         gFSPointShadowAtlasProgram; // <FS:Trish/> FSRenderLocalLightShadowDebug
-extern LLGLSLShader         gFSDynResUpscaleProgram; // <FS:Trish/> Dynamic resolution
-extern LLGLSLShader         gFSNISUpscaleProgram; // <FS:Trish/> NVIDIA Image Scaling
-// </FS:Trish>
-extern LLGLSLShader         gFSSkinSSSProgram; // <FS:Trish/>
-extern LLGLSLShader         gFSGTAOHalfProgram; // <FS:Trish/> Half-resolution GTAO
-// <FS:Trish> GCP: screen-space reflections
-extern LLGLSLShader         gScreenSpaceReflTraceProgram;
-extern LLGLSLShader         gSSRAlphaProgram;
-extern LLGLSLShader         gSkinnedSSRAlphaProgram;
-extern LLGLSLShader         gSSRWaterProgram;
-extern LLGLSLShader         gHiZReduceProgram;
-// </FS:Trish>
-extern LLGLSLShader         gFSIndirectHalfProgram; // <FS:Trish/> FSRenderBentNormals, FSRenderSSGI
-extern LLGLSLShader         gFSIndirectTemporalProgram; // <FS:Trish/>
-
 // <ID:VolumetricClouds>
 extern LLGLSLShader         gIDCloudsProgram;
 extern LLGLSLShader         gIDCloudsFastProgram;
@@ -327,7 +291,6 @@ extern LLGLSLShader         gDeferredAvatarShadowProgram;
 extern LLGLSLShader         gDeferredAvatarAlphaShadowProgram;
 extern LLGLSLShader         gDeferredAvatarAlphaMaskShadowProgram;
 extern LLGLSLShader         gDeferredAlphaProgram;
-extern LLGLSLShader         gFSDeferredSkinnedAlphaNoDiscardProgram; // <FS:Trish/> FSRenderAlphaRiggedNoDiscard
 extern LLGLSLShader         gHUDAlphaProgram;
 extern LLGLSLShader         gDeferredAlphaImpostorProgram;
 extern LLGLSLShader         gDeferredFullbrightProgram;
@@ -366,20 +329,6 @@ extern LLGLSLShader         gHUDPBRAlphaProgram;
 // GLTF shaders
 extern LLGLSLShader         gGLTFPBRMetallicRoughnessProgram;
 
-// <FS:Trish> Weighted blended order-independent transparency
-extern LLGLSLShader         gFSWBOITCompositeProgram;
-extern bool                 gFSAlphaWBOITShaders;   // the alpha shaders were built with FS_WBOIT
-extern bool                 gFSAlphaHybridOITShaders; // <FS:Trish/> and with FS_HAIR, rigged and not (FSRenderAlphaHybridOIT)
-extern bool                 gFSAlphaVBOITShaders;   // <FS:Trish/> and with FS_VBOIT and fsVBOITF.glsl (FSRenderAlphaVBOIT)
-extern LLGLSLShader         gFSWBOITGlassCompositeProgram; // <FS:Trish/> FSRenderAlphaGlassScattering: the composite with FS_GLASS
-// </FS:Trish>
-
-// <FS:Trish> Coloured shadows (FSRenderColoredShadows)
-extern LLGLSLShader         gFSColoredShadowProgram;
-extern LLGLSLShader         gFSColoredShadowPBRProgram;
-extern bool                 gFSColoredShadowShaders;    // the caster programs are built and the soften program samples the maps
-// </FS:Trish>
-
 // Encodes detail level for dropping textures, in accordance with the GLTF spec where possible
 // 0 is highest detail, -1 drops emissive, etc
 // Dropping metallic roughness is off-spec - Reserve for potato machines as needed
@@ -403,4 +352,5 @@ enum TerrainPaintType : U32
     TERRAIN_PAINT_TYPE_COUNT                = 2,
 };
 extern LLGLSLShader         gDeferredPBRTerrainProgram[TERRAIN_PAINT_TYPE_COUNT];
+#include "fsrender/core/fsshaderprograms.h" // <FS:Trish/> the fork's programs
 #endif

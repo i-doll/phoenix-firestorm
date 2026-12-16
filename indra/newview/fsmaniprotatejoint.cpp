@@ -288,6 +288,21 @@ F32 FSManipRotateJoint::getGimbalScale(const LLJoint* joint)
     return llclamp(scale, MIN_SCALE, MAX_SCALE);
 }
 
+// static
+void FSManipRotateJoint::jointMouseToRay(S32 x, S32 y, LLVector3& ray_pt, LLVector3& ray_dir)
+{
+    ray_pt  = gAgentCamera.getCameraPositionAgent();
+    ray_dir = gViewerWindow->mouseDirectionGlobal(x, y);
+}
+
+// static
+LLVector3 FSManipRotateJoint::intersectMouseWithJointSphere(S32 x, S32 y, const LLVector3& sphere_center, F32 sphere_radius)
+{
+    LLVector3 ray_pt, ray_dir;
+    jointMouseToRay(x, y, ray_pt, ray_dir);
+    return intersectRayWithSphere(ray_pt, ray_dir, sphere_center, sphere_radius);
+}
+
 bool FSManipRotateJoint::isMouseOverJoint(S32 mouseX, S32 mouseY, const LLVector3& jointWorldPos, F32 jointRadius, F32& outDistanceFromCamera, F32& outRayDistanceFromCenter) const
 {
     if (!mAvatar)
@@ -303,7 +318,7 @@ bool FSManipRotateJoint::isMouseOverJoint(S32 mouseX, S32 mouseY, const LLVector
     // centre in *agent* space
     LLVector3 agent_space_center = avatar->getPosAgentFromGlobal(joint_center);
     LLVector3 ray_pt, ray_dir;
-    LLManipRotate::mouseToRay(mouseX, mouseY, &ray_pt, &ray_dir);
+    jointMouseToRay(mouseX, mouseY, ray_pt, ray_dir);
 
     // Vector from ray origin to sphere center
     LLVector3 to_center = agent_space_center - ray_pt;
@@ -1279,7 +1294,7 @@ bool FSManipRotateJoint::handleMouseDown(S32 x, S32 y, MASK mask)
     LLVector3 agent_space_center = mAvatar->getPosAgentFromGlobal(mRotationCenter);
 
     // Use the existing function to get the intersection point.
-    LLVector3 intersection = intersectMouseWithSphere(x, y, agent_space_center, mRadiusMeters);
+    LLVector3 intersection = intersectMouseWithJointSphere(x, y, agent_space_center, mRadiusMeters);
 
     // Check if the returned intersection is valid.
     if (intersection.isExactlyZero())
@@ -1347,7 +1362,7 @@ bool FSManipRotateJoint::handleMouseDownOnPart(S32 x, S32 y, MASK mask)
     if (mManipPart == LL_ROT_GENERAL)
     {
         // Unconstrained rotation. we use the intersection point as the mouse down point.
-        mMouseDown = intersectMouseWithSphere(x, y, agent_space_center, mRadiusMeters);
+        mMouseDown = intersectMouseWithJointSphere(x, y, agent_space_center, mRadiusMeters);
         mInitialIntersection = mMouseDown;  // Save the initial sphere intersection.
     }
     else
@@ -1616,7 +1631,7 @@ LLQuaternion FSManipRotateJoint::dragUnconstrained(S32 x, S32 y)
     LLVector3 agent_space_center = mAvatar->getPosAgentFromGlobal(mRotationCenter);
 
     // Compute the current intersection on the sphere.
-    mMouseCur = intersectMouseWithSphere(x, y, agent_space_center, mRadiusMeters);
+    mMouseCur = intersectMouseWithJointSphere(x, y, agent_space_center, mRadiusMeters);
 
     // Use the screen center (set in updateVisibility) to compute how far
     // the mouse is from the sphere’s center in screen space.

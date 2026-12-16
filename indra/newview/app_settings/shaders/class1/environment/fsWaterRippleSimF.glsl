@@ -67,6 +67,38 @@ uniform vec4 fs_ripple_waterline_o; // xy the lap spot lattice's coordinates at 
 uniform vec4 fs_ripple_waterline_f; // xy surface current direction times how much it counts (0 to 1, 0 in still air), z chance of a lap per slot
 uniform vec4 fs_ripple_waterline_g; // facing into the current: x extra chance, z extra strength; facing away: y chance taken off, w strength taken off
 #endif
+// <FS:Trish> Weather: rain rings (FS_WATER_RIPPLE_RAIN, fswaterripples.cpp). Each step every cell
+// may take a raindrop, hashed from the cell and the step, at a rate that varies in patches; a drop is a
+// crater with a low lip, 0.8 to 1.5 cells across by its size (mostly small, now and then big), around a
+// random spot in its cell, so each cell sums the drops of the 3x3 cells around it (none from further
+// reaches it). A drop is skipped when the roof map (fsShelterF.glsl) has a surface over
+// its spot higher than fs_ripple_rain.z, and when its spot is beyond the map: cover is never assumed
+// away. The CPU sends no rain (x = 0) without a map.
+#ifdef FS_WATER_RIPPLE_RAIN
+uniform vec4 fs_ripple_rain;      // x a drop's chance per cell and step (0 = no rain), y push at its centre (m), z highest open surface (agent z: water + 0.5 m)
+uniform vec3 fs_ripple_rain_o;    // xy the grid's corner in agent space (the water's frame), z cell size (m)
+uniform int fs_ripple_rain_seed;  // a new one each step
+vec2 fs_shelter_uv(vec2 xy);      // fsShelterF.glsl
+float fs_surface_height(vec2 xy); // fsShelterF.glsl: -1e9 for no surface
+#endif
+// </FS:Trish>
+// <FS:Trish> Weather: puddle trails (FS_WATER_RIPPLE_PUDDLE, fspuddleripples.cpp). The same simulation on a fine grid
+// around the camera, over the rain's puddles instead of open water. A cell outside the roof map, or where
+// the puddle pattern (fsSnowPassF.glsl fs_pass_rain) is under the middle of the lighting pass's edge, is a
+// wall. A cell keeps its surface height (fsShelterF.glsl) in alpha, -1e9 for a wall, and a neighbour more
+// than 1 cm above or below, or a wall, mirrors it, so ripples stay on their own puddle and step. A source
+// splats only on the cells near its own height. No wind, foam, obstacles or rain: their uniforms stay 0.
+#ifdef FS_WATER_RIPPLE_PUDDLE
+uniform vec2 fs_ripple_src_z[FS_RIPPLE_MAX_SOURCES]; // x the source's underside (agent z), y how far above it a surface still takes it (m)
+uniform vec3 fs_puddle_o;         // xy the grid's corner in agent space, z cell size (m)
+uniform vec2 fs_puddle_g;         // xy the grid's corner in puddle pattern coordinates (agent + the rain offset)
+uniform float fs_puddle_th;       // fs_puddle_threshold(the puddle level)
+vec2 fs_shelter_uv(vec2 xy);      // fsShelterF.glsl
+float fs_surface_height(vec2 xy); // fsShelterF.glsl: -1e9 for no surface
+float fs_ground_pattern(vec2 g); // fsRainNoiseF.glsl
+float fs_puddle_edge(vec2 g, float detail); // fsRainNoiseF.glsl: the puddles' fine rim
+#endif
+// </FS:Trish>
 
 // Whatever the driver or a bad frame left there, the simulation never carries a NaN or a runaway
 float fsRippleSafe(float v)
@@ -110,7 +142,7 @@ float fsRippleWindNoise(vec2 p)
     return mix(mix(a, b, u.x), mix(d, e, u.x), u.y);
 }
 
-#ifdef FS_WATER_RIPPLE_OBSTACLES
+#if defined(FS_WATER_RIPPLE_OBSTACLES) || defined(FS_WATER_RIPPLE_RAIN) // <FS:Trish/> Weather: the rain hashes too
 uint fsRippleMix(uint h)
 {
     h ^= h >> 16u;
@@ -120,6 +152,9 @@ uint fsRippleMix(uint h)
     h ^= h >> 16u;
     return h;
 }
+#endif
+
+#ifdef FS_WATER_RIPPLE_OBSTACLES
 
 // 32 random bits for a lap spot (its lattice node, wrapped like the noise) and one of its slots
 uint fsRippleLapHash(ivec2 node, int slot)
@@ -205,6 +240,60 @@ float fsRippleLap(vec2 p, vec2 facing)
 }
 #endif
 
+// <FS:Trish> Weather: the raindrops' push at a cell centre p (in cells) of cell
+#ifdef FS_WATER_RIPPLE_RAIN
+float fsRippleRain(ivec2 cell, vec2 p)
+{
+    float push = 0.0;
+    uint seed = uint(fs_ripple_rain_seed) * 0xcb1ab31fu;
+    // Rain is not even: blocks of 8 x 8 cells each take 0.35 to 1.65 times the mean rate, drawn again about once a
+    // second (every 64 steps), so the drops gather and thin in patches instead of peppering the water evenly
+    uint slow = (uint(fs_ripple_rain_seed) >> 6u) * 0x9e3779b9u;
+    for (int j = -1; j <= 1; ++j)
+    {
+        for (int i = -1; i <= 1; ++i)
+        {
+            ivec2 c = cell + ivec2(i, j);
+            ivec2 blk = c >> 3;
+            uint hb = fsRippleMix((uint(blk.x) * 0x8da6b343u) ^ (uint(blk.y) * 0xd8163841u) ^ slow);
+            float chance = min(fs_ripple_rain.x * (0.35 + 1.3 * float(hb & 0xffffu) * (1.0 / 65535.0)), 0.95);
+            uint h = fsRippleMix((uint(c.x) * 0x8da6b343u) ^ (uint(c.y) * 0xd8163841u) ^ seed);
+            if (float(h >> 8u) * (1.0 / 16777216.0) >= chance)
+            {
+                continue; // no drop in that cell this step
+            }
+            // Its size: mostly small, now and then a big one (0.55 to 2.35, a mean of 1); bigger drops reach wider,
+            // 0.8 to 1.5 cells
+            float u = float(h & 0xffu) * (1.0 / 255.0);
+            float size = 0.55 + 1.8 * u * u * u;
+            float reach = mix(0.8, 1.5, (size - 0.55) / 1.8);
+            // Its spot anywhere in its cell: at most 1.5 cells from any cell centre in the 3x3
+            uint h2 = fsRippleMix(h ^ 0x68e31da4u);
+            vec2 spot = vec2(c) + vec2(float(h2 & 0xffffu), float(h2 >> 16u)) * (1.0 / 65536.0);
+            vec2 d = p - spot;
+            float d2 = dot(d, d) / (reach * reach);
+            if (d2 >= 1.0)
+            {
+                continue;
+            }
+            // Under cover, or beyond the roof map: no drop
+            vec2 xy = fs_ripple_rain_o.xy + spot * fs_ripple_rain_o.z;
+            vec2 uv = fs_shelter_uv(xy);
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))) ||
+                fs_surface_height(xy) > fs_ripple_rain.z)
+            {
+                continue;
+            }
+            // a crater with a low lip around it, so the wave equation sends out a crest and a trough, not one even ring
+            float w = 1.0 - d2;
+            push += w * w * (1.0 - 1.4 * d2) * size * 1.5; // 1.5: the lip takes back about a third of the dip
+        }
+    }
+    return push * fs_ripple_rain.y;
+}
+#endif
+// </FS:Trish>
+
 // The wind's push at a cell centre p (in cells), before its strength: fine ripples, strongest in
 // the gust patches, which cover more of the water in a gust
 float fsRippleWind(vec2 p)
@@ -241,6 +330,32 @@ void main()
     float hd = fsRippleSafe(cd.r);
     float hu = fsRippleSafe(cu.r);
     vec2 p = vec2(cell) + 0.5;
+
+    // <FS:Trish> Weather: the puddle trails
+#ifdef FS_WATER_RIPPLE_PUDDLE
+    // A wall outside the roof map, off the puddles, or with no surface under it
+    vec2 xy = fs_puddle_o.xy + p * fs_puddle_o.z;
+    vec2 uv = fs_shelter_uv(xy);
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
+    {
+        frag_color = vec4(0.0, 0.0, 0.0, -1e9);
+        return;
+    }
+    vec2 g = fs_puddle_g + p * fs_puddle_o.z;
+    float pattern = fs_ground_pattern(g) + fs_puddle_edge(g, 1.0); // the rim the lighting pass draws up close
+    float s = fs_surface_height(xy);
+    if (pattern < fs_puddle_th + 0.02 || s < -1e8)
+    {
+        frag_color = vec4(0.0, 0.0, 0.0, -1e9);
+        return;
+    }
+    // A step or a wall beside this cell mirrors it, as an obstacle does (a wall keeps -1e9)
+    hl = mix(hl, h, abs(cl.a - s) > 0.01 ? 1.0 : 0.0);
+    hr = mix(hr, h, abs(cr.a - s) > 0.01 ? 1.0 : 0.0);
+    hd = mix(hd, h, abs(cd.a - s) > 0.01 ? 1.0 : 0.0);
+    hu = mix(hu, h, abs(cu.a - s) > 0.01 ? 1.0 : 0.0);
+#endif
+    // </FS:Trish>
 
 #ifdef FS_WATER_RIPPLE_OBSTACLES
     // This cell from the mask (it is world anchored; the grid moves with the water), the
@@ -299,6 +414,16 @@ void main()
     {
         vec4 seg = fs_ripple_seg[i];
         vec4 src = fs_ripple_src[i];
+        // <FS:Trish> Weather: the puddle trails
+#ifdef FS_WATER_RIPPLE_PUDDLE
+        // Only on surfaces from 0.3 m under the source's underside to its allowance above it
+        vec2 z = fs_ripple_src_z[i];
+        if (s < z.x - 0.3 || s > z.x + z.y)
+        {
+            continue;
+        }
+#endif
+        // </FS:Trish>
         // The axis and the reciprocals of its squared length and of the squared radius come per
         // source from the CPU (fswaterripples.cpp); the distance stays squared, as the bump wants it
         vec2 ap = p - seg.xy;
@@ -317,6 +442,15 @@ void main()
     {
         h += fs_ripple_wind.x * fsRippleWind(p);
     }
+
+    // <FS:Trish> Weather: the rain, likewise
+#ifdef FS_WATER_RIPPLE_RAIN
+    if (fs_ripple_rain.x > 0.0)
+    {
+        h += fsRippleRain(cell, p);
+    }
+#endif
+    // </FS:Trish>
 
 #ifdef FS_WATER_RIPPLE_OBSTACLES
     // The current sheds a wake off the downstream side of an obstacle: the two flanks oscillate in
@@ -355,6 +489,12 @@ void main()
 #endif
     float lap = hl + hr + hd + hu - 4.0 * h;
     float h_new = fsRippleSafe((2.0 * h - h_prev + fs_ripple_sim.x * lap) * keep);
+    // <FS:Trish> Weather: the puddle trails
+#ifdef FS_WATER_RIPPLE_PUDDLE
+    frag_color = vec4(h_new, h, 0.0, s); // no foam; the surface height for the neighbours' next step
+    return;
+#endif
+    // </FS:Trish>
 
     // Churned water: where the surface is steep it turns white, and the foam lingers and fades
     float foam_was = here.b;

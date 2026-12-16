@@ -29,6 +29,8 @@
 
 #include "fsrender/shadows/fsshadowscreenfilter.h"
 
+#include "fsrender/core/fsframedata.h"
+
 #include "llframetimer.h"
 #include "llgl.h"
 #include "llglslshader.h"
@@ -36,6 +38,7 @@
 #include "llrendertarget.h"
 #include "llviewercontrol.h"
 
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 extern bool gCubeSnapshot;
@@ -291,7 +294,7 @@ void FSShadowScreenFilter::bindBlur(LLGLSLShader& blur_shader, bool second_pass)
     }
     // two units past the ones the program uses for its own samplers
     const S32 unit = blur_shader.mActiveTextureChannels;
-    const bool on = sActive && sPenumbraTex && unit >= 0 && unit + 1 < (S32)LL_NUM_TEXTURE_LAYERS;
+    const bool on = sActive && sPenumbraTex && unit >= 0 && unit + 1 < (S32)llmin(gGLManager.mNumTextureImageUnits, (S32)LL_NUM_TEXTURE_LAYERS);
     blur_shader.uniform1i(sFilter, on ? 1 : 0);
     blur_shader.uniform1f(sHistoryWeight, 0.f);
     if (!on)
@@ -306,12 +309,18 @@ void FSShadowScreenFilter::bindBlur(LLGLSLShader& blur_shader, bool second_pass)
     if (second_pass && sTemporalPass)
     {
         // last frame's result, when it was written last frame (a resize or a frame without the
-        // filter breaks the chain)
+        // filter breaks the chain), of the same place from a close camera (a teleport, a region
+        // crossing or a camera cut drops it)
         const U32 frame = LLFrameTimer::getFrameCount();
-        const bool valid = sHistoryFrame != 0 && sHistoryFrame + 1 == frame;
+        const FSFrameData& fd = FSFrameData::get();
+        const bool valid = sHistoryFrame != 0 && sHistoryFrame + 1 == frame && fd.mActive && fd.mHistoryValid;
         gGL.getTexUnit(unit + 1)->bindManual(LLTexUnit::TT_TEXTURE, sHistoryTex[1 - sHistoryIndex]);
         weight = valid ? HISTORY_WEIGHT : 0.f;
-        const glm::mat4 proj = get_current_projection();
+        // the history was drawn with last frame's projection, jitter included, so it is looked up
+        // with that one (this frame's would be off by the jitter difference and any zoom change)
+        const glm::mat4 proj = fd.mActive && fd.mHasPrevCamera
+            ? glm::translate(glm::mat4(1.f), glm::vec3(fd.mPrevJitterX, fd.mPrevJitterY, 0.f)) * fd.mPrevCamera.mProj
+            : get_current_projection();
         blur_shader.uniformMatrix4fv(sToPrevView, 1, GL_FALSE, glm::value_ptr(gGLInverseDeltaModelView));
         blur_shader.uniformMatrix4fv(sProj, 1, GL_FALSE, glm::value_ptr(proj));
     }

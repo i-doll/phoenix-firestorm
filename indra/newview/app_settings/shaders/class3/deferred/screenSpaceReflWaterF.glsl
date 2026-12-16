@@ -59,6 +59,10 @@ uniform mat4 inv_modelview_delta;
 uniform float maxZDepth;
 vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 float calculateEdgeFade(vec2 screenPos);
+// screenSpaceReflUtil.glsl: last frame's projection, which the staged scene and the table were made with
+vec4 fsSSRProject(vec3 pos);
+vec4 fsSSRScenePosition(vec2 tc, float depth);
+uniform vec2 ssrJitterOffset;       // screenSpaceReflUtil.glsl's: to where the staged scene's jitter put the point
 #if __VERSION__ >= 420
 layout(binding = 46) uniform usampler2D fs_ppr_source;     // the unit fswaterppr.cpp binds it on
 
@@ -80,10 +84,17 @@ bool fsPPRFetch(ivec2 p, ivec2 size, out ivec2 offset)
     return true;
 }
 
-vec2 fsPPRProject(vec3 pos)
+// pos in the staged view's space; false behind or at the staged camera, where the division turns the point around
+bool fsPPRProject(vec3 pos, out vec2 uv)
 {
-    vec4 clip = projection_matrix * vec4(pos, 1.0);
-    return clip.xy / clip.w * 0.5 + 0.5;
+    vec4 clip = fsSSRProject(pos);
+    uv = vec2(-1.0);
+    if (clip.w <= 1e-4)
+    {
+        return false;
+    }
+    uv = clip.xy / clip.w * 0.5 + 0.5 + ssrJitterOffset;
+    return true;
 }
 
 // The water's reflection from the table, as tapScreenSpaceReflection writes it (colour compressed and weighted by
@@ -106,7 +117,13 @@ bool fsPPRReflection(vec3 viewPos, vec3 waveNormal, out vec4 result)
         return false;
     }
     ivec2 size = ivec2(fs_ppr_size);
-    vec2 uv = fsPPRProject(pos);
+    // off the staged view (behind its camera, or past its edge as the camera turned): the march decides, the hole
+    // filling below would otherwise take a neighbour's offset from outside the table
+    vec2 uv;
+    if (!fsPPRProject(pos, uv) || any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
+    {
+        return false;
+    }
     ivec2 p = ivec2(floor(uv * fs_ppr_size));
 
     // Holes (Cichocki's hole patching): where no pixel landed, or where a neighbour sees something much nearer
@@ -149,7 +166,7 @@ bool fsPPRReflection(vec3 viewPos, vec3 waveNormal, out vec4 result)
 
     // The flat reflection
     vec2 src_uv = (vec2(clamp(p + best, ivec2(0), size - 1)) + 0.5) / fs_ppr_size;
-    vec3 src_pos = getPositionWithDepth(src_uv, textureLod(sceneDepth, src_uv, 0.0).r).xyz;
+    vec3 src_pos = fsSSRScenePosition(src_uv, textureLod(sceneDepth, src_uv, 0.0).r).xyz;
     float flat_dist = length(src_pos - pos);
 
     // The waves (the deck's normal map approximation): the reflection bent by the wave normal, as far again as
@@ -160,10 +177,10 @@ bool fsPPRReflection(vec3 viewPos, vec3 waveNormal, out vec4 result)
     vec3 bent = pos + reflect(normalize(pos), n) * flat_dist;
     if (bent.z < -1e-3)
     {
-        vec2 bent_uv = fsPPRProject(bent);
-        if (all(greaterThan(bent_uv, vec2(0.0))) && all(lessThan(bent_uv, vec2(1.0))))
+        vec2 bent_uv;
+        if (fsPPRProject(bent, bent_uv) && all(greaterThan(bent_uv, vec2(0.0))) && all(lessThan(bent_uv, vec2(1.0))))
         {
-            vec3 found = getPositionWithDepth(bent_uv, textureLod(sceneDepth, bent_uv, 0.0).r).xyz;
+            vec3 found = fsSSRScenePosition(bent_uv, textureLod(sceneDepth, bent_uv, 0.0).r).xyz;
             if (abs(found.z - bent.z) < 0.1 * max(flat_dist, 1.0))
             {
                 out_uv = bent_uv;

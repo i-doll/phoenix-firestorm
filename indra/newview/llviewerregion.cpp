@@ -124,7 +124,11 @@ void newRegionEntry(LLViewerRegion& region)
     LL_PROFILE_ZONE_SCOPED; // <FS:Beq/> improve instrumentation
     LL_INFOS("LLViewerRegion") << "Entering region [" << region.getName() << "]" << LL_ENDL;
     gDebugInfo["CurrentRegion"] = region.getName();
-    LLAppViewer::instance()->writeDebugInfo();
+    // <FS:Trish> FSPerfDiskThread: written on the disk thread when it's on; this was a blocking file
+    // rewrite on the main thread for every region entered
+    //LLAppViewer::instance()->writeDebugInfo();
+    LLAppViewer::instance()->writeDebugInfo(true, true);
+    // </FS:Trish>
 }
 
 // <FS:Trish> Short pause before retrying a failed seed or SimulatorFeatures

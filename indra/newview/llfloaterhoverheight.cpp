@@ -35,6 +35,7 @@
 #include "llagent.h"
 #include "llviewerregion.h"
 #include "llvoavatarself.h"
+#include "fshovermanager.h" // <FS:Trish/> Hover per outfit and while sitting
 
 #ifdef OPENSIM
 #include "llviewernetwork.h"
@@ -91,6 +92,7 @@ bool LLFloaterHoverHeight::postBuild()
     }
 
     updateEditEnabled();
+    FSHoverManager::instance().attachFloater(this); // <FS:Trish/> Hover per outfit and while sitting
 
     if (!mRegionChangedSlot.connected())
     {

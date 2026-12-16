@@ -30,6 +30,7 @@
 #include "fsrender/core/pipeline_internal.h"
 #include "fsrender/core/fsrenderlifecycle.h"  // <FS:Trish/> FSRenderTemporalFilter
 #include "fsrender/core/fstemporalfilter.h"
+#include "fsrender/lighting/fssnowpass.h" // <FS:Trish/> Weather: the puddles' layer before the trace
 
 // <FS:Trish> FSRenderTemporalFilter: the SSR buffer's level 0 history (filterSSRBuffer)
 namespace
@@ -140,6 +141,10 @@ void LLPipeline::copyScreenSpaceReflections(LLRenderTarget* src, LLRenderTarget*
         dst->copyContents(*src, 0, 0, src->getWidth(), src->getHeight(), 0, 0, dst->getWidth(), dst->getHeight(),
                           GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
+    if (dst == &mSceneMap)
+    {
+        mFSSceneMapFrame = LLFrameTimer::getFrameCount();
+    }
     // The colour mips, as the care package's flush of the scene map makes them (TMG_AUTO)
     dst->bindTexture(0, 0, LLTexUnit::TFO_TRILINEAR);
     glGenerateMipmap(GL_TEXTURE_2D);
@@ -152,6 +157,26 @@ void LLPipeline::copyScreenSpaceReflections(LLRenderTarget* src, LLRenderTarget*
 
 // The passes below that draw into single mip levels bind framebuffers directly, outside the
 // render target stack: the framebuffer and viewport of the target bound before them, none or one
+// <FS:Trish> The hand-made SSR mip chain can be used: a target for every level, each still complete. A target the
+// render thread found failed after its allocation reports itself incomplete (LLRenderTarget::isComplete), so a
+// chain with one is left alone and the buffer's flush makes the mips instead.
+static bool fs_ssr_mip_chain_ready(const LLRenderTarget& buffer, const std::vector<LLRenderTarget>& temps)
+{
+    if (buffer.getMipLevels() <= 1 || temps.size() + 1 < buffer.getMipLevels())
+    {
+        return false;
+    }
+    for (const LLRenderTarget& temp : temps)
+    {
+        if (!temp.isComplete())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+// </FS:Trish>
+
 static void fsRestoreBoundTarget()
 {
     glBindFramebuffer(GL_FRAMEBUFFER, LLRenderTarget::sCurFBO);
@@ -203,6 +228,8 @@ void LLPipeline::renderSSRTrace()
     if (!gScreenSpaceReflTraceProgram.isComplete()) return;
     if (!mSSRBuffer.isComplete()) return;
 
+    FSSnowPass::instance().renderBeforeSSR(mScreenTriangleVB); // <FS:Trish/> Weather: the puddles' layer, for the trace to read
+
     LL_PROFILE_GPU_ZONE("SSR trace");
 
     gGL.setColorMask(true, true);
@@ -216,6 +243,7 @@ void LLPipeline::renderSSRTrace()
     LLGLDisable blend(GL_BLEND);
 
     bindDeferredShader(gScreenSpaceReflTraceProgram);
+    fs_bind_light_snow(gScreenSpaceReflTraceProgram); // <FS:Trish/> Weather: puddles trace along the layer's normal and roughness
 
     mScreenTriangleVB->setBuffer();
     mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
@@ -223,8 +251,7 @@ void LLPipeline::renderSSRTrace()
     unbindDeferredShader(gScreenSpaceReflTraceProgram);
     // <FS:Trish> no mip chain when filterSSRBuffer will write it (see fs_flush_ssr_buffer)
     //mSSRBuffer.flush();
-    fs_flush_ssr_buffer(mSSRBuffer, gGaussianProgram.isComplete() && mSSRBuffer.getMipLevels() > 1 &&
-                                    mSSRMipTemp.size() + 1 >= mSSRBuffer.getMipLevels());
+    fs_flush_ssr_buffer(mSSRBuffer, gGaussianProgram.isComplete() && fs_ssr_mip_chain_ready(mSSRBuffer, mSSRMipTemp));
     // </FS:Trish>
 }
 
@@ -430,7 +457,17 @@ void LLPipeline::renderSSRWater()
         const glm::vec3 normal = glm::normalize(glm::vec3(last_view * glm::vec4(0.f, 0.f, 1.f, 0.f)));
         const glm::vec3 point = glm::vec3(last_view * glm::vec4(0.f, 0.f, water_height, 1.f));
         const F32 plane[4] = { normal.x, normal.y, normal.z, -glm::dot(normal, point) };
-        const glm::mat4 proj = glm::make_mat4(gGLProjection);
+        // the projection the staged depth was written with: its depth row reversed under FSRenderReverseZ, as the
+        // shader reads that depth (REVERSE_Z). The standard matrix put every point within a few centimetres of the
+        // camera, and the table found almost no reflections.
+        // Last frame's projection, which drew it: this frame's put a zoom's reflections far off (the shader's
+        // lookups take last frame's too, screenSpaceReflUtil.glsl's fsSSRProject).
+        //const glm::mat4 proj = glm::make_mat4(gGLProjection);
+        const FSFrameData& fs_fd = FSFrameData::get();
+        // with the jitter it was drawn with (0 when last frame had none), as the shader's lookups place the points
+        const glm::mat4 fs_staged_plain = fs_fd.mActive && fs_fd.mHasPrevCamera ? fs_fd.mPrevCamera.mProj : glm::make_mat4(gGLProjection);
+        const glm::mat4 fs_staged_proj = glm::translate(glm::mat4(1.f), glm::vec3(fs_fd.mPrevJitterX, fs_fd.mPrevJitterY, 0.f)) * fs_staged_plain;
+        const glm::mat4 proj = FSReverseZ::depthProjection(fs_staged_proj);
         const glm::mat4 inv_proj = glm::inverse(proj);
         FSWaterPPR::build(mSceneMap.isComplete() ? mSceneMap.getDepth() : 0, mSceneMap.getWidth(), mSceneMap.getHeight(), plane,
                           glm::value_ptr(proj), glm::value_ptr(inv_proj));
@@ -450,8 +487,7 @@ void LLPipeline::renderSSRWater()
 
     // <FS:Trish> no mip chain when filterSSRBuffer will write it (see fs_flush_ssr_buffer)
     //mSSRBuffer.flush();
-    fs_flush_ssr_buffer(mSSRBuffer, gGaussianProgram.isComplete() && mSSRBuffer.getMipLevels() > 1 &&
-                                    mSSRMipTemp.size() + 1 >= mSSRBuffer.getMipLevels());
+    fs_flush_ssr_buffer(mSSRBuffer, gGaussianProgram.isComplete() && fs_ssr_mip_chain_ready(mSSRBuffer, mSSRMipTemp));
     // </FS:Trish>
 
     // Same matrix reset as renderSSRAlpha: water geometry may leave a stale
@@ -575,16 +611,22 @@ void LLPipeline::filterSSRBuffer()
     // <FS:Trish> FSRenderTemporalFilter: level 0 blended with its reprojected history before the blurred levels are
     // made from it. A reflection is traced fresh every frame, so small or grazing ones flickered as the rays found
     // a slightly different hit each frame; the blurred levels inherit the stability.
+    bool fs_copied = false;
     {
         static LLCachedControl<F32> s_ssr_weight(gSavedSettings, "FSRenderTemporalFilterSSR", 0.85f);
         const U32 w = mSSRBuffer.getWidth();
         const U32 h = mSSRBuffer.getHeight();
-        if (s_ssr_weight > 0.f && sFSSSRTemporal.apply(*this, mSSRBuffer.getTexture(), w, h, GL_RGBA16F, s_ssr_weight, 0.25f))
+        // the copy back is OpenGL 4.3's glCopyImageSubData: without it the reflections stay unfiltered
+        const bool fs_can_copy = glCopyImageSubData != nullptr;
+        if (s_ssr_weight > 0.f && fs_can_copy &&
+            sFSSSRTemporal.apply(*this, mSSRBuffer.getTexture(), w, h, GL_RGBA16F, s_ssr_weight, 0.25f,
+                                  FSTemporalFilter::MODE_PREMULTIPLIED))
         {
             glCopyImageSubData(sFSSSRTemporal.texture(), GL_TEXTURE_2D, 0, 0, 0, 0,
                                mSSRBuffer.getTexture(), GL_TEXTURE_2D, 0, 0, 0, 0, (GLsizei)w, (GLsizei)h, 1);
+            fs_copied = true;
         }
-        else if (s_ssr_weight <= 0.f)
+        else if (s_ssr_weight <= 0.f || !fs_can_copy)
         {
             sFSSSRTemporal.release();
         }
@@ -593,7 +635,21 @@ void LLPipeline::filterSSRBuffer()
 
     U32 mipLevels = mSSRBuffer.getMipLevels();
     if (mipLevels <= 1) return;
-    if (mSSRMipTemp.empty()) return;
+    //if (mSSRMipTemp.empty()) return;
+    // <FS:Trish> Every level's target, each complete. Without them the flush made the levels automatically from the
+    // unfiltered level 0, which the copy above has since replaced: made again from it, or the rough reflections
+    // showed the unfiltered picture and the sharp ones the filtered one
+    if (!fs_ssr_mip_chain_ready(mSSRBuffer, mSSRMipTemp))
+    {
+        if (fs_copied)
+        {
+            mSSRBuffer.bindTexture(0, 0, LLTexUnit::TFO_TRILINEAR);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        }
+        return;
+    }
+    // </FS:Trish>
 
     LLGLDisable blend(GL_BLEND);
     LLGLDepthTest depth(GL_FALSE, GL_FALSE);

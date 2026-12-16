@@ -40,7 +40,7 @@ class LLCheckBoxCtrl;
 class LLHUDText;
 class LLTextBox;
 
-// <FS:Trish> Measuring tool. "Pick points" hands the mouse to FSToolMeasure; the first click on a
+// Measuring tool. "Pick points" hands the mouse to FSToolMeasure; the first click on a
 // surface (object, avatar or ground) is point A, the next one point B. The window shows the
 // distance A-B, its horizontal part, the offsets along the region axes, the height difference and,
 // when the picks gave surface normals, the angle between them and each one's tilt from vertical.
@@ -101,6 +101,5 @@ private:
     bool                    mWasPicking = false;
     std::string             mStatusOverride;        // a one-off message (missed pick), until the next pick
 };
-// </FS:Trish>
 
 #endif // FS_FLOATERMEASURE_H

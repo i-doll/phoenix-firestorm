@@ -32,6 +32,9 @@
 
 #include "fsrender/environment/fswaterobstacles.h"
 #include "fsrender/environment/fswindfield.h"
+#include "fsshelter.h" // Weather: rain rings stay out from under cover
+#include "fssnowtrails.h" // Weather: fs_avatar_ground
+#include "fsweather.h" // Weather
 #include "llagent.h"
 #include "llcharacter.h"
 #include "lldrawable.h"
@@ -189,6 +192,40 @@ namespace
     constexpr F32 WATERLINE_LINE = 0.22f;
     constexpr F32 WATERLINE_LINE_FAR = 45.f;
     constexpr F32 WATERLINE_LINE_CELL = 0.3f;
+
+    // Weather: rain rings (fsWaterRippleSimF.glsl, FS_WATER_RIPPLE_RAIN). Raindrops land
+    // at RAIN_RATE per square metre and second at FSWeatherAmount 1 (fewer in lighter rain), more in
+    // some patches than others; each a crater with a low lip, RAIN_DEPTH deep times its size (mostly
+    // small, now and then up to 2.35) over 0.8 to 1.5 cells, that the wave equation spreads as rings. A drop whose spot has a surface over it more than RAIN_COVER above the water is
+    // skipped (a dock, a roof over a pool), and so is one beyond the roof map. With ripples off,
+    // the maps go RAIN_SETTLE_SECONDS after the rain stops, once the rings have died down
+    // (amplitude 0.4^6 at the default damping).
+    constexpr F32 RAIN_RATE = 4.f;
+    constexpr F32 RAIN_DEPTH = 0.004f;
+    constexpr F32 RAIN_COVER = 0.5f;
+    constexpr F64 RAIN_SETTLE_SECONDS = 6.0;
+    constexpr S32 RAIN_SHELTER_UNIT = 2; // after the previous state (0) and the obstacle mask (1)
+    bool sSimRain = false;      // the simulation program was built with FS_WATER_RIPPLE_RAIN
+    F64 sRainUntil = -1.0;      // rain only: when the maps may go
+    U32 sRainSeed = 0;          // the drops' hash, a new one each step
+
+    // The weather's rain rings are on (shader build gate: FSWeather::loaded() and FSWeatherRainRings)
+    bool rainCapable()
+    {
+        static LLCachedControl<bool> rings(gSavedSettings, "FSWeatherRainRings", true);
+        return FSWeather::instance().loaded() && rings;
+    }
+
+    // It is raining, with rings, this frame (false while drawing a cube snapshot)
+    bool raining()
+    {
+        if (!FSWeather::instanceExists())
+        {
+            return false;
+        }
+        const FSWeather& weather = FSWeather::instance();
+        return weather.active() && weather.ringAmount() > 0.f && weather.rainRings(); // rain, drizzle, sleet, hail
+    }
 
     LLGLSLShader sSimProgram;
 
@@ -371,6 +408,7 @@ namespace
     {
         out.clear();
         const F64 reach = half_extent + 8.0;
+        const bool weather_feet = FSWeather::activeThisFrame(); // once, not per avatar
 
         for (LLCharacter* character : LLCharacter::sInstances)
         {
@@ -402,7 +440,9 @@ namespace
             {
                 height = 1.8f;
             }
-            const F32 foot = (F32)pos.mdV[VZ] - avatar->getPelvisToFoot();
+            // Weather showing: the feet's own plane (fs_avatar_ground), as the snow trails and puddles read it; otherwise as before
+            const F32 foot = weather_feet ? fs_avatar_ground(avatar, avatar->getPositionAgent())
+                                          : (F32)pos.mdV[VZ] - avatar->getPelvisToFoot();
             const F32 water = region->getWaterHeight();
             const bool in_water = foot < water + 0.05f && foot + height > water - 0.1f;
             const F32 radius = llclamp(height * 0.18f, 0.25f, 0.6f);
@@ -565,9 +605,11 @@ namespace
         cell = (F64)llclamp((F32)grid_size, 16.f, 256.f) / (F64)res;
     }
 
-    // Runs 'steps' simulation steps: the grid shift and the sources go into the first
+    // Runs 'steps' simulation steps: the grid shift and the sources go into the first.
+    // Weather: rain_chance, a raindrop's chance per cell and step (0 = no rain), and
+    // water_z, the water's height in agent space, for the rain rings
     void simulate(LLVertexBuffer* screen_triangle, S32 steps, S32 shift_x, S32 shift_y, const std::vector<Source>& sources,
-                  const Settings& settings, const Wind& wind)
+                  const Settings& settings, const Wind& wind, F32 rain_chance, F32 water_z)
     {
         static LLStaticHashedString s_wind("fs_ripple_wind");
         static LLStaticHashedString s_wind_o1("fs_ripple_wind_o1");
@@ -756,6 +798,28 @@ namespace
         gGL.setColorMask(true, true);
 
         sSimProgram.bind();
+        // Weather: rain rings, only with the roof map bound (no map: no rain at all)
+        static LLStaticHashedString s_rain("fs_ripple_rain");
+        static LLStaticHashedString s_rain_o("fs_ripple_rain_o");
+        static LLStaticHashedString s_rain_seed("fs_ripple_rain_seed");
+        GLfloat rain[4] = { 0.f, 0.f, 0.f, 0.f };
+        GLfloat rain_o[3] = { 0.f, 0.f, 0.f };
+        const bool rain_on = sSimRain && rain_chance > 0.f && FSShelterMap::instance().target() &&
+                             FSShelterMap::instance().bindUniforms(sSimProgram, RAIN_SHELTER_UNIT);
+        if (rain_on)
+        {
+            // The grid's corner in agent space, in the water's frame like the cells (as in bind)
+            const LLVector3 corner = gAgent.getPosAgentFromGlobal(LLVector3d((F64)sOriginX * sCell + sCurrentOffset.mdV[VX],
+                                                                             (F64)sOriginY * sCell + sCurrentOffset.mdV[VY], 0.0));
+            rain[0] = llclamp(rain_chance, 0.f, 0.5f);
+            rain[1] = -RAIN_DEPTH;
+            rain[2] = water_z + RAIN_COVER;
+            rain_o[0] = corner.mV[VX];
+            rain_o[1] = corner.mV[VY];
+            rain_o[2] = (GLfloat)sCell;
+        }
+        sSimProgram.uniform4fv(s_rain, 1, rain);
+        sSimProgram.uniform3fv(s_rain_o, 1, rain_o);
         sSimProgram.uniform4fv(s_obst, 1, obst);
         sSimProgram.uniform4fv(s_wake, 1, wake);
         sSimProgram.uniform2fv(s_wake_osc, 1, wake_osc);
@@ -795,6 +859,11 @@ namespace
                 sSimProgram.uniform4fv(s_waterline, 1, waterline);
             }
             sWaterlineClock = fmod(sWaterlineClock + STEP, WATERLINE_CLOCK_WRAP);
+            // Weather: new drops each step
+            if (rain_on)
+            {
+                sSimProgram.uniform1i(s_rain_seed, (S32)(++sRainSeed & 0x7fffffffu));
+            }
             fsDrawScreenTriangle(screen_triangle);
             write.flush();
             sCurrent = 1 - sCurrent;
@@ -802,6 +871,11 @@ namespace
         if (mask)
         {
             gGL.getTexUnit(1)->unbind(LLTexUnit::TT_TEXTURE);
+        }
+        // Weather
+        if (rain_on)
+        {
+            gGL.getTexUnit(RAIN_SHELTER_UNIT)->unbind(LLTexUnit::TT_TEXTURE);
         }
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
         sSimProgram.unbind();
@@ -814,11 +888,47 @@ bool FSWaterRipples::enabled()
     return ripples;
 }
 
+// Weather
+bool FSWaterRipples::wanted()
+{
+    return enabled() || rainCapable();
+}
+
+bool FSWaterRipples::idle()
+{
+    // With ripples off, the rain rings alone run the simulation while it rains and until the rings
+    // have died down; weather off ends them at once. Main view only: a cube snapshot's
+    // FSWeather::active() is false.
+    const bool ripples = enabled();
+    if (!ripples && !gCubeSnapshot && !LLPipeline::sRenderingHUDs)
+    {
+        const F64 t = LLFrameTimer::getElapsedSeconds();
+        if (raining())
+        {
+            sRainUntil = t + RAIN_SETTLE_SECONDS;
+        }
+        else if (!rainCapable() || !FSWeather::instanceExists() || !FSWeather::instance().active() || t >= sRainUntil)
+        {
+            sRainUntil = -1.0;
+        }
+    }
+    if (ripples || sRainUntil >= 0.0)
+    {
+        return true;
+    }
+    if (sValid || (sMaps[0] && sMaps[0]->isComplete()) || !sTracks.empty())
+    {
+        release();
+    }
+    return false;
+}
+
 void FSWaterRipples::loadShaders(S32 shader_level)
 {
     sSimProgram.unload();
     FSWaterObstacles::loadShaders(enabled() ? shader_level : 0); // unloaded and freed while off
-    if (!enabled() || shader_level <= 0)
+    sSimRain = false; // Weather
+    if (!wanted() || shader_level <= 0) // Weather: or rain rings
     {
         release(); // switched off: give the memory back
         return;
@@ -833,23 +943,32 @@ void FSWaterRipples::loadShaders(S32 shader_level)
     {
         sSimProgram.addPermutation("FS_WATER_RIPPLE_OBSTACLES", "1");
     }
+    // Weather: rain rings, with the roof map's helpers, built only while the weather is loaded with rain rings on
+    // (rainCapable): with the weather off the program is as before. Without rain (fs_ripple_rain.x 0) it costs one
+    // uniform test a cell. Loading the weather and FSWeatherRainRings reload the shaders, so the build follows them.
+    // fsShelterF.glsl exists only in class3: lower water shader levels build the sim without rain.
+    const bool with_rain = shader_level >= 3 && rainCapable();
+    if (with_rain)
+    {
+        sSimProgram.mShaderFiles.push_back(std::make_pair("deferred/fsShelterF.glsl", GL_FRAGMENT_SHADER));
+        sSimProgram.addPermutation("FS_WATER_RIPPLE_RAIN", "1");
+    }
     sSimProgram.mShaderLevel = shader_level;
     if (!sSimProgram.createShader())
     {
         LL_WARNS("ShaderLoading") << "FS Water Ripples Simulation failed to build, the water stays still" << LL_ENDL;
         sSimProgram.unload();
     }
+    sSimRain = with_rain && sSimProgram.isComplete(); // Weather
 }
 
 void FSWaterRipples::update(LLVertexBuffer* screen_triangle)
 {
     FSWaterObstacles::logStats(LLFrameTimer::getElapsedSeconds()); // FSRenderWaterRippleStats, every 10 s
-    if (!enabled())
+    // Weather: off, unless the rain rings run it (idle releases the maps)
+    const bool ripples = enabled();
+    if (!idle())
     {
-        if (sValid || (sMaps[0] && sMaps[0]->isComplete()) || !sTracks.empty())
-        {
-            release();
-        }
         return;
     }
     // Main view only, once a frame
@@ -932,7 +1051,7 @@ void FSWaterRipples::update(LLVertexBuffer* screen_triangle)
 
     // The wind carries the water: the surface current moves the grid's frame, in the time
     // simulated this frame
-    const Wind wind = readWind();
+    const Wind wind = ripples ? readWind() : Wind(); // Weather: rain only, no wind
     if (!sValid)
     {
         sCurrentOffset.setZero();
@@ -982,12 +1101,32 @@ void FSWaterRipples::update(LLVertexBuffer* screen_triangle)
     }
     sLastStepTime = now;
 
-    const Settings settings = readSettings();
+    // Weather: rain only runs no wakes and no foam (the wave speed and damping still apply)
+    Settings settings = readSettings();
     static std::vector<Source> sources;
-    gatherSources(sources, camera, 0.5 * sCell * res, (F32)(steps * STEP), now, settings);
+    if (ripples)
+    {
+        gatherSources(sources, camera, 0.5 * sCell * res, (F32)(steps * STEP), now, settings);
+    }
+    else
+    {
+        sources.clear();
+        settings.mFoam = false;
+        settings.mWake = false;
+        settings.mWaterline = 0.f;
+    }
+
+    // Rain rings: a drop's chance per cell and step, only with the roof map drawn (no map: no rain)
+    F32 rain_chance = 0.f;
+    if (sSimRain && raining() && FSShelterMap::instance().target())
+    {
+        rain_chance = (F32)(RAIN_RATE * FSWeather::instance().ringAmount() * sCell * sCell * STEP); // each kind's share
+    }
+    // shortcut: one water height (agent region) for the whole grid, neighbour regions with lower water can ring under low cover at borders; pass per-region heights if seen in-world
+    const F32 water_z = gAgent.getRegion()->getWaterHeight();
 
     LL_PROFILE_GPU_ZONE("water ripples sim");
-    simulate(screen_triangle, steps, (S32)shift_x, (S32)shift_y, sources, settings, wind);
+    simulate(screen_triangle, steps, (S32)shift_x, (S32)shift_y, sources, settings, wind, rain_chance, water_z);
 }
 
 S32 FSWaterRipples::bind(LLGLSLShader& shader, S32 unit)
@@ -1008,7 +1147,7 @@ S32 FSWaterRipples::bind(LLGLSLShader& shader, S32 unit)
     const bool unit_ok = unit >= 0 && unit < llmin(gGLManager.mNumTextureImageUnits, (S32)LL_NUM_TEXTURE_LAYERS);
     // The sampler always names a free unit, so it never shares one with a sampler of another type
     shader.uniform1i(s_map, unit_ok ? unit : llmax(shader.getTextureChannel(LLShaderMgr::BUMP_MAP), 0));
-    if (!unit_ok || !enabled() || !sValid || !mapsComplete() || sRes <= 0)
+    if (!unit_ok || !wanted() || !sValid || !mapsComplete() || sRes <= 0) // Weather: or rain rings
     {
         shader.uniform4f(s_params, 0.f, 0.f, 0.f, 0.f);
         shader.uniform2f(s_line, 0.f, 0.f);
@@ -1025,8 +1164,9 @@ S32 FSWaterRipples::bind(LLGLSLShader& shader, S32 unit)
 
     // Wrapped so the phase keeps its precision; the foam pattern jumps once an hour
     const F32 phase = (F32)fmod(LLFrameTimer::getElapsedSeconds(), 3600.0);
+    // Weather: no foam from rain rings alone (foam && enabled())
     shader.uniform4f(s_params, llclamp((F32)strength, 0.f, 4.f) * SLOPE_GAIN, (F32)(0.5 / sCell),
-                     foam ? llclamp((F32)foam_strength, 0.f, 4.f) : 0.f, phase); // 0 to 4 as the setting: the shader clamps the foam after it
+                     (foam && enabled()) ? llclamp((F32)foam_strength, 0.f, 4.f) : 0.f, phase); // 0 to 4 as the setting: the shader clamps the foam after it
 
     // The touch of white along the water line: only where the simulation marks obstacles (the
     // map's alpha), and only on cells fine enough to draw it thin
@@ -1052,6 +1192,7 @@ void FSWaterRipples::release()
     sCurrentOffset.setZero();
     sWakePhase = 0.0;
     sWaterlineClock = 0.0;
+    sRainUntil = -1.0; // Weather
     sAccum = 0.0;
     sLastTime = -1.0;
     sLastStepTime = -1.0;

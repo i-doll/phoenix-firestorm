@@ -33,9 +33,7 @@
 #include "llviewertexture.h"
 #include "llui.h"
 #include <list>
-// <FS:Trish> mFSUUIDIndex
-#include <unordered_map>
-// </FS:Trish>
+#include <unordered_map> // <FS:Trish/> mFSUUIDIndex (fsviewertexturelistmembers.h)
 #include <unordered_set>
 #include "lluiimage.h"
 
@@ -114,11 +112,6 @@ public:
                                                      const S32 max_image_dimentions = LLViewerFetchedTexture::MAX_IMAGE_SIZE_DEFAULT,
                                                      bool force_square = false,
                                                      bool force_lossless = false);
-    // <FS:Trish> convertToUploadFile runs on worker threads (parallel material map encodes, the mesh
-    // upload thread), where reading gSavedSettings races the main thread on the values' reference counts.
-    // Its settings are copied here instead: once on the main thread at startup, then on every change.
-    static void fsInitUploadEncodeSettings();
-    // </FS:Trish>
     static void processImageNotInDatabase( LLMessageSystem *msg, void **user_data );
     // <FS:Ansariel> OpenSim compatibility
     static void receiveImageHeader(LLMessageSystem *msg, void **user_data);
@@ -168,11 +161,6 @@ public:
     //void updateImageDecodePriority(LLViewerFetchedTexture* imagep, bool flush_images = true);
     void updateImageDecodePriority(LLViewerFetchedTexture* imagep, bool flush_images = true,
                                    const FSTexturePriorityFaces* fs_pre = nullptr, FSTexturePriorityFaces* fs_out = nullptr);
-    // </FS:Trish>
-
-    // <FS:Trish> FSTextureNewlyVisibleFirst: the textures of a drawable the main camera has just started to
-    // see, updated first thing next frame instead of when the round-robin sweep comes round to them
-    void fsNoteNewlyVisible(LLDrawable* drawablep);
     // </FS:Trish>
 
 private:
@@ -241,10 +229,6 @@ public:
     typedef std::unordered_set<LLPointer<LLViewerFetchedTexture> > image_list_t;
     typedef std::queue<LLPointer<LLViewerFetchedTexture> > image_queue_t;
 
-    // <FS:Trish> Textures waiting for the main thread: uploads and ready fetch results carried over
-    size_t getMainThreadBacklog() const { return mCreateTextureList.size() + mReadyRequestBacklog.size(); }
-    // </FS:Trish>
-
     // images that have been loaded but are waiting to be uploaded to GL
     image_queue_t mCreateTextureList;
 
@@ -266,54 +250,7 @@ public:
 private:
     typedef std::map< LLTextureKey, LLPointer<LLViewerFetchedTexture> > uuid_map_t;
     uuid_map_t mUUIDMap;
-    // <FS:Trish> Hashed index of mUUIDMap for findImage: every geometry rebuild looks up the textures
-    // of each face, and a lookup in an ordered map of tens of thousands chases cold pointers. The
-    // ordered map stays for the sweeps that resume at a key. Kept in sync wherever mUUIDMap changes.
-    struct FSTextureKeyHash
-    {
-        size_t operator()(const LLTextureKey& key) const
-        {
-            return std::hash<LLUUID>()(key.textureId) ^ ((size_t)key.textureType * 0x9E3779B97F4A7C15ULL);
-        }
-    };
-    struct FSTextureKeyEqual
-    {
-        bool operator()(const LLTextureKey& a, const LLTextureKey& b) const
-        {
-            return a.textureId == b.textureId && a.textureType == b.textureType;
-        }
-    };
-    std::unordered_map<LLTextureKey, LLViewerFetchedTexture*, FSTextureKeyHash, FSTextureKeyEqual> mFSUUIDIndex;
-    // </FS:Trish>
     LLTextureKey mLastUpdateKey;
-    // <FS:Trish> Round-robin position of the urgent lane's scan for visible textures
-    LLTextureKey mLastUrgentUpdateKey;
-    // </FS:Trish>
-    // <FS:Trish> FSTextureVisibleFirstMax: textures last seen on screen, re-evaluated every frame ahead of
-    // the round-robin (the urgent lane walks this instead of scanning the map for visible ones)
-    std::vector<LLPointer<LLViewerFetchedTexture> > mFSVisibleFirstList;
-    size_t mFSVisibleFirstIndex = 0;
-    // </FS:Trish>
-    // <FS:Trish> FSTextureNewlyVisibleFirst: textures of drawables that just came into view (fsNoteNewlyVisible)
-    std::vector<LLPointer<LLViewerFetchedTexture> > mFSFreshVisible;
-    // </FS:Trish>
-    // <FS:Trish> The fetch priority refresh lane walks the fetching set instead of the whole map,
-    // and the urgent-lane set is reused instead of allocated every frame
-    //LLTextureKey mLastFetchRefreshKey; // <FS:Trish/> round-robin position of the fetch priority refresh
-    std::set<LLViewerFetchedTexture*> mFetchingTextures;
-    LLViewerFetchedTexture* mLastFetchRefreshTex = nullptr; // round-robin position of the fetch priority refresh (compared, never dereferenced)
-    std::unordered_set<LLViewerFetchedTexture*> mUrgentUpdates;
-    static bool sTrackFetching; // false after shutdown(), when textures may outlive the list
-public:
-    void onTextureFetchingChanged(LLViewerFetchedTexture* imagep, bool fetching);
-private:
-    // </FS:Trish>
-    // <FS:Trish> Ready-request lane (updateImagesFetchTextures)
-    // Ready requests left over from the last frame: carried for time, or seen before the fetcher
-    // had published the result (the notification can land just ahead of it).
-    std::vector<LLUUID> mReadyRequestBacklog;
-    std::vector<LLUUID> mReadyRequestRecheck;
-    // </FS:Trish>
 
     image_list_t mImageList;
 
@@ -328,6 +265,7 @@ private:
     static S32 sNumImages;
     static void (*sUUIDCallback)(void**, const LLUUID &);
     LOG_CLASS(LLViewerTextureList);
+    #include "fsrender/textures/fsviewertexturelistmembers.h" // <FS:Trish/> the fork's LLViewerTextureList members, inside the class
 };
 
 class LLUIImageList : public LLImageProviderInterface, public LLSingleton<LLUIImageList>

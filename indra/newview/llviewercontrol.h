@@ -58,6 +58,9 @@ void process_deferred_shader_reload();
 bool fs_revert_shader_settings_after_failure(const char* phase);
 // The shaders loaded: the settings changed so far are now part of a working load
 void fs_shader_load_succeeded();
+// Weather: a sim's hold asked for the weather shaders; if the next load fails, the hold is dropped
+// instead of the user's shader settings
+void fs_note_weather_hold_reload();
 // </FS:Trish>
 
 // saved at end of session

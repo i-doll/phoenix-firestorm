@@ -159,13 +159,6 @@ public:
     // reset all state on the next update
     void reset();
 
-    // <FS:Trish> 
-    void invalidate();
-
-    static bool cullLogEnabled();
-    static void logCull(const char* reason, const LLReflectionMap* probe);
-    // </FS:Trish>
-
     // pause all updates other than the default probe
     // duration - number of seconds to pause (default 10)
     void pause(F32 duration = 10.f);
@@ -204,7 +197,6 @@ public:
 private:
     friend class LLPipeline;
     friend class LLHeroProbeManager;
-    friend class FSProbeBlend; // <FS:Trish/> FSRenderProbeRefreshBlend
 
     // initialize mCubeFree array to default values
     void initCubeFree();
@@ -218,46 +210,6 @@ private:
     // get a free cube index
     // returns -1 if allocation failed
     S32 allocateCubeIndex();
-
-    // <FS:Trish> 
-    void assignCubeIndex(LLReflectionMap* probe);
-    void releaseCubeIndex(LLReflectionMap* probe, const char* reason);
-    bool evictCubeIndex(U32 budget);
-    void clearSlotOwners();
-
-    std::vector<LLReflectionMap*> mSlotOwner;
-    
-    bool mInvalidate = false;
-
-    // Realtime probe faces spread over frames (FSPerfProbeRealtimeFacesPerFrame)
-    void updateRealtimeProbeSpread(LLReflectionMap* probe, U32 faces_per_frame);
-    LLReflectionMap* mRealtimeProbe = nullptr; // probe whose faces sit in the realtime scratch cube
-    S32 mRealtimeCubeIndex = -1;
-    U32 mRealtimeFace = 0;
-    bool mRealtimeUpdating = false;            // updateProbeFace is rendering the realtime probe
-
-    // Unchanged-probe skipping (FSPerfProbeSkipUnchanged)
-    void updateEnvironmentVersion(F32 angle_threshold_deg);
-    bool isProbeUnchanged(LLReflectionMap* probe, F32 max_stale);
-    U32 mEnvVersion = 1;                       // bumped when sun, moon or sky light drift past a threshold
-    bool mEnvValid = false;
-    LLVector3 mEnvSunDir;
-    LLVector3 mEnvMoonDir;
-    LLVector3 mEnvSunColor;
-    LLVector3 mEnvAmbient;
-    bool mTexturesPending = false;
-    U32 mSceneChecksThisFrame = 0;
-
-    // Irradiance kept across refreshes (FSPerfProbeReuseIrradiance)
-    bool reuseIrradiance(LLReflectionMap* probe);
-    void logIrradianceReuse();
-    U32 mFSIrradianceMade = 0;                 // since the last log line
-    U32 mFSIrradianceReused = 0;
-
-    // Probe-sampling uniforms that are not in the UBO (FSRenderProbeBlendSmooth)
-    void applyProbeShaderUniforms();
-    bool mBlendUniformTouched = false;
-    // </FS:Trish>
 
     // update the neighbors of the given probe
     void updateNeighbors(LLReflectionMap* probe);
@@ -319,7 +271,6 @@ private:
 
     LLReflectionMap* mUpdatingProbe = nullptr;
     U32 mUpdatingFace = 0;
-    bool mFSUrgentProbeUpdate = false; // <FS:Trish/> refresh invalidated lighting without the normal throttle
 
     // if true, we're generating the radiance map for the current probe, otherwise we're generating the irradiance map.
     // Update sequence should be to generate the irradiance map from render of the world that has no irradiance,
@@ -348,18 +299,6 @@ private:
     // resolution of reflection probes
     U32 mProbeResolution = 128;
 
-    // <FS:Trish> Port Alchemy PBR BRDF and occlusion corrections
-    // resolution of irradiance maps
-    // Face edge length the SH projection integrates over. Irradiance is band-limited to nine
-    // coefficients, so this only has to be fine enough not to alias the source before the
-    // integral -- it is not an output resolution and does not bound reconstruction quality.
-    // </FS:Trish>
-    // <FS:Trish> 16: the mip the projection reads is already a box-filtered average of the finer ones, and
-    // nine coefficients hold nothing a 16x16 face cannot; a quarter of the texels for the same integral
-    //U32 mSHProjectionRes = 32;
-    U32 mSHProjectionRes = 16;
-    // </FS:Trish>
-
     // maximum LoD of reflection probes (mip levels - 1)
     F32 mMaxProbeLOD = 6.f;
 
@@ -379,4 +318,5 @@ private:
     F32 mResumeTime = 0.f;
 
     ReflectionProbeData mProbeData;
+    #include "fsrender/lighting/fsreflectionmapmanagermembers.h" // <FS:Trish/> the fork's LLReflectionMapManager members, inside the class
 };

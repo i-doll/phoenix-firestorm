@@ -290,6 +290,9 @@ public:
     // <FS:Trish> Fade-in (FSRenderFadeIn): gFrameTimeSeconds when registerFace first put one of its
     // faces in a batch, -1 before that
     F32             mFSFadeStart = -1.f;
+    // FSRenderEffectiveDrawDistance (fs_update_distance_cull): past the distance its linkset's size earns it, so
+    // its faces are left out of its group's batches
+    bool            mFSDistanceHidden = false;
     // </FS:Trish>
 
     static F32 sCurPixelAngle; //current pixels per radian

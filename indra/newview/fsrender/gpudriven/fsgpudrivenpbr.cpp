@@ -731,7 +731,7 @@ namespace
         glGenSamplers(1, &sampler);
         glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         const GLuint64 handle = fsGetHandle(tex, sampler);
-        // <FS:Trish> Which step failed, with its GL error, logged below where it isn't filtered out.
+        // Which step failed, with its GL error, logged below where it isn't filtered out.
         // Textures stay immutable once they had a handle (LLImageGL moves to a copy before changing one),
         // so only making, using and releasing handles is tested.
         const char* failed_step = nullptr;
@@ -766,7 +766,6 @@ namespace
             LL_INFOS("Rendering") << "Bindless texture self test passed" << LL_ENDL;
             FSGLRetire::setNonResidentFunc(&fsMakeNonResidentNow); // retired handles go non resident through it
         }
-        // </FS:Trish>
         if (sampler)
         {
             glDeleteSamplers(1, &sampler);
@@ -933,7 +932,7 @@ namespace
                 }
                 if (!made)
                 {
-                    LLImageGL::fsLockTexture(request.mName, gl); // <FS:Trish/> immutable once the render thread makes the handle
+                    LLImageGL::fsLockTexture(request.mName, gl); // immutable once the render thread makes the handle
                     request.mSampler = make_sampler(request.mState);
                     sHandlesInFlight[request.mName].push_back(request.mState);
                     batch->mRequests.push_back(request);
@@ -1014,12 +1013,11 @@ namespace
             return 0;
         }
         const U32 name = gl ? gl->getTexName() : 0;
-        // <FS:Trish> nor for a texture that moved off a locked one (it keeps changing), nor a compressed one; one
+        // nor for a texture that moved off a locked one (it keeps changing), nor a compressed one; one
         // and two channel textures do get handles (their swizzle is texture state, which the handle keeps)
         //if (!name || gl->getTarget() != LLTexUnit::TT_TEXTURE || gl->getComponents() < 3 || gl->getFSTexOptionsDirty())
         if (!name || gl->getTarget() != LLTexUnit::TT_TEXTURE || gl->getFSTexOptionsDirty() ||
             gl->getFSNoBindless() || gl->fsIsCompressed())
-        // </FS:Trish>
         {   // a texture with pending options gets them at its next bind, which would drop its handle mid pass
             const ENoHandle reason = !name ? NH_NOT_LOADED
                                    : gl->getTarget() != LLTexUnit::TT_TEXTURE ? NH_NOT_2D
@@ -1087,7 +1085,7 @@ namespace
 
         if (!FSGLStream::isRecording())
         {   // GL is on this thread: made right away, nothing to wait for
-            LLImageGL::fsLockTexture(name, gl); // <FS:Trish/> immutable from the handle on
+            LLImageGL::fsLockTexture(name, gl); // immutable from the handle on
             const GLuint sampler = make_sampler(state);
             // 0 (and GL_INVALID_OPERATION) for a texture that isn't complete with this sampler
             const GLuint64 handle = sGetTextureSamplerHandle(name, sampler);
@@ -1231,6 +1229,7 @@ namespace
         {
             return false;
         }
+        LLRenderPass::fsApplyAvatarWeatherView(); // weather: the slots are in the records, the view isn't
         if (!sInputsReady[which])
         {
             sInputsReady[which] = bind_inputs(shader, (which & FS_GDD_PBR_RIGGED) != 0, sRecordAttrib[which]) ? 1 : -1;
@@ -1668,6 +1667,9 @@ namespace
                 return false;
             }
         }
+        // The check's own parts are split into the stages a build has (one pass in eight), so the statistics line
+        // shows what a reused pass costs: the material records, the arena, the copies, the matrix table
+        fsGDDLap(FS_GDD_STAGE_TEXTURES);
         const size_t count = kept.mArena.size();
         for (size_t i = 0; i < count; ++i)
         {
@@ -1687,6 +1689,7 @@ namespace
                 return false;
             }
         }
+        fsGDDLap(FS_GDD_STAGE_ARENA);
 
         sOps = k.mOps;
         sCommands = k.mCommands;
@@ -1695,6 +1698,7 @@ namespace
         sMaterialSources = k.mSources;
         sCommandParams = k.mParams;
         sUploads = 0;
+        fsGDDLap(FS_GDD_STAGE_RECORDS);
         sMatrices.begin(proj, view, true, true);
         if (!sMatrices.replay(kept.mMatrices, proj, view, sRemap))
         {   // the matrices are at other indices than the kept records say (FSPerfGPUDrivenSharedMatrices): the
@@ -1707,6 +1711,7 @@ namespace
             k.mRecords = sRecords;
             sUploads = UPLOAD_RECORDS;
         }
+        fsGDDLap(FS_GDD_STAGE_MATRICES);
         sCurIndirect = &kept.mCommandBuffer;
         sCurRecords = &kept.mRecordBuffer;
         sCurMaterials = &kept.mDataBuffer;
@@ -1766,7 +1771,7 @@ namespace
         cache = cache && !sRiggedPass;  // a rigged pass's palettes move every frame
         if (cache)
         {
-            hash = FSGDDBuildCache::hash((const uintptr_t*)begin, (size_t)(end - begin));
+            hash = FSGDDBuildCache::hash((const uintptr_t*)begin, (size_t)(end - begin)) ^ fsGDDWeatherCacheSalt();
             FSGDDKeptPass* kept = sCache.find(key, (const uintptr_t*)begin, (size_t)(end - begin), hash);
             const bool used = kept && use_kept(*kept, arena, frame, proj, view, bindless);
             fsGDDLap(FS_GDD_STAGE_CACHE);
@@ -1815,7 +1820,7 @@ namespace
             {   // no material, rigged or empty
             }
             else if (w.mMaybeFading && LLRenderPass::fsFadeInHidden(params) != 0.f)
-            {   // <FS:Trish/> fade-in, or out (FSRenderFadeLOD): its fs_fade_hide uniform is set per batch, the stock way
+            {   // fade-in, or out (FSRenderFadeLOD): its fs_fade_hide uniform is set per batch, the stock way
                 reason = R_FADING;
             }
             else
@@ -1878,8 +1883,10 @@ namespace
             fsGDDLap(FS_GDD_STAGE_TEXTURES);
             const U32 model_matrix = sMatrices.modelIndex(w.mModelMatrix, proj, view);
             // skin SSS: the skin exclusion rides in the palette offset's top bit (assign_palettes keeps it)
+            // and the wearer's weather slot in bits 24-29 (fsGDDWeatherSlotBits)
             const U32 skin_exclude = sRiggedPass && LLRenderPass::fsSkinExcluded(params) ? FS_GDD_SKIN_EXCLUDE_BIT : 0;
-            const Record record = { model_matrix, sMatrices.textureIndex(w.mTexMatrix), info.mIndex, skin_exclude };
+            const Record record = { model_matrix, sMatrices.textureIndex(w.mTexMatrix), info.mIndex,
+                                    skin_exclude | fsGDDWeatherSlotBits(params) };
             fsGDDLap(FS_GDD_STAGE_MATRICES);
             if (cache)
             {
@@ -2136,7 +2143,7 @@ namespace
         }
         for (size_t c = 0; c < sRecords.size(); ++c)
         {
-            sRecords[c].mSkin = (sRecords[c].mSkin & FS_GDD_SKIN_EXCLUDE_BIT) | sPaletteOffsets[c];
+            sRecords[c].mSkin = (sRecords[c].mSkin & FS_GDD_SKIN_KEPT_BITS) | sPaletteOffsets[c];
         }
         return true;
     }

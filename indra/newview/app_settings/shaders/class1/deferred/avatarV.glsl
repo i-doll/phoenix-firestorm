@@ -44,6 +44,12 @@ in vec4 weight;
 out vec3 vary_normal;
 out vec2 vary_texcoord0;
 out vec3 vary_position;
+// <FS:Trish> Weather: the system avatar's rest pose normal, for where snow sits (fsAvatarWeatherF.glsl)
+#ifdef FS_AVATAR_WEATHER
+out vec3 fs_av_rest_n;
+out vec3 fs_av_rest_p; // with fs_av_rest_n: the rest pose position (object space), for the snow's patches
+#endif
+// </FS:Trish>
 
 #ifdef AVATAR_CLOTH
 uniform vec4 gWindDir;
@@ -57,6 +63,12 @@ const vec4 gPiConstants = vec4(0.159154943, 6.28318530, 3.141592653, 1.5707963);
 void main()
 {
     vary_texcoord0 = texcoord0;
+    // <FS:Trish> Weather: the normal before skinning, so the snow stays on the same cloth
+#ifdef FS_AVATAR_WEATHER
+    fs_av_rest_n = normal;
+    fs_av_rest_p = position;
+#endif
+    // </FS:Trish>
 
     vec4 pos;
     vec3 norm;

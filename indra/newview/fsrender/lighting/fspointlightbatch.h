@@ -28,6 +28,8 @@
 #ifndef FS_POINTLIGHTBATCH_H
 #define FS_POINTLIGHTBATCH_H
 
+#include "fsrender/core/fsgpu.h"
+
 #include "llpointer.h"
 #include "v3color.h"
 #include "v4math.h"
@@ -79,7 +81,7 @@ public:
 private:
     std::vector<LLVector4>    mData;            // per light: centre.xyz + size, colour.rgb + falloff
     LLPointer<LLVertexBuffer> mBoxVB;           // 6 faces x 2 triangles, unindexed, [-1, 1] cube
-    U32                       mUBO = 0;
+    FSGPUBuffer               mUBO;
     S32                       mUBOAlignment = -1; // GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, queried once
 
     // Per frame counts for the debug log (tag "FSBatchedLights").

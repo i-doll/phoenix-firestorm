@@ -681,7 +681,7 @@ void LLPipeline::fsParallelShadowCullFlush()
     set_last_projection(saved_last_proj);
 }
 
-// <FS:Trish> A projector's shadow camera (CAMERA_SPOT_SHADOW0 and 1), with FSPerfParallelShadowCull: updateCull's
+// A projector's shadow camera (CAMERA_SPOT_SHADOW0 and 1), with FSPerfParallelShadowCull: updateCull's
 // region loop as the deferred cascades do it, for one camera and at once. A slot drawn whole, or the static and the
 // dynamic pass of FSPerfSpotShadowSplit, each walked every partition of every region on the main thread, a few ms a
 // frame with two projectors. updateCull has set up the camera (water clip), the result and sCull before this, and
@@ -837,7 +837,6 @@ bool LLPipeline::fsParallelSpotShadowCull(LLCamera& camera, LLCullResult& result
     }
     return true;
 }
-// </FS:Trish>
 
 //-----------------------------------------------------------------------------
 // Main camera and reflection probe face culls (FSPerfParallelMainCull)

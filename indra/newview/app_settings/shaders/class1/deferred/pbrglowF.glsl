@@ -39,6 +39,14 @@ in vec4 vertex_emissive;
 
 in vec2 base_color_texcoord;
 in vec2 emissive_texcoord;
+// <FS:Trish> Weather: glow goes dark under the snow on avatars (fsAvatarWeatherF.glsl)
+#ifdef FS_AVATAR_WEATHER
+uniform int fs_av_slot; // the avatar's slot, LLRenderPass::fsApplyAvatarWeather
+in vec3 fs_av_normal;
+in vec2 fs_av_uv;
+float fs_avatar_weather_glow(vec3 n, vec2 uv, int slot);
+#endif
+// </FS:Trish>
 
 uniform float minimum_alpha; // PBR alphaMode: MASK, See: mAlphaCutoff, setAlphaCutoff()
 
@@ -63,5 +71,10 @@ void main()
     // HUDs are rendered after gamma correction, output in sRGB space
     frag_color.rgb = vec3(0);
     frag_color.a = lum;
+    // <FS:Trish> Weather: as pbropaqueF.glsl, the normal faces the viewer
+#ifdef FS_AVATAR_WEATHER
+    frag_color.a *= fs_avatar_weather_glow(normalize(fs_av_normal) * (gl_FrontFacing ? 1.0 : -1.0), fs_av_uv, fs_av_slot);
+#endif
+    // </FS:Trish>
 }
 

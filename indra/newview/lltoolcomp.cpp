@@ -27,6 +27,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "lltoolcomp.h"
+#include "fsmouselookcursor.h" // <FS:Trish/> FSMouselookAltToggle
 
 #include "llfloaterreg.h"
 #include "llgl.h"
@@ -747,11 +748,16 @@ bool LLToolCompGun::handleHover(S32 x, S32 y, MASK mask)
     if( !gViewerWindow->getLeftMouseDown())
     {
         // let ALT switch from gun to grab
-        if ( mCur == mGun && (mask & MASK_ALT) )
+        // <FS:Trish> FSMouselookAltToggle: or a tap of Alt, until the next tap
+        //if ( mCur == mGun && (mask & MASK_ALT) )
+        const bool fs_free = fs_ml_cursor_free(mask);
+        if ( mCur == mGun && fs_free )
         {
             setCurrentTool( (LLTool*) mGrab );
         }
-        else if ( mCur == mGrab && !(mask & MASK_ALT) )
+        //else if ( mCur == mGrab && !(mask & MASK_ALT) )
+        else if ( mCur == mGrab && !fs_free )
+        // </FS:Trish>
         {
             setCurrentTool( (LLTool*) mGun );
             setMouseCapture(true);
@@ -820,7 +826,8 @@ bool LLToolCompGun::handleRightMouseDown(S32 x, S32 y, MASK mask)
 
     // Returning true will suppress the context menu
     // NaCl - Rightclick-mousewheel zoom
-    if (!(gKeyboard->currentMask(true) & MASK_ALT))
+    //if (!(gKeyboard->currentMask(true) & MASK_ALT))
+    if (!fs_ml_cursor_free(gKeyboard->currentMask(true))) // <FS:Trish/> FSMouselookAltToggle: the free pointer as Alt
     {
         LLVector3 _NACL_MLFovValues = gSavedSettings.getVector3("_NACL_MLFovValues");
         F32 CameraAngle = gSavedSettings.getF32("CameraAngle");
@@ -861,7 +868,10 @@ bool LLToolCompGun::handleMouseUp(S32 x, S32 y, MASK mask)
     {
         gAgent.setControlFlags(AGENT_CONTROL_ML_LBUTTON_UP);
     }
-    setCurrentTool( (LLTool*) mGun );
+    // <FS:Trish> FSMouselookAltToggle: a free pointer stays free after a click
+    //setCurrentTool( (LLTool*) mGun );
+    setCurrentTool(fs_ml_cursor_free(mask) ? (LLTool*) mGrab : (LLTool*) mGun);
+    // </FS:Trish>
     return true;
 }
 
@@ -877,12 +887,14 @@ void LLToolCompGun::onMouseCaptureLost()
 
 void    LLToolCompGun::handleSelect()
 {
+    fs_ml_reset(); // <FS:Trish/> FSMouselookAltToggle: mouselook starts with the pointer captured
     LLToolComposite::handleSelect();
     setMouseCapture(true);
 }
 
 void    LLToolCompGun::handleDeselect()
 {
+    fs_ml_reset(); // <FS:Trish/> FSMouselookAltToggle
     LLToolComposite::handleDeselect();
     setMouseCapture(false);
 }

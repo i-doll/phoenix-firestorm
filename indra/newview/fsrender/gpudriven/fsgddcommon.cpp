@@ -680,6 +680,11 @@ namespace
                     glDeleteSync(done.mFence);
                 }
                 done.mFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                if (!done.mFence)
+                {   // no fence to wait on before this slot is written again: the GPU is made to finish now, once,
+                    // rather than overwrite mapped memory it may still read (never seen; GL errors only)
+                    glFinish();
+                }
             }
             else if (ring_fences_supported())
             {   // made and tested by the GL thread in stream order: recorded, never waited for
@@ -836,6 +841,37 @@ namespace
 //-----------------------------------------------------------------------------
 // FSGDDBuffer
 
+namespace
+{
+    // An own buffer's uses: uploaded from the CPU, read as target is, and copied from (FSRenderGPUOcclusionCulling
+    // copies a pass's inputs)
+    U32 own_usage(GLenum target)
+    {
+        U32 usage = FSGPU::BUFFER_UPLOAD | FSGPU::BUFFER_COPY_DST | FSGPU::BUFFER_COPY_SRC;
+        switch (target)
+        {
+            case GL_SHADER_STORAGE_BUFFER:
+                usage |= FSGPU::BUFFER_STORAGE;
+                break;
+            case GL_DRAW_INDIRECT_BUFFER:
+                usage |= FSGPU::BUFFER_INDIRECT;
+                break;
+            case GL_ARRAY_BUFFER:
+                usage |= FSGPU::BUFFER_VERTEX;
+                break;
+            case GL_ELEMENT_ARRAY_BUFFER:
+                usage |= FSGPU::BUFFER_INDEX;
+                break;
+            case GL_UNIFORM_BUFFER:
+                usage |= FSGPU::BUFFER_UNIFORM;
+                break;
+            default:
+                break;
+        }
+        return usage;
+    }
+}
+
 void FSGDDBuffer::allocate(GLenum target, size_t capacity, const void* data, size_t bytes)
 {
     LL_RECORD_BLOCK_TIME(FTM_FS_GDD_UPLOAD);
@@ -880,27 +916,23 @@ void FSGDDBuffer::allocate(GLenum target, size_t capacity, const void* data, siz
     }
 
     // the own buffer, new storage: what the previous pass's draws read stays theirs
-    if (!mOwn)
-    {
-        glGenBuffers(1, &mOwn);
-    }
-    glBindBuffer(target, mOwn);
     const size_t size = llmax(capacity, (size_t)16);
     // a kept pass's buffers are drawn from again over many frames
     const GLenum usage = mOwnStorage ? GL_DYNAMIC_DRAW : GL_STREAM_DRAW;
-    if (bytes == capacity)
+    if (bytes == size)  // not capacity: under 16 bytes, size is more than data holds
     {
-        glBufferData(target, size, bytes ? data : nullptr, usage);
+        mOwn.allocate(size, own_usage(target), bytes ? data : nullptr, usage);
     }
     else
     {
-        glBufferData(target, size, nullptr, usage);
+        mOwn.allocate(size, own_usage(target), nullptr, usage);
         if (bytes)
         {
-            glBufferSubData(target, 0, (GLsizeiptr)bytes, data);
+            mOwn.upload(0, bytes, data);
         }
     }
-    mName = mOwn;
+    glBindBuffer(target, mOwn.name());
+    mName = mOwn.name();
     mOffset = 0;
     mCapacity = size;
     mMapped = nullptr;
@@ -914,7 +946,7 @@ bool FSGDDBuffer::writeAt(GLenum target, size_t offset, const void* data, size_t
     {
         return false;
     }
-    if (mName != mOwn && !ring_slice_current(mRingFrame, mRingGeneration))
+    if (mName != mOwn.name() && !ring_slice_current(mRingFrame, mRingGeneration))
     {
         return false;
     }
@@ -928,8 +960,12 @@ bool FSGDDBuffer::writeAt(GLenum target, size_t offset, const void* data, size_t
         {
             memcpy(mMapped + offset, data, bytes);
         }
-        else
+        else if (mName == mOwn.name())
         {
+            mOwn.upload(mOffset + offset, bytes, data);
+        }
+        else
+        {   // a ring slice (sub data)
             glBufferSubData(target, (GLintptr)(mOffset + offset), (GLsizeiptr)bytes, data);
         }
     }
@@ -942,9 +978,9 @@ bool FSGDDBuffer::writeAt(GLenum target, size_t offset, const void* data, size_t
 
 void FSGDDBuffer::bindBase(GLenum target, GLuint index) const
 {
-    if (mName == mOwn)
+    if (mName == mOwn.name())
     {
-        glBindBufferBase(target, index, mOwn);
+        glBindBufferBase(target, index, mOwn.name());
     }
     else
     {
@@ -954,11 +990,7 @@ void FSGDDBuffer::bindBase(GLenum target, GLuint index) const
 
 void FSGDDBuffer::release()
 {
-    if (mOwn)
-    {
-        glDeleteBuffers(1, &mOwn);
-    }
-    mOwn = 0;
+    mOwn.release();
     mName = 0;
     mOffset = 0;
     mCapacity = 0;

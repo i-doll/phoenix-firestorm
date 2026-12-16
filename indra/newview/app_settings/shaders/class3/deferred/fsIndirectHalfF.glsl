@@ -89,6 +89,32 @@ uniform vec4 fs_ind_params;     // x: radius (m), y: max radius in full-resoluti
 uniform sampler2D fs_ind_hist;
 uniform int fs_ind_hist_valid;
 uniform int fs_ind_boost_slices;
+// 1 when sceneMap holds last frame's picture of this place: 0 after a teleport, cut or resize, or when the scene map
+// was not refreshed last frame. Without it the bounce takes no colour (the AO and bent normals stay).
+uniform int fs_ind_scene_valid;
+
+// Whether a bounce sample, at ptc in last frame's image and prev_w from last frame's camera, was what that image
+// showed there, by last frame's blended result's view depth: the colour of whatever stood in front of it (a moving
+// avatar, an object now gone) went into this frame's light, where no history check could take it out again. Without
+// a history bound, as before.
+// The view depth last frame's blended result holds nearest to ptc (last frame's UV). Its texel t was taken at full
+// pixel 2t, as fsIndirectTemporalF.glsl's history read places it: a plain UV read picked a texel half a full pixel off.
+float fsIndHistZ(vec2 ptc)
+{
+    vec2 hp = (ptc * fs_ind_full_res - 0.5) * 0.5;
+    ivec2 ht = clamp(ivec2(floor(hp + 0.5)), ivec2(0), textureSize(fs_ind_hist, 0) - 1);
+    return texelFetch(fs_ind_hist, ht, 0).a;
+}
+
+bool fsIndSenderSeen(vec2 ptc, float prev_w)
+{
+    if (fs_ind_hist_valid == 0)
+    {
+        return true;
+    }
+    float hz = fsIndHistZ(ptc);
+    return hz > 0.0 && abs(hz - prev_w) < 0.1 * prev_w + 0.05;
+}
 
 #ifdef FS_IND_AO
 // As the half-resolution GTAO pass takes them (fsGTAOF.glsl)
@@ -368,7 +394,7 @@ void main()
                 vec2 prev_tc = prev.xy / prev.w * 0.5 + 0.5;
                 if (all(greaterThanEqual(prev_tc, vec2(0.0))) && all(lessThanEqual(prev_tc, vec2(1.0))))
                 {
-                    float hist_z = texture(fs_ind_hist, prev_tc).a;
+                    float hist_z = fsIndHistZ(prev_tc);
                     have_history = hist_z > 0.0 && abs(hist_z - prev.w) < 0.1 * prev.w;
                 }
             }
@@ -497,10 +523,10 @@ void main()
                 {
                     vec4 prev = fs_ind_prev_clip * vec4(pos + delta, 1.0);
                     vec2 ptc = prev.w > 0.0 ? prev.xy / prev.w * 0.5 + 0.5 : vec2(-1.0);
-                    if (all(greaterThanEqual(ptc, vec2(0.0))) && all(lessThanEqual(ptc, vec2(1.0))))
+                    if (fs_ind_scene_valid != 0 && all(greaterThanEqual(ptc, vec2(0.0))) && all(lessThanEqual(ptc, vec2(1.0))))
                     {
                         float facing = clamp(dot(getNorm(stc).xyz, -delta / dist), 0.0, 1.0);
-                        if (facing > 0.0)
+                        if (facing > 0.0 && fsIndSenderSeen(ptc, prev.w))
                         {
                             float share = fsIndVBCount(vb_new) * (1.0 / 32.0) * vb_total;
                             float falloff = 1.0 - smoothstep(0.6 * radius, radius, dist);
@@ -540,12 +566,13 @@ void main()
                     // Off the last frame's image (behind its camera, or past its edge, as camera turns
                     // bring in every frame): no light from it. Reading this frame's position in last
                     // frame's image took whatever was there.
-                    if (all(greaterThanEqual(ptc, vec2(0.0))) && all(lessThanEqual(ptc, vec2(1.0))))
+                    if (fs_ind_scene_valid != 0 && all(greaterThanEqual(ptc, vec2(0.0))) && all(lessThanEqual(ptc, vec2(1.0))))
                     {
                         vec3 ldir = -delta / dist;
                         float facing = clamp(dot(getNorm(stc).xyz, ldir), 0.0, 1.0);
-                        // a surface turned away sends nothing this way: no colour fetch for it
-                        if (facing > 0.0)
+                        // a surface turned away sends nothing this way: no colour fetch for it, nor for one that
+                        // something else stood in front of last frame
+                        if (facing > 0.0 && fsIndSenderSeen(ptc, prev.w))
                         {
                             // the share of the arc this sample now hides, and the light its surface
                             // sends back toward the pixel

@@ -106,6 +106,61 @@
       <key>Value</key>
         <real>0.0</real>
     </map>
+    <key>FSHoverGeneralOffsetZ</key>
+    <map>
+      <key>Comment</key>
+      <string>The general hover height: used when neither the outfit worn nor sitting has a hover of its own</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+    </map>
+    <key>FSHoverOutfitOffsets</key>
+    <map>
+      <key>Comment</key>
+      <string>Hover heights remembered per outfit, by outfit folder ID</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>LLSD</string>
+      <key>Value</key>
+      <map />
+    </map>
+    <key>FSHoverSitSeparate</key>
+    <map>
+      <key>Comment</key>
+      <string>Use a separate hover height while sitting (FSHoverSitOffsetZ)</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
+    <key>FSHoverSitOffsetZ</key>
+    <map>
+      <key>Comment</key>
+      <string>The hover height while sitting, when FSHoverSitSeparate is on</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+    </map>
+    <key>FSHoverMigrated</key>
+    <map>
+      <key>Comment</key>
+      <string>The hover height in use before per outfit and sitting hovers has been taken as the general hover</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
     <key>AvatarHoverOffsetStepSize</key>
     <map>
       <key>Comment</key>

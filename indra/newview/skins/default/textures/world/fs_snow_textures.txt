@@ -1,0 +1,18 @@
+Weather: lying snow detail textures (pipeline.cpp fs_bind_rain_ground, softenLightF.glsl fs_apply_snow)
+
+Source: ambientCG "Snow 007 A", https://ambientcg.com/view?id=Snow007A (1K-JPG download)
+Licence: CC0 1.0 Universal (public domain dedication), https://creativecommons.org/publicdomain/zero/1.0/
+
+Packing (Python + Pillow, each map resized from 1024x1024 to 512x512 with Lanczos, saved as 8 bit PNG):
+  fs_snow_color_rough.png    RGB: Snow007A_1K-JPG_Color.jpg (sRGB), the blue tint taken out: each texel set to its own
+                                  luminance (Pillow "L"), then a faint blue only in cavities from the height map
+                                  (R x (1 - 0.02 (1 - t)), G x (1 - 0.01 (1 - t)), t = height from its 2nd to 98th
+                                  percentile, 0 to 1)
+                             A:   Snow007A_1K-JPG_Roughness.jpg (perceptual roughness)
+  fs_snow_normal_height.png  RGB: Snow007A_1K-JPG_NormalGL.jpg (tangent space, OpenGL convention: +y up), its mean
+                                  x, y tilt subtracted and renormalized (about 0 for this map)
+                             A:   Snow007A_1K-JPG_Displacement.jpg (height, 1 high)
+
+Albedo: softenLightF.glsl FS_SNOW_ALBEDO (0.972) scales the colour so its 99th percentile luminance is 0.83 linear.
+The tile size (FS_SNOW_TILE 1.5 m) is not from the source, which states no real size.
+fsDeepSnowF.glsl FS_DEEP_SNOW_BASE / _SRGB / _ROUGH hold this PNG's mean colour and roughness: update them with it.

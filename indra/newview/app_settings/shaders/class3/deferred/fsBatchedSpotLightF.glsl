@@ -84,6 +84,13 @@ void fsPbrPunctualSphere(vec3 diffuseColor, vec3 specularColor, float perceptual
 #endif
 
 GBufferInfo getGBuffer(vec2 screenpos);
+vec4 getNormRaw(vec2 screenpos); // the frustum discard
+// <FS:Trish> Weather: the rain's wetness and puddles and the lying snow or sand, from the weather pass's layer
+// (fsWeatherLayerF.glsl, fssnowpass.cpp), applied to the G-buffer read: the surface as the sun pass lights it
+#ifdef FS_WEATHER
+void fs_weather_gbuffer(inout GBufferInfo gb, vec2 tc);
+#endif
+// </FS:Trish>
 // Avatar skin lighting (fsSkinUtil.glsl)
 #ifdef FS_SKIN_LIGHTING
 float fsSkinWeightGB(GBufferInfo gb, vec2 tc);
@@ -247,18 +254,30 @@ void main()
 
     // No shadow slot: spotLightF's shadow is 1 (proj_shadow_idx -1), the factor is left out below.
 
-    GBufferInfo gb = getGBuffer(tc);
-#ifdef FS_SKIN_LIGHTING
-    float fs_skin = fsSkinWeightGB(gb, tc); // how much of this pixel is avatar skin, 0 elsewhere
-#endif
-
-    vec3 n = gb.normal;
-
     float dist_atten = calcLegacyDistanceAttenuation(dist, fs_falloff);
     if (dist_atten <= 0.0)
     {
         discard;
     }
+
+    // A PBR pixel outside the projector's frustum gets nothing from this light (every PBR term below is inside that
+    // test), yet read the whole G-buffer and the weather's layer first: discard it on the normal texel's flag alone.
+    // The weather can turn a legacy pixel PBR, never the reverse, so a pixel PBR here is PBR below too.
+    if (!(proj_tc.x > 0.0 && proj_tc.x < 1.0 && proj_tc.y > 0.0 && proj_tc.y < 1.0)
+        && GET_GBUFFER_FLAG(getNormRaw(tc).w, GBUFFER_FLAG_HAS_PBR))
+    {
+        discard;
+    }
+
+    GBufferInfo gb = getGBuffer(tc);
+#ifdef FS_WEATHER
+    fs_weather_gbuffer(gb, tc); // Weather: the wet, puddled or covered surface
+#endif
+#ifdef FS_SKIN_LIGHTING
+    float fs_skin = fsSkinWeightGB(gb, tc); // how much of this pixel is avatar skin, 0 elsewhere
+#endif
+
+    vec3 n = gb.normal;
 
     lv = fs_proj_origin-pos.xyz;
     vec3 v = -normalize(pos);

@@ -34,6 +34,7 @@
 #include "fsfavoritecontacts.h"
 #include "fsfavoritegroups.h"
 #include "fsfloaterimcontainer.h"
+#include "fsfriendslastseen.h"
 #include "fsscrolllistctrl.h"
 #include "llagent.h"
 #include "llavataractions.h"
@@ -196,6 +197,7 @@ bool FSFloaterContacts::postBuild()
     gSavedSettings.getControl("FSFriendListColumnShowDisplayName")->getSignal()->connect(boost::bind(&FSFloaterContacts::onColumnDisplayModeChanged, this, "FSFriendListColumnShowDisplayName"));
     gSavedSettings.getControl("FSFriendListColumnShowFullName")->getSignal()->connect(boost::bind(&FSFloaterContacts::onColumnDisplayModeChanged, this, "FSFriendListColumnShowFullName"));
     gSavedSettings.getControl("FSFriendListColumnShowPermissions")->getSignal()->connect(boost::bind(&FSFloaterContacts::onColumnDisplayModeChanged, this, std::string()));
+    gSavedSettings.getControl("FSFriendListColumnShowLastSeen")->getSignal()->connect(boost::bind(&FSFloaterContacts::onColumnDisplayModeChanged, this, std::string()));
     gSavedSettings.getControl("FSContactSetsColorizeFriends")->getSignal()->connect(boost::bind(&FSFloaterContacts::onDisplayNameChanged, this));
     onColumnDisplayModeChanged();
 
@@ -292,6 +294,7 @@ void FSFloaterContacts::onOpen(const LLSD& key)
     }
 
     openTab(key.asString());
+    refreshLastSeen();
 
     LLFloater::onOpen(key);
 }
@@ -700,6 +703,14 @@ void FSFloaterContacts::addFriend(const LLUUID& agent_id)
     friend_column["font"]["name"]       = mFriendListFontName;
     friend_column["font"]["style"]      = "NORMAL";
 
+    const bool show_last_seen           = !gRlvHandler.hasBehaviour(RLV_BHVR_SHOWCONTACTS);
+    LLSD& last_seen_column              = element["columns"][LIST_LAST_SEEN];
+    last_seen_column["column"]          = "last_seen";
+    last_seen_column["value"]           = show_last_seen ? FSFriendsLastSeen::instance().getLastSeenText(agent_id) : "";
+    last_seen_column["tool_tip"]        = show_last_seen ? FSFriendsLastSeen::instance().getLastSeenToolTip(agent_id) : "";
+    last_seen_column["font"]["name"]    = mFriendListFontName;
+    last_seen_column["font"]["style"]   = "NORMAL";
+
     LLSD& online_status_column          = element["columns"][LIST_ONLINE_STATUS];
     online_status_column["column"]      = "icon_online_status";
     online_status_column["type"]        = "icon";
@@ -773,6 +784,15 @@ S32 FSFloaterContacts::compareFriendItems(S32 col_idx, const LLScrollListItem* a
         }
     }
 
+    if (col_idx == LIST_LAST_SEEN)
+    {
+        // by time, not by its text: online now is the most recent, never seen the oldest
+        const FSFriendsLastSeen& last_seen = FSFriendsLastSeen::instance();
+        const time_t seen_a = last_seen.getLastSeen(a->getUUID());
+        const time_t seen_b = last_seen.getLastSeen(b->getUUID());
+        return seen_a < seen_b ? -1 : (seen_a > seen_b ? 1 : 0);
+    }
+
     const LLScrollListCell* cell_a = a->getColumn(col_idx);
     const LLScrollListCell* cell_b = b->getColumn(col_idx);
     if (!cell_a || !cell_b)
@@ -780,6 +800,25 @@ S32 FSFloaterContacts::compareFriendItems(S32 col_idx, const LLScrollListItem* a
         return 0;
     }
     return LLStringUtil::compareDict(cell_a->getValue().asString(), cell_b->getValue().asString());
+}
+
+void FSFloaterContacts::refreshLastSeen()
+{
+    // the relative times ("12 min ago") go stale while the list is closed
+    const bool show_last_seen = !gRlvHandler.hasBehaviour(RLV_BHVR_SHOWCONTACTS);
+    const FSFriendsLastSeen& last_seen = FSFriendsLastSeen::instance();
+    for (LLScrollListItem* item : mFriendsList->getAllData())
+    {
+        if (item->getUUID().isNull())
+        {
+            continue;   // the pinned separator
+        }
+        if (LLScrollListCell* cell = item->getColumn(LIST_LAST_SEEN))
+        {
+            cell->setValue(show_last_seen ? last_seen.getLastSeenText(item->getUUID()) : "");
+            cell->setToolTip(show_last_seen ? last_seen.getLastSeenToolTip(item->getUUID()) : "");
+        }
+    }
 }
 
 void FSFloaterContacts::onFavoriteContactsChanged()
@@ -896,6 +935,9 @@ void FSFloaterContacts::updateFriendItem(const LLUUID& agent_id, const LLRelatio
     itemp->getColumn(LIST_FRIEND_USER_NAME)->setValue(av_name.getUserNameForDisplay());
     itemp->getColumn(LIST_FRIEND_DISPLAY_NAME)->setValue(av_name.getDisplayName());
     itemp->getColumn(LIST_FRIEND_NAME)->setValue(getFullName(av_name));
+    LLScrollListCell* last_seen_cell = itemp->getColumn(LIST_LAST_SEEN);
+    last_seen_cell->setValue(show_online ? FSFriendsLastSeen::instance().getLastSeenText(agent_id) : "");
+    last_seen_cell->setToolTip(show_online ? FSFriendsLastSeen::instance().getLastSeenToolTip(agent_id) : "");
     updateFriendItemColor(itemp, agent_id);
 
     // render name of online friends in bold text
@@ -1355,6 +1397,26 @@ void FSFloaterContacts::onColumnDisplayModeChanged(const std::string& settings_n
             if (gSavedSettings.getBOOL("FSFriendListColumnShowFullName"))
             {
                 params.width.dynamic_width.set(true, true);
+            }
+            else
+            {
+                params.width.pixel_width.set(-1, true);
+            }
+            mFriendsList->addColumn(params);
+        }
+        else if (p.name.getValue() == "last_seen")
+        {
+            LLScrollListColumn::Params params;
+            params.header = p.header;
+            params.name = p.name;
+            params.halign = p.halign;
+            params.sort_direction = p.sort_direction;
+            params.sort_column = p.sort_column;
+            params.tool_tip = p.tool_tip;
+
+            if (gSavedSettings.getBOOL("FSFriendListColumnShowLastSeen"))
+            {
+                params.width = p.width;
             }
             else
             {

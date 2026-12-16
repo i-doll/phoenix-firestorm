@@ -1,0 +1,941 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- <FS:Trish> Weather -->
+<floater
+ name="fs_weather"
+ title="Weather"
+ can_resize="false"
+ height="476"
+ width="340"
+ layout="topleft"
+ save_rect="true"
+ single_instance="true">
+    <check_box
+     name="enabled_check"
+     label="Show weather"
+     control_name="FSWeatherEnabled"
+     tool_tip="Turns your local weather on or off: rain, snow, dust, sleet, hail, drizzle or fog. Only you see it. Every other option here can be set while it is off."
+     font="SansSerifBold"
+     layout="topleft"
+     follows="left|top"
+     left="10"
+     top="8"
+     height="16"
+     width="200" />
+    <text
+     name="weather_sim_text"
+     font="SansSerifSmall"
+     layout="topleft"
+     follows="left|top|right"
+     left="10"
+     top="30"
+     height="16"
+     width="245"
+     visible="false">
+        An RLV script set the weather
+    </text>
+    <button
+     name="weather_sim_clear_btn"
+     label="Clear"
+     tool_tip="An RLV script set the weather you see. Clear gives you back your own weather settings. While the script holds the weather it cannot be cleared here."
+     font="SansSerifSmall"
+     layout="topleft"
+     follows="left|top"
+     left_pad="5"
+     top_delta="0"
+     height="16"
+     width="70"
+     visible="false" />
+    <tab_container
+     name="weather_tabs"
+     follows="all"
+     halign="center"
+     layout="topleft"
+     left="5"
+     top="50"
+     height="420"
+     width="330"
+     tab_min_width="70"
+     tab_position="top">
+        <!-- Weather: what falls, thunder, wind and sound -->
+        <panel
+         name="weather_main_tab"
+         label="Weather"
+         follows="all"
+         layout="topleft"
+         left="0"
+         top="0"
+         height="400"
+         width="330">
+            <text
+             name="weather_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top="8"
+             height="16"
+             width="300">
+                Weather
+            </text>
+            <radio_group
+             name="precipitation_radio"
+             control_name="FSWeatherPrecipitation"
+             tool_tip="What falls. Only you see it."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="40"
+             width="300">
+                <radio_item
+                 name="rain_item"
+                 label="Rain"
+                 value="0"
+                 tool_tip="Rain: the ground gets wet, puddles form, drops splash and make rings on water. Can come with thunder. Only you see it."
+                 layout="topleft"
+                 left="0"
+                 top="2"
+                 height="16"
+                 width="90" />
+                <radio_item
+                 name="snow_item"
+                 label="Snow"
+                 value="1"
+                 tool_tip="Snow: flakes drift with the wind and lie on the ground, deep around your avatar if Deep snow is on. Only you see it."
+                 layout="topleft"
+                 left_delta="100"
+                 top_delta="0"
+                 height="16"
+                 width="90" />
+                <radio_item
+                 name="dust_item"
+                 label="Dust"
+                 value="2"
+                 tool_tip="A sandstorm: a brown haze that thickens with the wind, dust blowing past, and sand that builds up on the ground and on avatars while it blows. No wet ground or puddles. Can come with thunder. Only you see it."
+                 layout="topleft"
+                 left_delta="100"
+                 top_delta="0"
+                 height="16"
+                 width="90" />
+                <radio_item
+                 name="drizzle_item"
+                 label="Drizzle"
+                 value="5"
+                 tool_tip="Fine light rain: many small faint drops. The ground gets wet slowly, puddles stay small and the rain sounds quieter. Only you see it."
+                 layout="topleft"
+                 left="0"
+                 top="22"
+                 height="16"
+                 width="90" />
+                <radio_item
+                 name="sleet_item"
+                 label="Sleet"
+                 value="3"
+                 tool_tip="Rain mixed with wet snowflakes. The ground gets wet, and a thin slushy cover lies for a while and melts quickly once it stops. Only you see it."
+                 layout="topleft"
+                 left_delta="100"
+                 top_delta="0"
+                 height="16"
+                 width="90" />
+                <radio_item
+                 name="hail_item"
+                 label="Hail"
+                 value="4"
+                 tool_tip="Small white ice pellets falling fast and bouncing where they land, leaving a thin white cover that soon melts. Can come with thunder. Only you see it."
+                 layout="topleft"
+                 left_delta="100"
+                 top_delta="0"
+                 height="16"
+                 width="90" />
+            </radio_group>
+            <slider
+             name="amount_slider"
+             control_name="FSWeatherAmount"
+             label="Amount"
+             label_width="80"
+             tool_tip="How heavy the weather is, from nothing falling to a downpour, blizzard or sandstorm. Heavier draws more drops or flakes. Set it to 0 for fog alone."
+             min_val="0"
+             max_val="1"
+             increment="0.01"
+             show_text="false"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+            <slider
+             name="fog_slider"
+             control_name="FSWeatherFog"
+             label="Fog"
+             label_width="80"
+             tool_tip="Fog, from none to thick, with any weather or on its own. It lies thick near the ground, thins higher up and drifts with the wind. Costs almost nothing."
+             min_val="0"
+             max_val="1"
+             increment="0.01"
+             show_text="false"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+            <check_box
+             name="thunder_check"
+             label="Thunder and lightning"
+             control_name="FSWeatherThunder"
+             tool_tip="Lightning flashes and thunder in heavy rain, heavy hail or a heavy sandstorm. Not in snow, sleet or drizzle."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="280" />
+            <slider
+             name="strikes_slider"
+             control_name="FSWeatherThunderStrikes"
+             label="Strikes"
+             label_width="60"
+             tool_tip="How often lightning strikes, from seldom to often. Needs Thunder and lightning."
+             min_val="0"
+             max_val="1"
+             increment="0.01"
+             show_text="false"
+             layout="topleft"
+             follows="left|top|right"
+             left="30"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="thunder_shake_check"
+             label="Close strikes shake the view"
+             control_name="FSWeatherThunderShake"
+             tool_tip="A lightning strike close by gives the view a short, gentle shake when its thunder arrives: the closer, the stronger. Far thunder does not. Milder in mouselook; never in snapshots or while RLV limits the camera. Needs Thunder and lightning."
+             layout="topleft"
+             follows="left|top"
+             left="30"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <text
+             name="wind_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="12"
+             height="16"
+             width="300">
+                Wind
+            </text>
+            <slider
+             name="wind_min_slider"
+             control_name="FSWeatherWindMin"
+             label="Lull"
+             label_width="80"
+             tool_tip="The weakest the wind gets between gusts. It blows the rain, snow, dust and fog sideways."
+             min_val="0"
+             max_val="1"
+             increment="0.01"
+             show_text="false"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="300" />
+            <slider
+             name="wind_max_slider"
+             control_name="FSWeatherWindMax"
+             label="Gust"
+             label_width="80"
+             tool_tip="The strongest the wind gets in a gust."
+             min_val="0"
+             max_val="1"
+             increment="0.01"
+             show_text="false"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+            <check_box
+             name="follow_region_check"
+             label="Follow the region's wind direction"
+             control_name="FSWeatherWindFollowRegion"
+             tool_tip="The weather blows the way the wind of the region you are in blows. Off: it blows from the direction set below."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="280" />
+            <slider
+             name="wind_from_slider"
+             control_name="FSWeatherWindFrom"
+             label="Blows from"
+             label_width="80"
+             tool_tip="Compass direction the wind blows from, in degrees: 0 is north, 90 is east, 180 is south, 270 is west. Only while not following the region's wind."
+             min_val="0"
+             max_val="359"
+             increment="1"
+             decimal_digits="0"
+             show_text="true"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+            <text
+             name="sound_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="12"
+             height="16"
+             width="300">
+                Sound
+            </text>
+            <check_box
+             name="sound_check"
+             label="Weather sound"
+             control_name="FSWeatherSound"
+             tool_tip="Hear the weather: rain, a soft hush while snow falls, footsteps in snow and puddles, and thunder in a storm. Plays on the Ambient volume."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+        </panel>
+        <!-- Ground: wet ground and puddles, lying snow, and the buttons that set them at once -->
+        <panel
+         name="weather_ground_tab"
+         label="Ground"
+         follows="all"
+         layout="topleft"
+         left="0"
+         top="0"
+         height="400"
+         width="330">
+            <text
+             name="wet_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top="8"
+             height="16"
+             width="300">
+                Wet ground and water
+            </text>
+            <check_box
+             name="wet_ground_check"
+             label="Wet ground"
+             control_name="FSWeatherWetGround"
+             tool_tip="In rain, drizzle and sleet, surfaces out in the open darken and shine, and dry again after."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="puddles_check"
+             label="Puddles"
+             control_name="FSWeatherPuddles"
+             tool_tip="Long rain leaves puddles on the ground that dry slowly after. Needs Wet ground."
+             layout="topleft"
+             follows="left|top"
+             left="30"
+             top_pad="4"
+             height="16"
+             width="260" />
+            <check_box
+             name="puddle_trails_check"
+             label="Puddles ripple where you walk"
+             control_name="FSWeatherPuddleTrails"
+             tool_tip="Puddles ripple and are pushed aside where avatars step and things move through them. Needs Puddles."
+             layout="topleft"
+             follows="left|top"
+             left="50"
+             top_pad="4"
+             height="16"
+             width="240" />
+            <!-- Ice on puddles: ideas from i-doll's weather work (https://github.com/i-doll/phoenix-firestorm, feat/weather) -->
+            <check_box
+             name="puddle_ice_check"
+             label="Puddles freeze in the cold"
+             control_name="FSWeatherPuddleIce"
+             tool_tip="While snow, sleet or hail falls or snow lies, puddles slowly freeze over into smooth, shiny ice with faint cracks, from the edges in. Rain thaws them quickly; once the snow has gone they thaw slowly. Needs Puddles."
+             layout="topleft"
+             follows="left|top"
+             left="50"
+             top_pad="4"
+             height="16"
+             width="240" />
+            <check_box
+             name="rain_rings_check"
+             label="Rain rings on water"
+             control_name="FSWeatherRainRings"
+             tool_tip="Rain, drizzle and sleet make expanding rings on water. Turning it on or off while water ripples are off reloads the shaders once."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="splashes_check"
+             label="Splashes"
+             control_name="FSWeatherSplashes"
+             tool_tip="Raindrops splash where they hit the ground, and hailstones bounce."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <button
+             name="fill_puddles_btn"
+             label="Fill puddles"
+             tool_tip="Soaks the ground and fills the puddles at once; they dry as after rain. Needs the weather showing and Wet ground."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="22"
+             width="120" />
+            <button
+             name="clear_puddles_btn"
+             label="Clear puddles"
+             tool_tip="Dries the ground and empties the puddles at once. Needs the weather showing and Wet ground."
+             layout="topleft"
+             follows="left|top"
+             left_pad="10"
+             top_delta="0"
+             height="22"
+             width="120" />
+            <text
+             name="lying_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="14"
+             height="16"
+             width="300">
+                Snow and sand on the ground
+            </text>
+            <check_box
+             name="lying_snow_check"
+             label="Lying snow"
+             control_name="FSWeatherLyingSnow"
+             tool_tip="Snow builds up on ground out in the open while it snows, and melts after, leaving the ground wet. Sleet and hail leave a thin cover that melts quickly. In a sandstorm, sand builds up the same way, slower, and blows away after."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="snow_trails_check"
+             label="Footprints"
+             control_name="FSWeatherSnowTrails"
+             tool_tip="Avatars leave footprints and trails in the lying snow or sand. Needs Lying snow."
+             layout="topleft"
+             follows="left|top"
+             left="30"
+             top_pad="4"
+             height="16"
+             width="260" />
+            <slider
+             name="snow_trail_range_slider"
+             control_name="FSWeatherSnowTrailRange"
+             enabled_control="FSWeatherSnowTrails"
+             label="Range"
+             label_width="80"
+             tool_tip="How far from the camera, in metres, footprints and tracks show. Within 15 m they keep their full detail; further out they are softer, so trails stay visible across a field. Set it to match the deep snow's range to see trails as far as the deep snow goes. 15 is the lightest. Needs Footprints."
+             min_val="15"
+             max_val="128"
+             increment="1"
+             decimal_digits="0"
+             show_text="true"
+             text_width="24"
+             layout="topleft"
+             follows="left|top|right"
+             left="50"
+             top_pad="6"
+             height="16"
+             width="260" />
+            <check_box
+             name="deep_snow_check"
+             label="Deep snow"
+             control_name="FSWeatherDeepSnow"
+             tool_tip="Snow has real depth around your avatar, so feet sink into it. Snow only: lying sand stays flat. Needs Lying snow and HDR rendering. Costs more on the graphics card than the flat cover."
+             layout="topleft"
+             follows="left|top"
+             left="30"
+             top_pad="4"
+             height="16"
+             width="260" />
+            <slider
+             name="deep_snow_range_slider"
+             control_name="FSWeatherDeepSnowRange"
+             label="Range"
+             label_width="80"
+             tool_tip="How far from the camera, in metres, the deep snow reaches. Up to 35 m it spreads its finest detail (shorter is finer close up); past that the detail near you stays and the snow goes on in coarser steps out to this distance. Past about 40 m it needs Weather reach on the ground (Preferences, Experimental) to be at least as far. Footprints reach as far as their own Range. Needs Deep snow."
+             min_val="5"
+             max_val="200"
+             increment="1"
+             decimal_digits="0"
+             show_text="true"
+             text_width="24"
+             layout="topleft"
+             follows="left|top|right"
+             left="50"
+             top_pad="6"
+             height="16"
+             width="260" />
+            <check_box
+             name="deep_snow_carve_check"
+             label="Carve footprints"
+             control_name="FSWeatherDeepSnowCarve"
+             tool_tip="Footprints and tracks within about 10 m of the camera are cut into the deep snow sharply, pixel by pixel, with clean walls and floors. Works at high weather quality only. Needs Deep snow and Footprints. Costs a little more on the graphics card near prints."
+             layout="topleft"
+             follows="left|top"
+             left="50"
+             top_pad="4"
+             height="16"
+             width="240" />
+            <button
+             name="fill_snow_btn"
+             label="Fill snow"
+             tool_tip="Fills the lying cover at once with what falls: snow, or sand in a sandstorm. The lee of buildings stays bare and footprints stay. Needs the weather showing and Lying snow."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="22"
+             width="120" />
+            <button
+             name="clear_snow_btn"
+             label="Clear snow"
+             tool_tip="Takes away the lying snow or sand, deep snow and footprints at once; whatever falls then builds a fresh cover. Needs the weather showing and Lying snow."
+             layout="topleft"
+             follows="left|top"
+             left_pad="10"
+             top_delta="0"
+             height="22"
+             width="120" />
+        </panel>
+        <!-- Effects: on avatars, and the sky, mist, flexible prims and lens -->
+        <panel
+         name="weather_effects_tab"
+         label="Effects"
+         follows="all"
+         layout="topleft"
+         left="0"
+         top="0"
+         height="400"
+         width="330">
+            <text
+             name="avatars_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top="8"
+             height="16"
+             width="300">
+                Avatars
+            </text>
+            <check_box
+             name="weather_on_avatars_check"
+             label="Weather on avatars"
+             control_name="FSWeatherOnAvatars"
+             tool_tip="Avatars out in the weather gather snow, or dust in a sandstorm, and get wet in rain, drizzle, sleet and hail. It melts, blows off and dries under cover."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="breath_check"
+             label="Breath in the cold"
+             control_name="FSWeatherBreath"
+             tool_tip="In snow, sleet and hail, avatars near you breathe out small puffs of vapour that drift with the wind and fade."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <text
+             name="effects_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="12"
+             height="16"
+             width="300">
+                Effects
+            </text>
+            <check_box
+             name="rainbow_check"
+             label="Rainbow"
+             control_name="FSWeatherRainbow"
+             tool_tip="A faint rainbow opposite the sun while it is low, in light rain or drizzle or for a minute after rain stops, when you are not under a roof."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="mist_after_rain_check"
+             label="Mist after rain"
+             control_name="FSWeatherMistAfterRain"
+             tool_tip="After rain stops, a light mist rises from the wet ground and fades as it dries. Adds to the Fog setting."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="storm_wind_check"
+             label="Storm wind moves flexible prims"
+             control_name="FSWeatherStormWind"
+             tool_tip="Flexible prims such as hair, flags, cloth and many plants are blown by the weather's wind too, so they whip about in a storm and sway in a breeze."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <check_box
+             name="lens_drops_check"
+             label="Lens effects"
+             control_name="FSWeatherLensDrops"
+             tool_tip="EXPERIMENTAL. The camera lens reacts to the weather when the camera is out in it. Rain leaves uneven drops that slide down with short wet trails, a wet sheen and a few streaks; snow frosts the edges of the screen; a sandstorm leaves a dusty film and specks. It all clears under cover or after the weather stops. One full screen pass while anything is on the lens. Not in snapshots."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="280" />
+            <!-- Tint, fall speed, flutter, northern lights and debris: ideas from i-doll's weather work (https://github.com/i-doll/phoenix-firestorm, feat/weather) -->
+            <text
+             name="look_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="12"
+             height="16"
+             width="300">
+                Look and sky
+            </text>
+            <text
+             name="tint_label"
+             tool_tip="EXPERIMENTAL. A colour laid over whatever falls, like an environment's tint: drops, flakes and splashes take it, the lying snow or sand a gentler version and puddles a faint film. White, or a strength of 0, changes nothing."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="130">
+                Tint of what falls
+            </text>
+            <color_swatch
+             name="tint_swatch"
+             control_name="FSWeatherTint"
+             tool_tip="EXPERIMENTAL. A colour laid over whatever falls, like an environment's tint: drops, flakes and splashes take it, the lying snow or sand a gentler version and puddles a faint film. White, or a strength of 0, changes nothing."
+             border.border_thickness="0"
+             can_apply_immediately="true"
+             label_height="0"
+             layout="topleft"
+             follows="left|top"
+             left_pad="0"
+             top_delta="-2"
+             height="20"
+             width="44" />
+            <slider
+             name="tint_strength_slider"
+             control_name="FSWeatherTintStrength"
+             label="Tint strength"
+             label_width="130"
+             tool_tip="How strongly the tint colours what falls, the lying cover and the puddles. 0 changes nothing."
+             min_val="0"
+             max_val="1"
+             increment="0.05"
+             decimal_digits="2"
+             show_text="true"
+             text_width="32"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="4"
+             height="16"
+             width="300" />
+            <slider
+             name="fall_speed_slider"
+             control_name="FSWeatherFallSpeed"
+             label="Fall speed"
+             label_width="130"
+             tool_tip="EXPERIMENTAL. How fast rain, snow and the other kinds fall, times their natural speed: slow drifting flakes below 1, a driving downpour above. 1 is as before."
+             min_val="0.25"
+             max_val="4"
+             increment="0.05"
+             decimal_digits="2"
+             show_text="true"
+             text_width="32"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+            <slider
+             name="flutter_slider"
+             control_name="FSWeatherFlutter"
+             label="Flutter"
+             label_width="130"
+             tool_tip="EXPERIMENTAL. A side to side flutter added to every drop or flake as it falls, like ash or falling leaves. 0 is as before."
+             min_val="0"
+             max_val="1"
+             increment="0.05"
+             decimal_digits="2"
+             show_text="true"
+             text_width="32"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+            <text
+             name="northern_lights_label"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="130">
+                Northern lights
+            </text>
+            <combo_box
+             name="northern_lights_combo"
+             control_name="FSWeatherNorthernLights"
+             tool_tip="EXPERIMENTAL. Soft curtains of green and violet light drifting slowly over the northern sky at night, behind the clouds. When the sky is clear: they fade out under cloud, with anything falling and in fog. Every night: whatever the weather."
+             layout="topleft"
+             follows="left|top"
+             left_pad="0"
+             top_delta="-4"
+             height="22"
+             width="150">
+                <combo_box.item
+                 label="Off"
+                 name="off"
+                 value="0" />
+                <combo_box.item
+                 label="When the sky is clear"
+                 name="clear"
+                 value="1" />
+                <combo_box.item
+                 label="Every night"
+                 name="always"
+                 value="2" />
+            </combo_box>
+            <slider
+             name="northern_lights_strength_slider"
+             control_name="FSWeatherNorthernLightsStrength"
+             label="Brightness"
+             label_width="130"
+             tool_tip="How bright the northern lights are, 1 is the default."
+             min_val="0"
+             max_val="2"
+             increment="0.05"
+             decimal_digits="2"
+             show_text="true"
+             text_width="32"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="300" />
+            <check_box
+             name="debris_check"
+             label="Leaves and tumbleweeds"
+             control_name="FSWeatherDebris"
+             tool_tip="EXPERIMENTAL. Autumn leaves fall and blow around you, tumbling as they go, land on the ground or on roofs (never under them), lie a few seconds and fade. In a strong wind, a dust storm especially, a few tumbleweeds roll and bounce along the ground."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="280" />
+            <slider
+             name="debris_amount_slider"
+             control_name="FSWeatherDebrisAmount"
+             label="Leaves amount"
+             label_width="130"
+             tool_tip="How many leaves fall, from none to 512; fewer in a calm. 0 also hides the tumbleweeds."
+             min_val="0"
+             max_val="1"
+             increment="0.05"
+             decimal_digits="2"
+             show_text="true"
+             text_width="32"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="6"
+             height="16"
+             width="300" />
+        </panel>
+        <!-- Advanced: how much is drawn, the snowflakes, and keeping the shaders loaded -->
+        <panel
+         name="weather_advanced_tab"
+         label="Advanced"
+         follows="all"
+         layout="topleft"
+         left="0"
+         top="0"
+         height="400"
+         width="330">
+            <text
+             name="advanced_heading"
+             font="SansSerifBold"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top="8"
+             height="16"
+             width="300">
+                Detail and speed
+            </text>
+            <text
+             name="quality_label"
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="90">
+                Quality
+            </text>
+            <combo_box
+             name="quality_combo"
+             control_name="FSWeatherQuality"
+             tool_tip="How many drops, flakes or dust motes are drawn. Lower is faster on the graphics card."
+             layout="topleft"
+             follows="left|top"
+             left_pad="0"
+             top_delta="-4"
+             height="22"
+             width="120">
+                <combo_box.item
+                 label="Low"
+                 name="low"
+                 value="0" />
+                <combo_box.item
+                 label="Medium"
+                 name="medium"
+                 value="1" />
+                <combo_box.item
+                 label="High"
+                 name="high"
+                 value="2" />
+            </combo_box>
+            <slider
+             name="flake_size_slider"
+             control_name="FSWeatherFlakeSize"
+             label="Flake size"
+             label_width="90"
+             tool_tip="How big the snowflakes are, times the default. Snow only."
+             min_val="0.5"
+             max_val="3"
+             increment="0.1"
+             decimal_digits="1"
+             show_text="true"
+             text_width="24"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="10"
+             height="16"
+             width="288" />
+            <text
+             name="flake_size_slider_times"
+             layout="topleft"
+             follows="top|right"
+             left_pad="0"
+             top_delta="0"
+             height="16"
+             width="12">
+                ×
+            </text>
+            <slider
+             name="snow_density_slider"
+             control_name="FSWeatherSnowDensity"
+             label="Snow density"
+             label_width="90"
+             tool_tip="How many snowflakes fall, times the default. More costs more on the graphics card. Snow only."
+             min_val="0.5"
+             max_val="3"
+             increment="0.1"
+             decimal_digits="1"
+             show_text="true"
+             text_width="24"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="8"
+             height="16"
+             width="288" />
+            <text
+             name="snow_density_slider_times"
+             layout="topleft"
+             follows="top|right"
+             left_pad="0"
+             top_delta="0"
+             height="16"
+             width="12">
+                ×
+            </text>
+            <check_box
+             name="weather_keep_ready_check"
+             label="Keep weather ready while off"
+             control_name="FSWeatherKeepReady"
+             tool_tip="Keeps the weather shaders loaded while the weather is off, so turning it on, or an RLV script setting it, is instant instead of a short pause while the shaders reload. Costs a little GPU time while the weather is off."
+             layout="topleft"
+             follows="left|top"
+             left="10"
+             top_pad="10"
+             height="16"
+             width="280" />
+            <text
+             name="note"
+             font="SansSerifSmall"
+             layout="topleft"
+             follows="left|top|right"
+             left="10"
+             top_pad="16"
+             height="60"
+             width="300"
+             word_wrap="true">
+                This weather is local: only you see it. It needs Advanced Lighting (deferred rendering) turned on in Graphics preferences. The same settings are also in Preferences &gt; Experimental &gt; Effects &gt; Sky and fog.
+            </text>
+        </panel>
+    </tab_container>
+</floater>
+<!-- </FS:Trish> -->

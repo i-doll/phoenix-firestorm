@@ -194,11 +194,13 @@ public:
 
     // update mReflectionProbe based on isReflectionProbe()
     void updateReflectionProbePtr();
+    void fsUpdateReflectionProbePtr(); // <FS:Trish/> LL #1173: updateReflectionProbePtr's registration (fsvovolume.cpp)
 
     /*virtual*/ U32     processUpdateMessage(LLMessageSystem *mesgsys,
                                             void **user_data,
                                             U32 block_num, const EObjectUpdateType update_type,
                                             LLDataPacker *dp) override;
+    S32 fsUnpackTerseTE(LLMessageSystem* mesgsys, U32 block_num, S32 texture_length, EObjectUpdateType update_type); // <FS:Trish/> a terse update's TE data (fsvovolume.cpp)
 
     /*virtual*/ void    setSelected(bool sel) override;
     /*virtual*/ bool    setDrawableParent(LLDrawable* parentp) override;
@@ -467,6 +469,13 @@ public:
     // computes for a rigged mesh, and that level itself (-1 until calcLOD computed one)
     S32 mFSLODBias = 0;
     S32 mFSUnbiasedLOD = -1;
+    // FSRenderEffectiveDrawDistance (fsvovolume.cpp), kept on a linkset's root: the sphere around the whole linkset,
+    // when it was last measured, the frame its verdict was last worked out and that verdict
+    LLVector3 mFSLinksetCenter;
+    F32 mFSLinksetRadius = 0.f;
+    F32 mFSLinksetMeasured = -1.f;
+    U32 mFSLinksetFrame = 0;
+    bool mFSLinksetHidden = false;
     // </FS:Trish>
 
     F32 mVolumeSurfaceArea; // ZK LBG

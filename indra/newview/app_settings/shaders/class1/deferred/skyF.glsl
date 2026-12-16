@@ -69,6 +69,76 @@ uniform int cube_snapshot;
 uniform float fs_moon_corona;   // strength, 0 when off or while the moon isn't the light
 uniform vec4 fs_twilight;       // xyz the sun's direction (sky space, y up), w strength through twilight, 0 otherwise
 uniform vec4 fs_sea_horizon;    // rgb the water fog colour, w 1 to draw the sea below the horizon, 0 otherwise
+// <FS:Trish> Weather: thunder, the lightning flash's glow (pipeline.cpp fs_bind_flash): fs_flash xyz toward the strike
+// (sky space, y up), w its strength, 0 none; fs_flash_h the sine of its cloud base's height. Brightest on the cloud base
+// toward the strike, a faint wash over the rest; faded at the horizon.
+#ifdef FS_WEATHER // the flash only while the weather is loaded; otherwise strength 0, dropped by the compiler
+uniform vec4 fs_flash;
+#else
+#define fs_flash vec4(0.0)
+#endif
+uniform vec3 fs_flash_color;
+uniform float fs_flash_h;
+vec3 fsFlashGlow(vec3 dir)
+{
+    float above = smoothstep(-0.02, 0.08, dir.y);
+    vec2 v = dir.xz;
+    vec2 f = fs_flash.xz;
+    float toward = (dot(v, v) > 1e-8 && dot(f, f) > 1e-8) ? max(dot(normalize(v), normalize(f)), 0.0) : 0.0;
+    float k = (dir.y - fs_flash_h) / 0.3;
+    return fs_flash_color * (fs_flash.w * above * (toward * toward * toward * exp(-k * k) * 1.6 + 0.15));
+}
+// </FS:Trish>
+// <FS:Trish> Weather: northern lights (fsprecipitation.cpp FSPrecipitation::bindNorthernLights): fs_nl x the strength,
+// 0 none (off, by day, under cloud, in probe captures); y the clock in [0, 1) of 1200 s, every drift a whole number of
+// turns of it so its wrap is seamless. Three curtains hang from wavy lines north of the viewer, each found in closed
+// form along the view ray (no steps, no noise texture, nothing that needs TAA to hide): green at their soft lower edge,
+// fading up into violet, with soft rays along them that smooth out with distance so they never alias. Ideas from
+// i-doll's weather work (https://github.com/i-doll/phoenix-firestorm, feat/weather), done our own way.
+#ifdef FS_WEATHER // only while the weather is loaded; otherwise strength 0, dropped by the compiler
+uniform vec4 fs_nl;
+#else
+#define fs_nl vec4(0.0)
+#endif
+// One curtain: its line runs east to west dist curtain heights north of the eye (sky space: +x north, +z east, y up),
+// bending by its waves; its lower edge one curtain height above the eye. a is the clock in radians.
+vec3 fsNorthernCurtain(vec3 dir, float dist, float seed, float a)
+{
+    float hlen = length(dir.xz);
+    if (hlen < 1.0e-4 || dir.x < 0.05 * hlen || dir.y <= 0.0)
+    {
+        return vec3(0.0); // looking south, straight up or below the horizon
+    }
+    vec2 h = dir.xz / hlen;
+    float tan_e = dir.y / hlen;
+    // where the ray meets the straight line, then once more where it meets the waved one
+    float z = dist / h.x * h.y;
+    float p0 = 0.45 * z + 10.0 * a + seed;
+    float p1 = 1.3 * z - 15.0 * a + 2.0 * seed;
+    float p2 = 3.1 * z + 25.0 * a + 3.0 * seed;
+    float wave = 0.35 * sin(p0) + 0.15 * sin(p1) + 0.06 * sin(p2);
+    float dwave = 0.1575 * cos(p0) + 0.195 * cos(p1) + 0.186 * cos(p2); // its slope along z
+    float r = max(dist + wave, 0.2) / h.x;
+    z = r * h.y;
+    float y = r * tan_e; // the height the ray meets it at, in curtain heights
+    float vert = smoothstep(0.8, 1.0, y) * exp(-1.2 * max(y - 1.0, 0.0));
+    // soft rays along the curtain, evened out with distance
+    float rays = 0.5 + 0.5 * sin(2.3 * z + 60.0 * a + 2.5 * sin(0.9 * z + seed));
+    rays = mix(0.6, 0.35 + 0.65 * rays, 1.0 - smoothstep(4.0, 12.0, r));
+    // seen along its length the ray goes through more of it: brighter, capped
+    vec2 n = normalize(vec2(1.0, -dwave));
+    float thick = 1.0 / max(abs(dot(h, n)), 0.33);
+    vec3 col = mix(vec3(0.15, 1.0, 0.45), vec3(0.55, 0.2, 0.9), smoothstep(1.3, 2.6, y));
+    return col * (vert * rays * thick * exp(-0.06 * r));
+}
+vec3 fsNorthernLights(vec3 dir)
+{
+    float a = 6.2831853 * fs_nl.y;
+    vec3 c = fsNorthernCurtain(dir, 2.0, 0.0, a) + fsNorthernCurtain(dir, 3.2, 2.1, a) * 0.8 +
+             fsNorthernCurtain(dir, 5.0, 4.4, a) * 0.6;
+    return c * (0.15 * fs_nl.x * smoothstep(0.0, 0.05, dir.y));
+}
+// </FS:Trish>
 
 vec3 srgb_to_linear(vec3 c);
 vec3 linear_to_srgb(vec3 c);
@@ -276,6 +346,17 @@ void main()
             color.rgb += fsMoonCorona(optic_d);
         }
         color.rgb *= 2.;
+        // <FS:Trish> Weather: thunder
+        if (fs_flash.w > 0.0)
+        {
+            color.rgb += fsFlashGlow(rel_pos_norm);
+        }
+        // Weather: northern lights, behind the clouds and stars drawn after
+        if (fs_nl.x > 0.0)
+        {
+            color.rgb += fsNorthernLights(rel_pos_norm);
+        }
+        // </FS:Trish>
         // the sea: what it doesn't reflect is the water's own colour, lit like the sky
         if (sea)
         {

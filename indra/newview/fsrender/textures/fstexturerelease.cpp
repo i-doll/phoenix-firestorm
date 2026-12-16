@@ -35,6 +35,8 @@
 #include "llviewerpartsim.h"
 #include "llviewerpartsource.h"
 #include "llviewertexture.h"
+#include "llimagegl.h"
+#include "llrender.h"
 
 #include <unordered_set>
 
@@ -158,4 +160,54 @@ void FSTextureRelease::noteReleased(S64 bytes)
         s_released_bytes += bytes;
         ++s_released_count;
     }
+}
+
+// LLViewerFetchedTexture::fsFacelessReleaseDue, moved from llviewertexture.cpp
+// FSTextureReleaseFaceless
+bool LLViewerFetchedTexture::fsFacelessReleaseDue()
+{
+    if (!FSTextureRelease::enabled() || getType() != LOD_TEXTURE || mBoostLevel != BOOST_NONE || getTotalNumFaces() > 0)
+    {
+        mFSFacelessSince = -1.f;
+        return false;
+    }
+    if (mFSFacelessSince < 0.f)
+    {
+        mFSFacelessSince = sCurrentTime;
+        return false;
+    }
+    const F32 delay = FSTextureRelease::delay();
+    // While moving with the texture bias hold nothing resident is shrunk; the time on no face still counts
+    if (sCurrentTime - mFSFacelessSince < delay || !FSTextureRelease::active())
+    {
+        return false;
+    }
+    // Only scene textures nothing else asks for: never on a face (something else loaded it), sculpt maps,
+    // spot light projections, textures that keep or wait for their image (previews, bakes, callbacks),
+    // fixed size or minimum discard users, GLTF scene materials, parcel media, and those still loading.
+    if (!mHadSceneFaces || mGLTexturep.isNull() || !mGLTexturep->getHasGLTexture() || getDiscardLevel() < 0 ||
+        mDontDiscard || !mUseMipMaps || !getUseDiscard() || mForceToSaveRawImage || needsToSaveRawImage() ||
+        hasCallbacks() || forSculpt() || mKnownDrawWidth || mKnownDrawHeight ||
+        mMinDesiredDiscardLevel <= getMaxDiscardLevel() || !mMaterialList.empty() || hasParcelMedia() ||
+        getNumVolumes(LLRender::LIGHT_TEX) > 0 || getNumVolumes(LLRender::SCULPT_TEX) > 0 ||
+        isFetching() || mCreatePending)
+    {
+        return false;
+    }
+    // Held only by the texture list (and the sweep calling this): LLViewerTextureList deletes it 30 s
+    // after its last other reference went, so shrinking it first is GPU work for nothing
+    if (getNumRefs() <= 3)
+    {
+        return false;
+    }
+    // Drawn, or asked for by something without a face (addTextureStats), within the delay: a HUD-like
+    // or particle use between bursts, an environment or preview use. Particle sources are checked by
+    // texture as well, for bursts further apart than the delay.
+    if (sCurrentTime - mAdditionalStatsTime < delay ||
+        LLImageGL::sLastFrameTime - mGLTexturep->mLastBindTime < delay ||
+        FSTextureRelease::usedByParticles(this))
+    {
+        return false;
+    }
+    return true;
 }

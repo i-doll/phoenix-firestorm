@@ -213,12 +213,11 @@ private:
     F64 mLastShrink = -1.0e9;       // when it was last dropped to shrink (seconds, LLFrameTimer)
     U32 mRefillVerts = 0;           // after a drop, the size it grows back to in one step (allocate)
     U32 mRefillIndices = 0;
-    // <FS:Trish> The most it used over the last few minutes (vertices, indices), as seen at the sweeps, and since when:
+    // The most it used over the last few minutes (vertices, indices), as seen at the sweeps, and since when:
     // a drop to shrink goes by this, not by one sweep's use
     U32 mRecentPeakVerts = 0;
     U32 mRecentPeakIndices = 0;
     F64 mRecentPeakSince = -1.0e9;
-    // </FS:Trish>
     F64 mGrowBlockedUntil = -1.0;   // after a growth the driver gave no storage: no growing before then (seconds)
     // The growth waiting for its check: the new vertex buffers (one per type) or index buffer, and the size
     // they are for (vertices or indices). Its checks count up the arena slot's counters (fsgddarena.cpp).

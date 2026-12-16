@@ -8,8 +8,8 @@ uniform vec4 fs_wet_shore_params;   // x strength (0 = off), y band height in me
 uniform mat4 fs_wet_shore_inv_view; // eye space to agent space
 uniform vec4 fs_wet_shore_offset;   // xy agent region's global origin modulo 1000 m, zw swell phases (radians)
 
-// The edge noise repeats every 1000 m (FS_WET_SHORE_PERIOD in pipeline.cpp): both octaves'
-// scales times that are whole numbers of cells, so the CPU wraps the region offset there
+// The edge noise repeats every 1000 m (FS_WET_SHORE_PERIOD in pipeline_bindshaders.cpp): every
+// octave's scale times that is a whole number of cells, so the CPU wraps the region offset there
 // without a seam
 
 // Value noise in [0, 1], arithmetic hash only so it is stable across GPUs
@@ -44,7 +44,9 @@ float fsWetShore(vec3 pos, vec3 norm, vec4 water_plane)
     }
 
     float height = dot(pos, water_plane.xyz) + water_plane.w; // metres above the water
-    float top_max = band + fs_wet_shore_params.w;
+    // the highest the band's top reaches (its widest tongue, 1.56 of the band, on a full swell), and the damp tail
+    // fading out above it to 1.5 times that
+    float top_max = (band * 1.56 + fs_wet_shore_params.w) * 1.5;
     if (height > top_max || height < -1.0)
     {
         return 0.0; // above any swell, or deep enough that the water hides it anyway
@@ -57,15 +59,22 @@ float fsWetShore(vec3 pos, vec3 norm, vec4 water_plane)
     float swell = 0.5 + 0.25 * sin(fs_wet_shore_offset.z + dot(xy, vec2(0.11, 0.07)))
                       + 0.25 * sin(fs_wet_shore_offset.w - dot(xy, vec2(0.05, 0.13)));
 
-    // Ragged edge: the top moves by up to a third of the band with metre and decimetre noise,
-    // fixed in the world
+    // The band's width varies along the shore, all fixed in the world: wide tongues and narrow
+    // stretches about 8 m apart (0.45 to 1.25 of the band), and a ragged top moving by a quarter
+    // either way with metre and decimetre noise. On a smooth beach the height above the water
+    // grows evenly away from it, so a band of one width would be a straight strip along the water
+    // line, showing every triangle edge of the shore's mesh where it bends.
     vec2 g = xy + fs_wet_shore_offset.xy;
+    float along = fsWetShoreNoise(g * 0.125, 125.0);         // FS_WET_SHORE_PERIOD * 0.125, exact
     float ragged = fsWetShoreNoise(g * 0.9, 900.0) * 0.7     // FS_WET_SHORE_PERIOD * 0.9, exact
                  + fsWetShoreNoise(g * 6.0, 6000.0) * 0.3;   // FS_WET_SHORE_PERIOD * 6.0
-    float top = band * (0.67 + 0.33 * ragged) + fs_wet_shore_params.w * swell;
+    float top = band * (0.45 + 0.8 * along) * (0.75 + 0.5 * ragged) + fs_wet_shore_params.w * swell;
 
-    // Fully wet near the water, drying over the upper part of the band
-    float wet = 1.0 - smoothstep(top * 0.55, top, height);
+    // Soaked near the water and drying gradually up the band, not at a line, then a faint damp
+    // tail above it, so the band has no top edge to see
+    float x = height / max(top, 1.0e-3);
+    float wet = 1.0 - smoothstep(0.2, 1.0, x);
+    wet = max(wet, 0.3 * (1.0 - smoothstep(0.8, 1.5, x)));
 
     // Overhangs facing down stay drier than ground and walls
     float up = dot(norm, water_plane.xyz);

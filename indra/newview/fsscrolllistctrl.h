@@ -75,10 +75,9 @@ public:
 
     void setContextMenu(LLListContextMenu* menu) { mContextMenu = menu; }
     void refreshLineHeight();
-    // <FS:Trish> After one row was added or restyled: that row's cells instead of the whole list
+    // After one row was added or restyled: that row's cells instead of the whole list
     // (FSAreaSearch called refreshLineHeight() for every object found: O(n^2), seconds of frozen frames)
     void refreshLineHeight(LLScrollListItem* itemp);
-    // </FS:Trish>
 
 
     typedef std::function<bool(S32, S32, MASK, bool, EDragAndDropType, void*, EAcceptance*, std::string&)> handle_dad_callback_signal_t;

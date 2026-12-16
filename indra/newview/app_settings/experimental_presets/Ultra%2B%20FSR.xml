@@ -1,5 +1,5 @@
 <?xml version="1.0" ?>
-<!-- Built-in Experimental preset. Ultra+ FSR: Trish's own settings (TRISH ULTRA+), every effect (transparency by hybrid OIT with voxel OIT weighting), FSR 3.1 at native scale with adaptive frame generation, GPU texture compression (colour, PBR normal and metallic-roughness maps). For fast NVIDIA cards. Settings not listed here are set to their defaults when it is loaded. -->
+<!-- Built-in Experimental preset. Ultra+ FSR: Trish's own settings (TRISH ULTRA+), every effect (transparency by hybrid OIT with voxel OIT weighting), FSR 3.1 at native scale with adaptive frame generation, GPU texture compression (colour, PBR normal and metallic-roughness maps). For fast NVIDIA cards. Energy-preserving rough diffuse and visibility bitmask occlusion, SSGI settling with 8 slices where uncovered. Settings not listed here are set to their defaults when it is loaded. -->
 <llsd>
   <map>
     <key>Version</key>
@@ -470,6 +470,8 @@
       <real>0.5</real>
       <key>FSRenderDynamicResolutionTargetFPS</key>
       <real>60.0</real>
+      <key>FSRenderEONDiffuse</key>
+      <boolean>1</boolean>
       <key>FSRenderExposureCenterWeight</key>
       <real>0.0</real>
       <key>FSRenderExposureLogMetering</key>
@@ -535,7 +537,7 @@
       <key>FSRenderFrameBudgetVRS</key>
       <boolean>1</boolean>
       <key>FSRenderGPUOcclusionCulling</key>
-      <boolean>1</boolean>
+      <boolean>0</boolean>
       <key>FSRenderGTAO</key>
       <boolean>1</boolean>
       <key>FSRenderGTAOHalfRes</key>
@@ -750,6 +752,8 @@
       <boolean>1</boolean>
       <key>FSRenderSSGI</key>
       <boolean>1</boolean>
+      <key>FSRenderSSGIDisocclusionSlices</key>
+      <integer>8</integer>
       <key>FSRenderSSGIRadius</key>
       <real>2.0</real>
       <key>FSRenderSSGIStrength</key>
@@ -1024,6 +1028,8 @@
       <key>FSRenderVRSRiggedAlpha</key>
       <boolean>0</boolean>
       <key>FSRenderVignetteInTonemap</key>
+      <boolean>1</boolean>
+      <key>FSRenderVisibilityBitmask</key>
       <boolean>1</boolean>
       <key>FSRenderVolumetricFog</key>
       <boolean>1</boolean>

@@ -91,6 +91,12 @@
 				 name="full_name"
 				 tool_tip="This contact's chosen name." />
 				<fs_scroll_list.column
+				 label="Last seen"
+				 name="last_seen"
+				 sort_direction="descending"
+				 tool_tip="When this friend was last seen online. Only friends who let you see their online status are ever seen."
+				 width="80" />
+				<fs_scroll_list.column
 				 image="legacy/ff_visible_online_button.tga"
 				 name="icon_visible_online"
 				 tool_tip="Friend can see when you&apos;re online"

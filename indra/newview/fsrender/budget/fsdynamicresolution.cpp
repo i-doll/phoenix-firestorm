@@ -101,8 +101,14 @@ namespace
         F64     mCPUStart = 0.0;
         F64     mCPUSpan = 0.0;
         U32     mGeneration = 0;
+        U32     mIssuedPoll = 0;    // sPolls when its end timestamp went in
         bool    mPending = false;
     };
+    // A timing whose result has not come in after this many polls (frames) is given up and its queries made again:
+    // the ring takes its slots in order, so one query that never returns would otherwise stop every timing after it
+    constexpr U32 STUCK_POLLS = 120;
+    U32 sPolls = 0;
+    U32 sStuckRetired = 0;
 
     // Controller state. All of it is touched on the render thread only.
     F32 sScale = 1.f;               // scale the main targets should have
@@ -168,6 +174,7 @@ namespace
     // Collects finished timestamp pairs without stalling and feeds the averages.
     void poll_queries()
     {
+        ++sPolls;
         for (TimingSlot& slot : sSlots)
         {
             if (!slot.mPending)
@@ -178,6 +185,16 @@ namespace
             glGetQueryObjectuiv(slot.mQuery[1], GL_QUERY_RESULT_AVAILABLE, &available);
             if (!available)
             {
+                if (sPolls - slot.mIssuedPoll > STUCK_POLLS)
+                {
+                    glDeleteQueries(2, slot.mQuery);
+                    glGenQueries(2, slot.mQuery);
+                    slot.mPending = false;
+                    if (sStuckRetired++ == 0)
+                    {
+                        LL_WARNS("FSDynamicResolution") << "A GPU timing never returned; its queries were made again" << LL_ENDL;
+                    }
+                }
                 continue;
             }
             GLuint64 t0 = 0;
@@ -663,6 +680,7 @@ void FSDynamicResolution::endScene()
     TimingSlot& slot = sSlots[sOpenSlot];
     glQueryCounter(slot.mQuery[1], GL_TIMESTAMP);
     slot.mCPUSpan = now_seconds() - slot.mCPUStart;
+    slot.mIssuedPoll = sPolls;
     slot.mPending = true;
     sNextSlot = (sOpenSlot + 1) % QUERY_SLOTS;
     sOpenSlot = -1;

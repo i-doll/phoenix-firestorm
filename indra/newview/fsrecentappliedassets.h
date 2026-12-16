@@ -37,7 +37,7 @@
 
 class LLViewerInventoryItem;
 
-// <FS:Trish> Recent textures and materials. Builders apply the same few textures and materials over
+// Recent textures and materials. Builders apply the same few textures and materials over
 // and over, and finding them again in inventory or the picker each time is slow. This keeps the last
 // ones applied to faces (from the texture panel's picker or dropped from inventory), most recent
 // first, one entry per asset, and saves them per account so the list survives a relog.
@@ -105,6 +105,5 @@ private:
     std::string         mFilename;  // the file the entries were loaded from, empty before login
     changed_signal_t    mChangedSignal;
 };
-// </FS:Trish>
 
 #endif // FS_RECENTAPPLIEDASSETS_H

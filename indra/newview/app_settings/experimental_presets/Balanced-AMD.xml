@@ -1,5 +1,5 @@
 <?xml version="1.0" ?>
-<!-- Built-in Experimental preset. Balanced-AMD: Balanced with the AMD driver workarounds (no DSA texture binds, GPU-driven alpha, legacy, materials, bindless or alpha shadow draws, geometry store or representative fragment test). Settings not listed here are set to their defaults when it is loaded. -->
+<!-- Built-in Experimental preset. Balanced-AMD: Balanced with the AMD driver workarounds (no DSA texture binds, GPU-driven alpha, legacy, materials, bindless or alpha shadow draws, geometry store or representative fragment test). Energy-preserving rough diffuse as Ultra+; small far linksets drop out past 256 m, worn meshes at most mesh detail 2.5. Settings not listed here are set to their defaults when it is loaded. -->
 <llsd>
   <map>
     <key>Version</key>
@@ -466,6 +466,10 @@
       <real>0.5</real>
       <key>FSRenderDynamicResolutionTargetFPS</key>
       <real>60.0</real>
+      <key>FSRenderEONDiffuse</key>
+      <boolean>1</boolean>
+      <key>FSRenderEffectiveDrawDistance</key>
+      <real>256.0</real>
       <key>FSRenderExposureCenterWeight</key>
       <real>0.0</real>
       <key>FSRenderExposureLogMetering</key>
@@ -531,7 +535,7 @@
       <key>FSRenderFrameBudgetVRS</key>
       <boolean>1</boolean>
       <key>FSRenderGPUOcclusionCulling</key>
-      <boolean>1</boolean>
+      <boolean>0</boolean>
       <key>FSRenderGTAO</key>
       <boolean>1</boolean>
       <key>FSRenderGTAOHalfRes</key>
@@ -742,6 +746,8 @@
       <real>6.0</real>
       <key>FSRenderReverseZ</key>
       <boolean>1</boolean>
+      <key>FSRenderRiggedLODFactor</key>
+      <real>2.5</real>
       <key>FSRenderSSGI</key>
       <boolean>0</boolean>
       <key>FSRenderSSGIRadius</key>

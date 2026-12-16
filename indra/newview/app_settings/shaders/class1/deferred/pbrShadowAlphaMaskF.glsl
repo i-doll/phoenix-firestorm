@@ -39,7 +39,10 @@ void main()
 
     // <FS:Trish> FSRenderAlphaCoverage: distant leaves keep their coverage (FS_ALPHA_SCALE, LLShaderMgr::loadShaderFile)
 #ifdef FS_ALPHA_COVERAGE
-    if (alpha * FS_ALPHA_SCALE(FS_ALPHA_LOD(diffuseMap, vary_texcoord0.xy)) < minimum_alpha)
+    // <FS:Trish> Weather: not in the shelter map's pass, whose point sample (fs_shelter_lod_bias) needs no scale
+    //if (alpha * FS_ALPHA_SCALE(FS_ALPHA_LOD(diffuseMap, vary_texcoord0.xy)) < minimum_alpha)
+    if (alpha * (fs_shelter_lod_bias < 0.0 ? 1.0 : FS_ALPHA_SCALE(FS_ALPHA_LOD(diffuseMap, vary_texcoord0.xy))) < minimum_alpha)
+    // </FS:Trish>
 #else
     if (alpha < minimum_alpha)
 #endif
@@ -48,5 +51,15 @@ void main()
         discard;
     }
 
+    // <FS:Trish> Weather: the shelter map (FSShelterMap::porous): the top of a porous caster in red, of one whose
+    // texture is whole (mean alpha from 0.7: an opaque texture in alpha mask mode, a roof) in green
+    if (fs_shelter_lod_bias < 0.0)
+    {
+        fs_shelter_bias_add = 20.0; // the last mip
+        float fs_mean = texture(diffuseMap, vary_texcoord0.xy).a;
+        frag_color = fs_mean < 0.7 ? vec4(gl_FragCoord.z, 1.0, 0.0, 1.0) : vec4(1.0, gl_FragCoord.z, 0.0, 1.0);
+        return;
+    }
+    // </FS:Trish>
     frag_color = vec4(1,1,1,1);
 }

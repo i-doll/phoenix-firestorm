@@ -60,8 +60,8 @@ void main()
         float wy[4];
         for (int k = 0; k < 4; ++k)
         {
-            wx[k] = fsBSpline(float(clamp(base.x + k - 1, 0, size.x - 1)) - low_pos.x);
-            wy[k] = fsBSpline(float(clamp(base.y + k - 1, 0, size.y - 1)) - low_pos.y);
+            wx[k] = fsBSpline(float(base.x + k - 1) - low_pos.x);
+            wy[k] = fsBSpline(float(base.y + k - 1) - low_pos.y);
         }
 #endif
         for (int y = -1; y <= FS_UP_LAST; ++y)
@@ -71,22 +71,28 @@ void main()
                 ivec2 p = clamp(base + ivec2(x, y), ivec2(0), size - ivec2(1));
                 vec2 tap = texelFetch(diffuseRect, p, 0).rg;
                 float rel = abs(tap.g - center_dist) / max(center_dist, 0.1);
-#ifdef FS_BICUBIC
-                float w = (wx[x + 1] * wy[y + 1]) * exp(-10.0 * rel);
-#else
-                vec2 d = vec2(p) - low_pos;
-                float w = exp(-0.5 * dot(d, d) - 10.0 * rel);
-#endif
-                total += tap.r * w;
-                weight_sum += w;
+                // The weights are kept relative to the best distance match so far (the running form of a
+                // softmax): the same filter, but where no tap matches the point they can't all underflow and
+                // leave the first tap to win every tie; the filter then spreads over the best matches.
                 if (rel < best_rel)
                 {
+                    float rescale = exp(-10.0 * (best_rel - rel));
+                    total *= rescale;
+                    weight_sum *= rescale;
                     best_rel = rel;
                     best_value = tap.r;
                 }
+#ifdef FS_BICUBIC
+                float w = (wx[x + 1] * wy[y + 1]) * exp(-10.0 * (rel - best_rel));
+#else
+                vec2 d = vec2(base + ivec2(x, y)) - low_pos; // the tap's own place: only its read is clamped to the edge
+                float w = exp(-0.5 * dot(d, d) - 10.0 * (rel - best_rel));
+#endif
+                total += tap.r * w;
+                weight_sum += w;
             }
         }
-        float scattered = weight_sum > 1.0e-20 ? total / weight_sum : best_value;
+        float scattered = weight_sum > 0.0 ? total / weight_sum : best_value;
         rays = ray_color * max(scattered, 0.0);
     }
 
@@ -110,8 +116,8 @@ void main()
         float wy[4];
         for (int k = 0; k < 4; ++k)
         {
-            wx[k] = fsBSpline(float(clamp(base.x + k - 1, 0, size.x - 1)) - low_pos.x);
-            wy[k] = fsBSpline(float(clamp(base.y + k - 1, 0, size.y - 1)) - low_pos.y);
+            wx[k] = fsBSpline(float(base.x + k - 1) - low_pos.x);
+            wy[k] = fsBSpline(float(base.y + k - 1) - low_pos.y);
         }
 #endif
         for (int y = -1; y <= FS_UP_LAST; ++y)
@@ -121,22 +127,28 @@ void main()
                 ivec2 p = clamp(base + ivec2(x, y), ivec2(0), size - ivec2(1));
                 vec4 tap = texelFetch(specularRect, p, 0);
                 float rel = abs(tap.a - center_dist) / max(center_dist, 0.1);
-#ifdef FS_BICUBIC
-                float w = (wx[x + 1] * wy[y + 1]) * exp(-10.0 * rel);
-#else
-                vec2 d = vec2(p) - low_pos;
-                float w = exp(-0.5 * dot(d, d) - 10.0 * rel);
-#endif
-                total += tap.rgb * w;
-                weight_sum += w;
+                // The weights are kept relative to the best distance match so far (the running form of a
+                // softmax): the same filter, but where no tap matches the point they can't all underflow and
+                // leave the first tap to win every tie; the filter then spreads over the best matches.
                 if (rel < best_rel)
                 {
+                    float rescale = exp(-10.0 * (best_rel - rel));
+                    total *= rescale;
+                    weight_sum *= rescale;
                     best_rel = rel;
                     best_value = tap.rgb;
                 }
+#ifdef FS_BICUBIC
+                float w = (wx[x + 1] * wy[y + 1]) * exp(-10.0 * (rel - best_rel));
+#else
+                vec2 d = vec2(base + ivec2(x, y)) - low_pos; // the tap's own place: only its read is clamped to the edge
+                float w = exp(-0.5 * dot(d, d) - 10.0 * (rel - best_rel));
+#endif
+                total += tap.rgb * w;
+                weight_sum += w;
             }
         }
-        vec3 scattered = weight_sum > 1.0e-20 ? total / weight_sum : best_value;
+        vec3 scattered = weight_sum > 0.0 ? total / weight_sum : best_value;
         spots = max(scattered, vec3(0.0)) * vol_strength;
     }
 

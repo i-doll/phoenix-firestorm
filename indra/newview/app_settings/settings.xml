@@ -24840,6 +24840,17 @@ Change of this parameter will affect the layout of buttons in notification toast
         <key>Backup</key>
         <integer>0</integer>
     </map>
+    <key>FSLastUserPerGrid</key>
+    <map>
+      <key>Comment</key>
+      <string>The last user that logged in to each grid, as a map from the grid to the user's saved login. When the login screen shows a grid whose user isn't selected, for example after a hop:// link chose the grid, it selects that grid's last user</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>LLSD</string>
+      <key>Value</key>
+      <map />
+    </map>
     <key>FSLoginDontSavePassword</key>
     <map>
       <key>Comment</key>
@@ -26264,6 +26275,582 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>SanityComment</key>
       <string>This value should at least be 0.5.</string>
     </map>
+    <key>FSWeatherEnabled</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Show rain, snow and the weather's other kinds around you: what falls, the haze, the wet or covered ground and the sounds. Needs advanced lighting (deferred rendering). Costs GPU time while it shows, from little in light rain to a few milliseconds in a heavy storm with every ground effect on. Off: no weather, as in stock Firestorm (the shaders stay loaded while FSWeatherKeepReady is on).</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherKeepReady</key>
+      <map>
+      <key>Comment</key>
+      <string>Keeps the weather shaders loaded while the weather is off. On by default, so turning the weather on, or an RLV script setting or holding it, never freezes the viewer for a shader reload. Costs a little GPU time every frame while the weather is off, since the lighting, sky and shadow shaders then carry the weather code. Off: the weather shaders are loaded only while the weather shows (as in stock Firestorm until then), and turning it on reloads them once.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherPrecipitation</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. What falls: 0 = rain, 1 = snow, 2 = dust (a sandstorm: a brown haze, blowing dust and sand that builds up on the ground), 3 = sleet (rain mixed with wet flakes, a thin slushy cover that melts quickly), 4 = hail (small white pellets that bounce, a thin white cover that soon melts), 5 = drizzle (fine light rain that wets the ground slowly). Each costs about as much as rain.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherAmount</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How heavy the rain, snow or dust is, from 0 (none) to 1 (downpour, blizzard or sandstorm). More falls and the haze thickens as it rises, so the drops pass costs more. 0: nothing falls.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.2</real>
+      </map>
+    <key>FSWeatherFog</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Fog from 0 (none) to 1 (thick), with any weather or alone: thick near the ground and thinning a few tens of metres up, drifting with the wind, hazing the sky toward the horizon. Shown in the weather's existing haze pass, so it costs almost nothing more; 0 is as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+      </map>
+    <key>FSWeatherMistAfterRain</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. After rain stops, a light mist rises from the wet ground and fades as it dries. Adds to the Fog setting; costs nothing more. Off: no mist after rain, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherRainbow</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. A faint rainbow opposite the sun while it is low (below about 42 degrees), in light rain or for a minute after rain stops, when you are not under a roof: the main bow and a fainter second one outside it. Drawn in the weather's existing haze pass, so it costs almost nothing. Off: no rainbow, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherBreath</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. In snow, sleet and hail, avatars near the camera (up to 8 within 15 m) breathe out small soft puffs of vapour every few seconds that drift with the wind and fade. A few soft sprites in the weather's drops pass, so it costs almost nothing. Off: no breath, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherStormWind</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. While the weather shows, flexible prims (hair, flags, cloth, many plants) are pushed by the weather's wind as well as the region's, so they whip about in a storm and sway in a breeze, limited so they never fly straight out. Costs nothing measurable. Off, or with the weather off: they take the region's wind only, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherLensDrops</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Lens effects: the camera lens reacts to the weather while the camera is out in it. In rain, drizzle or sleet, looking up or into the wind, uneven drops land on the screen; larger ones slide down as teardrops with a short wet trail and merge, and the rain builds a soft wet sheen with a few downward streaks. Snow frosts the edges of the screen, and a sandstorm leaves a dusty film and specks. Everything dries, thaws or clears under cover or after the weather stops. One cheap full screen pass while anything is on the lens, skipped when nothing is; not in snapshots. Off: nothing on the lens, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherTint</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. A colour laid over whatever falls, like an environment's tint: drops, flakes, splashes and blowing grains are multiplied by it, a coloured fall shows a little more, the lying snow or sand takes a gentler version of it and puddles a faint film of it. How much is FSWeatherTintStrength. Only colours what the weather already draws, so it costs nothing. A script's tint (RLVa @setweather "tint" or "look") takes its place while it is set. White: as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Color3</string>
+      <key>Value</key>
+      <array>
+        <real>1.0</real>
+        <real>1.0</real>
+        <real>1.0</real>
+      </array>
+      </map>
+    <key>FSWeatherTintStrength</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How strongly FSWeatherTint colours what falls, the lying cover and the puddles, from 0 to 1. Costs nothing. A script's tint strength takes its place while it is set. 0: as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+      </map>
+    <key>FSWeatherFallSpeed</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How fast rain, snow and the other kinds fall, times their natural speed, from 0.25 to 4 (ash-like slow flakes below 1, a driving downpour above). Shorter or longer streaks follow. The wind still slants them as at the natural speed. Costs nothing. A script's fall speed takes its place while it is set. 1: as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>1.0</real>
+      </map>
+    <key>FSWeatherFlutter</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. A side to side flutter added to every drop or flake as it falls, like ash or leaves, from 0 to 1 (half a metre of sway at 1). Costs nothing. A script's flutter takes its place while it is set. 0: as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+      </map>
+    <key>FSWeatherNorthernLights</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Northern lights while the weather shows: soft curtains of green and violet light drifting slowly over the northern sky, only at night (fading in as the sun goes from 6 to 15 degrees below the horizon), behind the clouds. 0 off; 1 only while the weather's sky is clear (they fade out under cloud, with anything falling and in fog); 2 at night whatever the weather. Drawn in the sky's own pass, a little extra work per sky pixel at night only; not in reflection probes. 0: the sky as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherNorthernLightsStrength</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How bright the northern lights are, from 0 to 2 (1 is the default). Needs FSWeatherNorthernLights. Costs nothing more.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>1.0</real>
+      </map>
+    <key>FSWeatherDebris</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Wind-driven debris while the weather shows: autumn leaves (up to 512) fall and blow around the camera, tumbling as they go, land on the ground or on roofs (never under them), lie a few seconds and fade; in a strong wind, a dust storm especially, a few tumbleweeds roll and bounce along the ground. Drawn in the weather's drops pass with no data of their own, so it costs little on the graphics card and nothing on the processor. Off: no debris, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherDebrisAmount</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How many leaves fall with Debris on, from 0 to 1 (1 is 512, a third of that in a calm, times the weather quality's share). The drops pass costs a little more with more leaves. 0 draws no leaves and no tumbleweeds. Needs FSWeatherDebris.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.5</real>
+      </map>
+    <key>FSWeatherWindMin</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How strong the weather's wind is in its calm moments, from 0 to 1. Costs nothing.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.1</real>
+      </map>
+    <key>FSWeatherWindMax</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How strong the weather's wind is in its strongest gusts, from 0 to 1. Costs nothing.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.35</real>
+      </map>
+    <key>FSWeatherWindFollowRegion</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Blow the rain or snow in the direction of the region's wind instead of the fixed direction in FSWeatherWindFrom. Costs nothing. Off: the fixed direction.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherWindFrom</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Compass direction the weather's wind blows from, in degrees (0 = north, 90 = east, 270 = west), when not following the region's wind. Costs nothing.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>270</real>
+      </map>
+    <key>FSWeatherQuality</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How many drops or flakes are drawn: 0 = low, 1 = medium, 2 = high. The drops pass costs about in proportion; high also allows deep snow carving.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>2</integer>
+      </map>
+    <key>FSWeatherWetGround</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Rain darkens and shines up the ground it falls on. Worked out in the weather's ground pass, one full screen pass while the ground is wet or covered. Off: the ground stays dry.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherPuddles</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Long rain leaves puddles on the ground, reflecting the sky and the scene. A little more work per wet pixel in the ground pass. Off: no puddles.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherPuddleTrails</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Puddles ripple and are pushed aside where avatars step and things move through them. Needs FSWeatherPuddles. A small ripple map drawn while there are puddles; rebuilds the puddle ripple program when changed. Off: puddles stay still apart from the rain's rings.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherPuddleIce</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. While snow, sleet or hail falls or snow lies, puddles slowly freeze over from the edges in: smooth, slightly blue-white, shiny ice with faint cracks, no rain rings or ripples, and they dry much slower while frozen. Rain thaws them quickly; once the snow has gone they thaw slowly. Costs a little on the graphics card on frozen puddles only. Needs FSWeatherPuddles. Off: puddles never freeze, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherSplashes</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Raindrops splash where they hit the ground. A few more sprites in the drops pass. Off: no splashes.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherRainRings</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Raindrops make expanding rings on the surface of water. Runs the water ripple simulation while it rains, even with water ripples off; rebuilds the water shaders when changed. Off: the water is as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherLyingSnow</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Snow (or a sandstorm's sand) builds up on exposed ground and melts away afterwards. Worked out in the weather's ground pass, plus a small snow memory map updated now and then. Off: no lying cover.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherSnowTrails</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Footprints and tracks in the lying snow. A trail map around the camera, drawn while prints change. Needs FSWeatherLyingSnow. Off: the snow stays smooth.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherSnowTrailRange</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Footprints: how far from the camera footprints and tracks show, in metres (15 to 128). Within 15 m they keep their full 2 cm detail; past that a second, coarser map carries them out to this distance (about 10 cm detail at 100 m), so trails stay visible across a field instead of ending 15 m away. Avatars and vehicles leave prints out to this distance too. Cost: about 40 MB more video memory (both maps share one texture, part of which goes unused), an occasional redraw of the coarse map while it is past 15 m, and a little more work per snow pixel past 15 m. 15 is as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>15.0</real>
+      </map>
+    <key>FSWeatherSnowLightMelt</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Footprints: a bright light close above the lying snow melts a shallow hollow in it, deepest right under the light and fading out within about a metre. A brighter light melts deeper and reaches higher (up to about 2 m above the snow); dim or high lights leave nothing. Lights worn by avatars and lights that move are left out. The hollow is drawn into the footprint map once per light, and again only when new snow has filled it partway, so it costs almost nothing. Needs FSWeatherSnowTrails. Off: lights leave the snow untouched, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherDeepSnow</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Lying snow has real depth around your avatar: a grid of snow that rises over the ground and parts around footprints. A small node pass and a grid draw while snow lies. Off: the lying snow is a flat cover.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherDeepSnowCarve</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Deep snow: footprints and tracks within about 10 m of the camera are carved into the deep snow pixel by pixel, with sharp walls and floors, instead of only as fine as the deep snow's grid. Works at high weather quality only (FSWeatherQuality 2) and needs FSWeatherDeepSnow and FSWeatherSnowTrails. Cost: a short ray march on the deep snow pixels inside a print near the camera, one texture read on the other near deep snow pixels, and the deep snow writes its own depth, which costs some GPU early depth rejection on the deep snow pixels (less on OpenGL 4.2 and later, which keep most of it). Off: the prints are pressed into the deep snow's grid as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSPerfDeepSnowNodeRate</key>
+      <map>
+      <key>Comment</key>
+      <string>Deep snow: how many times a second the deep snow's shape is worked out again from the snow cover while nothing else changed (0 to 60, 0 every frame as before). It is still worked out again at once when you move far enough to shift it, when footprints or tracks change, or when the roof map is redrawn. Between those, only snow building up or melting (a few millimetres a second) shows up to a tenth of a second late at 10. Cost saved: most of the "deep snow nodes" GPU pass, about 0.3 to 0.4 ms a frame at 60 frames a second.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>10</real>
+      </map>
+    <key>FSWeatherDeepSnowRange</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Deep snow: how far from the camera the deep snow reaches, in metres (5 to 200). Up to 35 m this also sets how widely its finest detail is spread (shorter is finer near the camera). Past 35 m the fine detail near the camera stays as at 35 and the deep snow goes on in coarser steps out to this distance, fading into the flat cover before it ends. Past about 40 m it also needs FSWeatherGroundReach to be at least this far, or it stops at the near roof map (about 40 m) as before. Cost: the deep snow grid adds coarse rings for the range, up to about 1.5 times the vertices at 200 m compared with 35 m. 15 is the default.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>15</real>
+      </map>
+    <key>FSWeatherGroundReach</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How far from the camera, in metres, the weather on the ground reaches: wet ground, puddles, rain rings, lying snow and deep snow (0 to 250). Only while the weather shows. Roofs still keep them off: past the near roof map (about 40 m) a second, coarser roof map (1024 texels, about 0.4 m each at 200 m) is drawn top down and the ground effects fade out softly over its last 40 m, so no edge shows. Cost: about 30 MB of video memory, and redrawing it costs about one sun shadow pass, done when you move 25 m, 5 s after many objects arrive or leave, and every 30 s; it is never drawn in the same frame as the near roof map. The ground pass reads a few more texels past 40 m. 0, or anything up to 40: the far map is off and the ground effects stop about 40 m out, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>200</real>
+      </map>
+    <key>FSWeatherOnAvatars</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Avatars out in the weather gather snow and get wet in rain; it melts and dries under cover. A small per-avatar table read by the avatar shaders, for the nearest 32 avatars. Off: avatars stay dry.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherThunder</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Thunder and lightning while it rains, hails or a sandstorm blows: bolts, a flash on the world and sky, and thunder after it. The bolts are drawn in the drops pass and the flash costs nothing between strikes. Off: no thunder or lightning.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherThunderStrikes</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How often lightning strikes: 0 seldom, 1 often. Needs FSWeatherThunder. Costs nothing between strikes.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.5</real>
+      </map>
+    <key>FSWeatherThunderShake</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. A lightning strike close by (within about a kilometre) gives the view a short, gentle shake when its thunder arrives, stronger the closer it struck; far thunder gives none. Milder in mouselook, never while a snapshot is being taken or the snapshot window is open, and never while RLV limits the camera distance. A small turn of the view only, so it costs nothing. Needs FSWeatherThunder. Off: the view never shakes, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherSound</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Hear the weather: rain and thunder, and footsteps in snow and puddles. A few looping sounds. Off: the weather is silent.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+      </map>
+    <key>FSWeatherThunderStrikeNow</key>
+      <map>
+      <key>Comment</key>
+      <string>Debug: set to make one lightning strike 1 km away now; the viewer resets it.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherStepNow</key>
+      <map>
+      <key>Comment</key>
+      <string>Debug: play a weather footstep at your avatar's left foot now.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherThunderHold</key>
+      <map>
+      <key>Comment</key>
+      <string>Debug: above 0, the lightning flash on the world and sky is held at this brightness.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0</real>
+      </map>
+    <key>FSWeatherFillSnow</key>
+      <map>
+      <key>Comment</key>
+      <string>Set to fill the lying snow at once (testing); resets itself.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherFlakeSize</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Snowflake size, times the default, from 0.5 to 3. Larger flakes cover more pixels, so the drops pass costs a little more. 1: as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>1.0</real>
+      </map>
+    <key>FSWeatherSnowDensity</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. How many snowflakes fall, times the default, from 0.5 to 3. The drops pass costs about in proportion. 1: as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>1.0</real>
+      </map>
+    <key>FSWeatherShelterDebug</key>
+      <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Draws the weather's overhead shelter map (the depth of the roofs around the camera, seen from above) in the lower right corner of the screen. Keeps the map drawn while weather is off.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSWeatherTrailDebug</key>
+      <map>
+      <key>Comment</key>
+      <string>Debug: 1 shows the trail map raw on the snow, 2 also skips the trail map's surface test.</string>
+      <key>Persist</key>
+      <integer>0</integer>
+      <key>Type</key>
+      <string>U32</string>
+      <key>Value</key>
+      <integer>0</integer>
+      </map>
+    <key>FSMouselookAltToggle</key>
+    <map>
+      <key>Comment</key>
+      <string>In mouselook, a quick tap of Alt on its own frees the mouse pointer, so HUDs can be clicked and moving the mouse does not turn the avatar, until Alt is tapped again. Holding Alt still works as before. Leaving mouselook captures the pointer again. Off: only holding Alt frees it, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
     <key>FSMouselookCombatFeatures</key>
       <map>
       <key>Comment</key>
@@ -26591,6 +27178,17 @@ Change of this parameter will affect the layout of buttons in notification toast
     <map>
       <key>Comment</key>
       <string>If enabled, show permission columns in the contacts list</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
+    <key>FSFriendListColumnShowLastSeen</key>
+    <map>
+      <key>Comment</key>
+      <string>If enabled, show when each friend was last seen online in the contacts list</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
@@ -28077,6 +28675,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <real>2.5</real>
     </map>
+    <key>FSPerfAlphaVBOITCheapHidden</key>
+    <map>
+      <key>Comment</key>
+      <string>With FSRenderAlphaVBOIT: a see-through layer that the layers in front of it hide more than this much (0.03 = less than 3 % of it shows) is lit the cheap way (one sun shadow sample, the sky's ambient light instead of reflections, the four nearest local lights), since too little of it shows to see the difference. Saves time on stacked hair, glass and particles. 0 lights every layer fully, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.03</real>
+    </map>
     <key>FSRenderAlphaVBOITGPUDriven</key>
     <map>
       <key>Comment</key>
@@ -28620,6 +29229,17 @@ Change of this parameter will affect the layout of buttons in notification toast
     <map>
       <key>Comment</key>
       <string>EXPERIMENTAL. With FSPerfShadowStaticCache, when a far shadow map only slid across the world by whole texels (walking, flying, driving), its cached part is copied in shifted and only the strip it uncovered is drawn, instead of drawing the whole map again (Acton, CSM Scrolling, SIGGRAPH 2012 Advances). With FSPerfShadowStaticCacheStable the map then moves just far enough to keep fitting, so the strips stay thin. Shadows look the same. FSPerfShadowBatchStats logs how often it scrolled.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
+    <key>FSPerfShadowStaticCacheGLTF</key>
+    <map>
+      <key>Comment</key>
+      <string>With FSPerfShadowStaticCache, objects with opaque PBR (GLTF) materials that don't move are kept in the far sun shadow cache like other static objects, instead of being drawn into the two far shadow maps at every update. Shadows look the same. Saves GPU and CPU time in scenes with many PBR objects. Off: they are drawn at every update, as before.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
@@ -29518,6 +30138,28 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <real>0.6</real>
     </map>
+    <key>FSRenderEffectiveDrawDistance</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Metres past which an object shows only as far as its linkset's size earns it (FSRenderEffectiveDrawDistanceScale metres per metre of the radius of the sphere around the whole linkset, up to the draw distance, RenderFarClip, which still tells the region what to send). A linkset past its distance is left out of its groups' batches: not drawn, no shadow, no textures requested. It shows again once 10% inside it. With FSRenderFadeIn it dissolves back in, with FSRenderFadeLOD also out. Avatars, attachments, animated objects, HUDs, selected objects and what you sit on always show. 0 (or at least the draw distance) turns it off.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>0.0</real>
+    </map>
+    <key>FSRenderEffectiveDrawDistanceScale</key>
+    <map>
+      <key>Comment</key>
+      <string>With FSRenderEffectiveDrawDistance: metres of view distance per metre of a linkset's radius. At 128 a linkset of 1 m radius shows to the effective distance or 128 m, of 4 m radius to 512 m, of 8 m radius to 1024 m.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>F32</string>
+      <key>Value</key>
+      <real>128.0</real>
+    </map>
     <key>FSRenderGTAO</key>
     <map>
       <key>Comment</key>
@@ -29781,6 +30423,28 @@ Change of this parameter will affect the layout of buttons in notification toast
       <string>Boolean</string>
       <key>Value</key>
       <integer>1</integer>
+    </map>
+    <key>FSPerfAlphaCorePrepassAtCut</key>
+    <map>
+      <key>Comment</key>
+      <string>With FSRenderAlphaCorePrepass and FSRenderAlphaHybridOIT: the depth pass before the solid core pass takes every solid fragment (at or above FSRenderHairAlphaThreshold), not only the fully opaque ones, so only the nearest solid layer of each pixel is lit. Saves time where hair and clothing layers stack. A solid layer behind a nearly opaque one no longer shows through its last few percent. Off: only fully opaque fragments, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
+    </map>
+    <key>FSRenderAlphaPlainCorePrepass</key>
+    <map>
+      <key>Comment</key>
+      <string>EXPERIMENTAL. Test option for the ordinary alpha passes (without FSRenderAlphaHybridOIT or FSRenderAlphaVBOIT on its own): before them, draw the fully opaque parts of every blended surface, rigged or not, as depth only, so a fully opaque blended surface always hides what is behind it, as alpha mask does. Without it, blended in-world objects write no depth, so a part of a mesh drawn later can show over a nearer, fully opaque part of the same mesh. Rigged layers already hide each other, for them it only skips lighting the hidden ones. Costs one extra depth only pass over the blended alpha, and rebuilds the alpha shaders when changed. Off: as in stock Firestorm.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
     </map>
     <key>FSRenderSkinSSS</key>
     <map>
@@ -30302,7 +30966,7 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSRenderTextureCompressNormals</key>
     <map>
       <key>Comment</key>
-      <string>With FSRenderTextureCompress: PBR (GLTF) normal maps are compressed too, as BC5 (x and y at full quality, a quarter of the memory; the shaders rebuild z). Legacy normal maps, which keep a value in their alpha, and specular maps stay as they are.</string>
+      <string>With FSRenderTextureCompress: PBR (GLTF) normal maps are compressed too, in a quarter of the memory: as BC5 (x and y at full quality, the shaders rebuild z), or as BC7 while FSRenderSpecularAA is on, which keeps z so its filter can still tell where distant normal-map detail cancels out (slightly less exact on smooth curved maps). Legacy normal maps, which keep a value in their alpha, and specular maps stay as they are.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
@@ -30467,7 +31131,7 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSRenderFSRMediaMask</key>
     <map>
       <key>Comment</key>
-      <string>With FSRenderFSR on: tells FSR where media on a prim is playing (its picture changed in the last half second), as its transparency and composition mask and in the reactive mask (FSRenderFSRMediaReactive). FSR otherwise takes a video for a still surface and blends its earlier frames into the new one, which left it blocky. Still web pages are left to FSR's history, which keeps them sharp.</string>
+      <string>With FSRenderFSR on: tells FSR where media on a prim is playing (its picture changed in the last half second), as its transparency and composition mask and in the reactive mask (FSRenderFSRMediaReactive). FSR otherwise takes a video for a still surface and blends its earlier frames into the new one, which left it blocky. Still web pages are left to FSR's history, which keeps them sharp. The rain's puddles go in too where rings fall or trails ripple, which FSR otherwise blurred away.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
@@ -32646,6 +33310,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <integer>1</integer>
     </map>
+    <key>FSRenderShaderReloadBanner</key>
+    <map>
+      <key>Comment</key>
+      <string>Show a notice at the top of the window while the shaders reload after a graphics setting changed, then how long the reload took, so the pause is not a silent freeze. The reload starts one frame later so the notice is on screen first. While a slider is still held, it says the reload waits for the mouse to be let go. No cost outside a reload. Off: the viewer pauses without a notice, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
     <key>FSRenderUICap</key>
     <map>
       <key>Comment</key>
@@ -33019,6 +33694,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <string>Boolean</string>
       <key>Value</key>
       <integer>0</integer>
+    </map>
+    <key>FSPerfSunShadowSkipBackFaces</key>
+    <map>
+      <key>Comment</key>
+      <string>Skips the sun shadow lookup on surfaces turned well away from the sun, which get no direct sunlight anyway and are shadowed by their own front. Saves part of the sun shadow pass, more where much of the view faces away from the sun. Skin and alpha masked foliage still look their shadow up, for the light passing through them. Off: every surface looks its shadow up, as before.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
     </map>
     <key>FSRenderShadowSlopeBias</key>
     <map>
@@ -33874,7 +34560,7 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSPerfDiskThread</key>
     <map>
       <key>Comment</key>
-      <string>EXPERIMENTAL. Look assets up in the disk cache on a separate low priority thread instead of the main thread: whether an asset is cached (reading it once there, so the main thread's later read comes from memory) and the last access time of cached files when they are opened. Cached animations go through the same lookup. Helps when content arrives in bursts and the cache is on a slow disk or scanned by antivirus software; a cached asset becomes ready about a frame later.</string>
+      <string>EXPERIMENTAL. Look assets up in the disk cache on a separate low priority thread instead of the main thread: whether an asset is cached (reading it once there, so the main thread's later read comes from memory) and the last access time of cached files when they are opened. Cached animations go through the same lookup, and their files are read there too. The debug info file rewritten on each region entry is written there, and log file lines below warnings go to disk from a writer thread (warnings and errors are still written at once). Helps when content arrives in bursts and the cache is on a slow disk or scanned by antivirus software; a cached asset becomes ready about a frame later.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
@@ -34311,6 +34997,17 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Value</key>
       <integer>1</integer>
     </map>
+    <key>FSObjectRetentionFollowsFreeMemory</key>
+    <map>
+      <key>Comment</key>
+      <string>Keep out-of-view objects loaded (within SceneLoadMinRadius, and behind the camera within SceneLoadRearMaxRadiusFraction of the draw distance) while the system has free memory, even when the viewer itself is past SceneLoadHighMemoryBound: full retention from 6 GB free, scaling down to none at 2 GB free. Otherwise a viewer in a busy scene is always past the bound, objects beside and behind the camera are only loaded within 2 m, and they pop in as the camera turns. FSObjectRetentionFollowsTextureBudget still applies on top. Off: retention follows the viewer's own memory alone, as in stock Firestorm.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>1</integer>
+    </map>
     <key>FSTextureBiasHoldSeconds</key>
     <map>
       <key>Comment</key>
@@ -34369,13 +35066,24 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>FSVRAMPagingRecovery</key>
     <map>
       <key>Comment</key>
-      <string>When the viewer goes over the video memory budget Windows grants it (supersampling, a crowd, another program taking video memory), the OS moves some of its allocations to system memory, and the driver doesn't move them back: the frame stays several times slower until a relog. With this on, once some has stayed in system memory for 10 s and video memory has room for it again, the render targets, shadow maps, reflection probes and GPU-driven vertex arenas are recreated, as a graphics setting change does, and the geometry store's content is rebuilt into new chunks, so they are allocated in video memory again. One short hitch; at most once a minute, less often when a recovery didn't help (then what is left is textures or buffers it doesn't recreate). Windows only (DXGI). Logged as FSVRAMPaging.</string>
+      <string>When the viewer goes over the video memory budget Windows grants it (supersampling, a crowd, another program taking video memory), the OS moves some of its allocations to system memory, and the driver doesn't move them back: the frame stays several times slower until a relog. With this on, once some has stayed in system memory for 10 s and video memory has room for it again (only growth while video memory was near the budget counts: below it, the driver keeps some buffers in system memory on purpose, which AMD does a lot), the render targets, shadow maps, reflection probes and GPU-driven vertex arenas are recreated, as a graphics setting change does, and the geometry store's content is rebuilt into new chunks, so they are allocated in video memory again. One short hitch; at most once a minute, less often when a recovery didn't help (then what is left is textures or buffers it doesn't recreate). Windows only (DXGI). Logged as FSVRAMPaging.</string>
       <key>Persist</key>
       <integer>1</integer>
       <key>Type</key>
       <string>Boolean</string>
       <key>Value</key>
       <integer>1</integer>
+    </map>
+    <key>FSLogMemoryCommit</key>
+    <map>
+      <key>Comment</key>
+      <string>Logs the viewer's memory commit every minute next to what it counts (textures, vertex buffers, render targets, images), and every 5 minutes or when the commit jumps by 2 GB a walk of its address space on a worker thread, by kind of memory and allocation size. For finding why the viewer commits far more memory than it uses. No visible change, and nothing waits on it. Off (the default): no FSMemoryCommit lines. Windows only.</string>
+      <key>Persist</key>
+      <integer>1</integer>
+      <key>Type</key>
+      <string>Boolean</string>
+      <key>Value</key>
+      <integer>0</integer>
     </map>
     <key>FSVRAMPagingRecoverTextures</key>
     <map>

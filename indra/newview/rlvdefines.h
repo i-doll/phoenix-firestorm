@@ -288,6 +288,10 @@ enum ERlvBehaviour {
     // IM message customization (force only)
     RLV_BHVR_BLOCKEDIMMSG,          // "blockedimmsg" - temporarily override blocked sendim message
 
+    // Weather (FSWeather, fsweatherscript.h)
+    RLV_BHVR_SETWEATHER,            // "setweather" - =n|y holds the weather a script sets; :<words>=force sets it
+    RLV_BHVR_GETWEATHER,            // "getweather" - replies with the weather a script set, or "clear"
+
     RLV_BHVR_COUNT,
     RLV_BHVR_UNKNOWN
 };

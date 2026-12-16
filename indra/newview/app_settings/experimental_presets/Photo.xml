@@ -52,6 +52,8 @@
     <boolean>1</boolean>
     <key>FSRenderCreaseAO</key>
     <boolean>1</boolean>
+    <key>FSRenderGPUOcclusionCulling</key>
+    <boolean>0</boolean>
     <key>FSRenderGTAO</key>
     <boolean>1</boolean>
     <key>FSRenderGTAOIntensity</key>

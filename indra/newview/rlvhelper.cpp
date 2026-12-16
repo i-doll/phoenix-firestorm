@@ -145,6 +145,7 @@ RlvBehaviourDictionary::RlvBehaviourDictionary()
     addEntry(new RlvBehaviourGenericToggleProcessor<RLV_BHVR_SETDEBUG, RLV_OPTION_NONE>("setdebug"));
     addEntry(new RlvBehaviourGenericToggleProcessor<RLV_BHVR_SETENV, RLV_OPTION_NONE>("setenv"));
     addEntry(new RlvBehaviourGenericToggleProcessor<RLV_BHVR_LOCKENV, RLV_OPTION_NONE>("lockenv"));
+    addEntry(new RlvBehaviourGenericToggleProcessor<RLV_BHVR_SETWEATHER, RLV_OPTION_NONE>("setweather", RlvBehaviourInfo::BHVR_EXTENDED));
     addEntry(new RlvBehaviourGenericProcessor<RLV_OPTION_NONE>("setgroup", RLV_BHVR_SETGROUP));
     addEntry(new RlvBehaviourGenericProcessor<RLV_OPTION_NONE_OR_EXCEPTION>("share", RLV_BHVR_SHARE, RlvBehaviourInfo::BHVR_STRICT));
     addEntry(new RlvBehaviourInfo("sharedunwear",           RLV_BHVR_SHAREDUNWEAR,          RLV_TYPE_ADDREM, RlvBehaviourInfo::BHVR_EXTENDED));
@@ -332,6 +333,7 @@ RlvBehaviourDictionary::RlvBehaviourDictionary()
     addEntry(new RlvForceProcessor<RLV_BHVR_TPTO>("tpto"));
     addEntry(new RlvBehaviourInfo("unsit",                  RLV_BHVR_UNSIT,                 RLV_TYPE_FORCE));
     addEntry(new RlvForceProcessor<RLV_BHVR_BLOCKEDIMMSG>("blockedimmsg"));
+    addEntry(new RlvForceProcessor<RLV_BHVR_SETWEATHER>("setweather", RlvBehaviourInfo::BHVR_EXTENDED));
 
     //
     // Reply-only
@@ -352,6 +354,7 @@ RlvBehaviourDictionary::RlvBehaviourDictionary()
     addEntry(new RlvReplyProcessor<RLV_BHVR_GETCOMMAND>("getcommand", RlvBehaviourInfo::BHVR_EXTENDED));
     addEntry(new RlvBehaviourInfo("getgroup",               RLV_BHVR_GETGROUP,              RLV_TYPE_REPLY));
     addEntry(new RlvReplyProcessor<RLV_BHVR_GETHEIGHTOFFSET>("getheightoffset", RlvBehaviourInfo::BHVR_EXTENDED));
+    addEntry(new RlvReplyProcessor<RLV_BHVR_GETWEATHER>("getweather", RlvBehaviourInfo::BHVR_EXTENDED));
     addEntry(new RlvBehaviourInfo("getinv",                 RLV_BHVR_GETINV,                RLV_TYPE_REPLY));
     addEntry(new RlvBehaviourInfo("getinvworn",             RLV_BHVR_GETINVWORN,            RLV_TYPE_REPLY));
     addEntry(new RlvBehaviourInfo("getoutfit",              RLV_BHVR_GETOUTFIT,             RLV_TYPE_REPLY));

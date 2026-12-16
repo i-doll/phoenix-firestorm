@@ -192,6 +192,7 @@ bool LLPipeline::drawColoredShadowCasters(LLRenderTarget& target, LLDrawInfo** c
                 {
                     continue;
                 }
+                if (rigged && fsShadowSkipsAvatar(params->mAvatar)) continue; // <FS:Trish/> FSRenderAvatarShadowCascades: no tint where the avatar casts no depth
 
                 // Only plain source-over blending filters light: additive and other custom blends
                 // (glow, light beams) don't, and a legacy material in this pass for another reason
@@ -294,7 +295,10 @@ void LLPipeline::renderGeomShadow(LLCamera& camera)
     LL_PROFILE_GPU_ZONE("renderGeomShadow");
     U32 cur_type = 0;
 
-    LLGLEnable cull(GL_CULL_FACE);
+    // <FS:Trish> Weather: no face culling in the shelter map (terrain, trees)
+    //LLGLEnable cull(GL_CULL_FACE);
+    LLGLEnable cull(sShelterRender ? 0 : GL_CULL_FACE);
+    // </FS:Trish>
 
     LLVertexBuffer::unbind();
 

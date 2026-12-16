@@ -54,7 +54,7 @@ namespace
         return name;
     }
 
-    // whether this view draws water (as LLDrawPoolWater decides it, see fs_water_will_draw there)
+    // whether this view draws water (as LLDrawPoolWater decides it, see fs_water_will_draw in fsdrawpoolwater.cpp)
     bool water_drawn()
     {
         LLDrawPool* pool = gPipeline.findPool(LLDrawPool::POOL_WATER);

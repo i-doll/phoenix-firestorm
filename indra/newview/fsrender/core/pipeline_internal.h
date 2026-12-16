@@ -133,6 +133,15 @@
 #include "fsrender/lighting/fspointlightbatch.h" // <FS:Trish/> batched local lights
 #include "fsrender/lighting/fsclusteredlights.h" // <FS:Trish/> clustered local lights
 #include "fsrender/shadows/fspointlightshadows.h" // <FS:Trish/> FSRenderLocalLightShadows
+#include "fsprecipitation.h" // <FS:Trish/> Weather
+#include "fsshelter.h" // <FS:Trish/> Weather
+#include "fsweathermath.h" // <FS:Trish/> Weather
+#include "fsweather.h" // <FS:Trish/> Weather
+#include "fssnowmemory.h" // <FS:Trish/> Weather: lying snow
+#include "fsavatarweather.h" // <FS:Trish/> Weather: avatars gather snow and get wet
+#include "fssnowtrails.h" // <FS:Trish/> Weather: snow trails
+#include "fsdeepsnow.h" // <FS:Trish/> Weather: deep snow
+#include "fsthunder.h" // <FS:Trish/> Weather: thunder
 #include "fsrender/lighting/fsspotlightbatch.h" // <FS:Trish/> batched unshadowed spotlights
 #include "llsnapshotlivepreview.h" // <FS:Beq/> for snapshotFrame
 // #include "llpanelface.h"  // <FS:Zi> switchable edit texture/materials panel - include not needed
@@ -280,6 +289,11 @@ void fs_bind_water_caustics(LLGLSLShader& shader);
 // hashed patterns (caustics, underwater shafts) to the world across region crossings
 glm::vec2 fs_agent_origin_wrapped();
 void fs_bind_wet_shore(LLGLSLShader& shader);
+bool fs_snow_has_units(const LLGLSLShader& shader, S32 shelter_unit, S32 units); // <FS:Trish/> Weather: lying snow
+S32 fs_snow_units_needed(LLGLSLShader& shader); // <FS:Trish/> Weather: the snow's units a lighting program takes
+bool fs_bind_rain_ground(LLGLSLShader& shader, S32 shelter_unit, bool snow_units, bool trail_units); // <FS:Trish/> Weather: true with the snow on (the weather pass: anything to draw)
+void fs_release_snow_textures(); // <FS:Trish/> Weather: lying snow
+S32 fs_weather_first_unit(LLGLSLShader& soften, bool clustered); // <FS:Trish/> Weather: the roof map's unit in a soften program
 bool fs_light_map_blurred();
 LLRenderTarget* fs_render_gtao_half(LLRenderTarget* light_map);
 LLRenderTarget* fs_render_indirect(LLRenderTarget* screen);

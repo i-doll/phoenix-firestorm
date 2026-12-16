@@ -34,12 +34,29 @@ in vec2 texcoord0;
 out vec3 vary_normal;
 
 out vec2 vary_texcoord0;
+// <FS:Trish> Weather: the raw texture coordinates, for the snow patches (fsAvatarWeatherF.glsl)
+#ifdef FS_AVATAR_WEATHER
+out vec3 fs_av_rest_n; // the rest pose normal of a rigged or system mesh, 0 for anything else (fsAvatarWeatherF.glsl)
+out vec3 fs_av_rest_p; // with fs_av_rest_n: the rest pose position (object space), for the snow's patches
+uniform mat4 modelview_matrix;
+out vec2 fs_av_uv;
+out vec3 fs_av_pos; // eye space, for the snow's tangent frame
+#endif
+// </FS:Trish>
 
 void main()
 {
     //transform vertex
     gl_Position = modelview_projection_matrix * vec4(position.xyz, 1.0);
     vary_texcoord0 = (texture_matrix0 * vec4(texcoord0,0,1)).xy;
+    // <FS:Trish> Weather
+#ifdef FS_AVATAR_WEATHER
+    fs_av_rest_n = vec3(0.0); // no rest pose here: placed by its normal as drawn
+    fs_av_rest_p = vec3(0.0);
+    fs_av_uv = texcoord0;
+    fs_av_pos = (modelview_matrix * vec4(position.xyz, 1.0)).xyz;
+#endif
+    // </FS:Trish>
 
     vary_normal = normalize(normal_matrix * normal);
 }

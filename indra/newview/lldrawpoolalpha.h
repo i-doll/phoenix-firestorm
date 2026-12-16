@@ -30,6 +30,7 @@
 #include "lldrawpool.h"
 #include "llrender.h"
 #include "llframetimer.h"
+#include "fsrender/gpudriven/fsgpudrivenalpha.h" // <FS:Trish/> EFSGDDAlphaPass
 
 class LLFace;
 class LLColor4;
@@ -105,63 +106,6 @@ private:
     bool TexSetup(LLDrawInfo* draw, bool use_material);
     void RestoreTexSetup(bool tex_setup);
 
-    // <FS:Trish> Switch the non-rigged alpha shaders between stock and WBOIT output (FSVBOIT::EOutput)
-    //void setWBOITOutput(bool enable);
-    void setWBOITOutput(S32 output);
-    // One order-independent accumulation of the source-over draws: WBOIT, with FSRenderAlphaVBOIT the extinction
-    // splat and integration first. with_rigged: the rigged draws too (hybrid OIT). False without the targets.
-    bool renderOITAccumulation(bool with_rigged);
-    // FSRenderAlphaGlassScattering: the shaders' fs_glass bits. SPLIT: glass-like fragments leave the hybrid's core
-    // pass for its fringe; WRITE: the accumulation writes the glass terms (uniforms from LLPipeline::fsCopyGlassScene)
-    enum EGlassMode
-    {
-        FS_GLASS_OFF = 0,
-        FS_GLASS_SPLIT = 1,
-        FS_GLASS_WRITE = 2,
-    };
-    void setGlassUniforms(S32 mode);
-    // Whether any draw this pool's accumulation takes could be glass-like by the shaders' rule (a conservative
-    // superset: textures and specular AA can only make fewer fragments glass-like). False: no scene copy, mips,
-    // glass attachment or glass composite for this pool this frame. False too while the setting is off.
-    bool fsPoolHasGlass();
-    // </FS:Trish>
-
-    // <FS:Trish> Two-pass rigged alpha (FSRenderHairTwoPass). The values are the shaders' fs_hair_pass.
-    enum EHairPass
-    {
-        HAIR_OFF = 0,   // stock: one sorted, blended, depth writing pass
-        HAIR_CORE,      // coverage at or above the threshold only, blended, writes depth
-        HAIR_FRINGE,    // coverage below the threshold only, blended over the core, no depth writes
-        HAIR_DEPTH,     // depth only, every fragment the stock pass would have written
-        HAIR_OPAQUE,    // FSRenderAlphaCorePrepass: depth only, the fully opaque part of the core, ahead of the core pass
-    };
-    // FSRenderAlphaCorePrepass: the core's fully opaque fragments as depth first, so the layers they hide are
-    // rejected before the core pass lights them
-    void renderCorePrepass(bool vboit_only = false);
-    void renderGLTFAlpha();             // <FS:Trish/> FSRenderAlphaVBOIT on its own: the GLTF alpha the core pass drew
-    bool renderRiggedAlphaTwoPass();
-    void setHairUniforms(F32 threshold, bool reset);
-    EHairPass mHairPass = HAIR_OFF;
-    // Hybrid order-independent transparency (FSRenderAlphaHybridOIT): solid cores of all blended alpha
-    // depth sorted, the soft rest accumulated by WBOIT. False when the stock or older paths apply.
-    bool renderHybridOIT();
-    bool mFSHybridOIT = false;          // inside renderHybridOIT
-    // FSRenderAlphaHybridOITDistance: which groups renderAlpha takes while the hybrid OIT splits them by distance
-    enum EFSDistanceSplit : U8 { FS_SPLIT_ALL, FS_SPLIT_NEAR, FS_SPLIT_FAR };
-    EFSDistanceSplit mFSDistanceSplit = FS_SPLIT_ALL;
-    F32 mFSSplitDistance = 0.f;         // metres from the camera to the group's box
-    // </FS:Trish>
-
-    // <FS:Trish> Whether the current forwardRender pass writes depth (FSPerfAlphaGlowSkip)
-    bool mFSWriteDepth = false;
-    // </FS:Trish>
-
-    // <FS:Trish> FSRenderLowResParticles (fslowresparticles.h): the FSLowResParticles::EMode of the passes, OFF
-    // (0) but in the main view's post-water pool. renderLowResParticles draws the particles its passes skipped.
-    S32 mFSLowRes = 0;
-    void renderLowResParticles();
-    // </FS:Trish>
-
     // our 'normal' alpha blend function for this pass
     LLRender::eBlendFactor mColorSFactor;
     LLRender::eBlendFactor mColorDFactor;
@@ -170,6 +114,7 @@ private:
 
     // if true, we're executing a rigged render pass
     bool mRigged = false;
+    #include "fsrender/transparency/fsdrawpoolalphamembers.h" // <FS:Trish/> the fork's LLDrawPoolAlpha members, inside the class
 };
 
 #endif // LL_LLDRAWPOOLALPHA_H

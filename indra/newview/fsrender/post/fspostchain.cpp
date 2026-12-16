@@ -67,10 +67,10 @@ void FSPostChain::run()
     static LLCachedControl<bool> has_hdr(gSavedSettings, "RenderHDREnabled", true);
     mHDR = gGLManager.mGLVersion > 4.05f && has_hdr();
 
-    mPipe.mLensDoF.mActive = false; // <FS:Trish/> renderDoF sets it again when depth of field runs
-    mPipe.mFSNoPost = fs_tonemap_no_post(); // <FS:Trish/> bloom is skipped when tonemap won't read it
+    mPipe.mLensDoF.mActive = false; // renderDoF sets it again when depth of field runs
+    mPipe.mFSNoPost = fs_tonemap_no_post(); // bloom is skipped when tonemap won't read it
 
-    // <FS:Trish> Avatars only snapshot. These passes reuse the exposure and the SSR history of the
+    // Avatars only snapshot. These passes reuse the exposure and the SSR history of the
     // full scene render taken just before them, so the avatars are exposed and reflect as they do
     // in the world. Effects that spread light across the frame (glow, bloom, sun rays, depth of
     // field, anti-aliasing, lens effects, vignette) are skipped: they would smear the avatars into
@@ -82,11 +82,10 @@ void FSPostChain::run()
         mPipe.presentAvatarOnlyAlpha();
         return;
     }
-    // </FS:Trish>
 
-    mCASLate = false; // <FS:Trish/> FSRenderCASAfterAA, decided with the tone mapping below
-    mTAADone = false; // <FS:Trish/> FSRenderTAA: it replaces FXAA and SMAA below
-    sFSTonemapVignette = false; // <FS:Trish/> FSRenderVignetteInTonemap, the same
+    mCASLate = false; // FSRenderCASAfterAA, decided with the tone mapping below
+    mTAADone = false; // FSRenderTAA: it replaces FXAA and SMAA below
+    sFSTonemapVignette = false; // FSRenderVignetteInTonemap, the same
     if (mHDR)
     {
         prepareHDRScene();
@@ -94,6 +93,12 @@ void FSPostChain::run()
     }
     else
     {
+        // Weather: without HDR (and so without TAA), before the gamma correction; never in an avatars only render
+        // (mAvatarsOnly needs HDR, so it is asked of the pipeline here)
+        if (!LLPipeline::isAvatarOnlyRender())
+        {
+            FSPrecipitation::render();
+        }
         mPipe.gammaCorrect(&mPipe.mRT->screen, &mPipe.mPostPingMap);
     }
 
@@ -102,6 +107,11 @@ void FSPostChain::run()
     glowAndDepthOfField();
     antiAlias();
     FSFrameHooks::run(FSFramePoint::PostAfterAntiAlias, mPipe, FSFrameData::get().mActive && !mAvatarsOnly, &mSource, &mTarget);
+    // Weather under FSR: the drops, sharp at window size and outside its history (prepareHDRScene drew the rest)
+    if (mHDR && !mAvatarsOnly && mSource && FSFSR::frameActive() && gFSPrecipitationDisplayProgram.isComplete())
+    {
+        FSPrecipitation::render_display(*mSource);
+    }
     finishingEffects();
     FSFrameHooks::run(FSFramePoint::PostAfterFinishing, mPipe, FSFrameData::get().mActive && !mAvatarsOnly, &mSource, &mTarget);
     visualize();
@@ -120,7 +130,7 @@ void FSPostChain::run()
 void FSPostChain::prepareHDRScene()
 {
     LLPipeline& pipe = mPipe;
-    // <FS:Trish> Avatars only snapshot
+    // Avatars only snapshot
     //copyScreenSpaceReflections(&mRT->screen, &mSceneMap);
     mToneMapSource = &pipe.mRT->screen;
     if (mAvatarsOnly)
@@ -147,9 +157,26 @@ void FSPostChain::prepareHDRScene()
         return;
     }
 
-    // <FS:Trish> FSRenderTAA: on the HDR scene, before anything reads it (the SSR copy, bloom,
+    // FSRenderTAA: on the HDR scene, before anything reads it (the SSR copy, bloom,
     // exposure, tone mapping); the rays and dust motes added below need no anti-aliasing
     mTAADone = FSTAA::resolve(pipe.mRT->screen, pipe.mRT->deferredScreen, &pipe.mFSTagDepth, &pipe.mExposureMap, pipe.mScreenTriangleVB);
+    // Weather under FSR: the bolts before the reactive mask, so FSR takes them from this frame instead of blending
+    // them into its history, and with the jitter FSR takes back out of every pixel. The drops follow after FSR
+    // (run(), below the upscale): thin streaks still faded in its history. Without FSR both stay after the SSR copy,
+    // below. The haze is in the scene already, drawn before the alpha (FSPrecipitation::renderHaze).
+    const bool fs_weather_before_fsr = FSFSR::frameActive();
+    if (fs_weather_before_fsr)
+    {
+        FSTAA::JitterScope fs_weather_jitter(true);
+        if (gFSPrecipitationDisplayProgram.isComplete())
+        {
+            FSPrecipitation::render_scene();
+        }
+        else
+        {
+            FSPrecipitation::render();
+        }
+    }
     {
         // render-architecture: the HDR scene with its alpha (FSR's reactive mask); the screen target stays the source
         LLRenderTarget* hdr_source = &pipe.mRT->screen;
@@ -187,30 +214,32 @@ void FSPostChain::prepareHDRScene()
         fs_render_taa_overlays(pipe, fs_taa_debug_alpha);
         pipe.popRenderTypeMask();
     }
-    // </FS:Trish>
-    // <FS:Trish> GCP: the scene the next frame's screen-space reflections trace, and its Hi-Z
+    // GCP: the scene the next frame's screen-space reflections trace, and its Hi-Z
     // pyramid. The scene staged before the post-water alpha, not mRT->screen (see there).
     pipe.copyScreenSpaceReflections(&pipe.mRT->screen, &pipe.mSceneMap);
     pipe.buildHiZBuffer();
-    // </FS:Trish>
 
-    // <FS:Trish> Added into the HDR scene before exposure is measured, so the exposure accounts
+    // Added into the HDR scene before exposure is measured, so the exposure accounts
     // for them. After the SSR copy, so reflections don't pick them up a second time.
     pipe.renderSunRays();
-    pipe.renderUnderwaterRays(); // <FS:Trish/> Underwater light rays, instead of the sun rays under water
+    pipe.renderUnderwaterRays(); // Underwater light rays, instead of the sun rays under water
     pipe.renderSpotVolumetrics();
-    // <FS:Trish> FSRenderMergePostPasses: the rays the projector light did not take into its composite
+    // FSRenderMergePostPasses: the rays the projector light did not take into its composite
     if (sFSPendingRayMap)
     {
         fs_composite_rays(pipe.mRT->screen, pipe.mRT->deferredScreen, pipe.mScreenTriangleVB, sFSPendingRayMap, sFSPendingRayColor);
         sFSPendingRayMap = nullptr;
     }
-    // </FS:Trish>
-    pipe.renderDustMotes(); // <FS:Trish/> Dust motes, lit by the two passes above
+    pipe.renderDustMotes(); // Dust motes, lit by the two passes above
+    // Weather: rain and snow, after the TAA resolve (thin fast streaks would smear or
+    // flicker in its history) and the SSR copy, before bloom, exposure and tone mapping
+    if (!fs_weather_before_fsr)
+    {
+        FSPrecipitation::render();
+    }
     pipe.renderBloom();
-    // </FS:Trish>
 
-    // <FS:Trish> With a fixed exposure range the exposure shader's target doesn't depend on luminance
+    // With a fixed exposure range the exposure shader's target doesn't depend on luminance
     //generateLuminance(&mRT->screen, &mLuminanceMap);
     F32 exp_min, exp_max;
     pipe.getExposureRange(exp_min, exp_max);
@@ -218,30 +247,27 @@ void FSPostChain::prepareHDRScene()
     {
         pipe.generateLuminance(&pipe.mRT->screen, &pipe.mLuminanceMap);
     }
-    // </FS:Trish>
 
     pipe.generateExposure(&pipe.mLuminanceMap, &pipe.mExposureMap);
-    // <FS:Trish> FSRenderLensFlareHQ: how much of the sun is uncovered and how bright, on the resolved
+    // FSRenderLensFlareHQ: how much of the sun is uncovered and how bright, on the resolved
     // HDR scene with this frame's exposure, for the lens effects pass to draw the flare from
     FSLensFlare::measureSun(pipe.mRT->screen, pipe.mRT->deferredScreen, pipe.mExposureMap, pipe.mScreenTriangleVB);
-    // </FS:Trish>
 }
 
 void FSPostChain::toneMap()
 {
     LLPipeline& pipe = mPipe;
-    // <FS:Trish> FSRenderTAA: CAS is TAA's sharpening, once, at FSRenderTAASharpness (applyCAS)
+    // FSRenderTAA: CAS is TAA's sharpening, once, at FSRenderTAASharpness (applyCAS)
     //static LLCachedControl<F32> cas_sharpness(gSavedSettings, "RenderCASSharpness", 0.4f);
     static LLCachedControl<F32> cas_setting(gSavedSettings, "RenderCASSharpness", 0.4f);
     sFSCASSharpness = mTAADone ? FSTAA::casSharpness() : -1.f;
     const F32 cas_sharpness = mTAADone ? sFSCASSharpness : (F32)cas_setting;
-    // </FS:Trish>
-    // <FS:Trish> Avatars only snapshot: sharpening would ring against the black background
+    // Avatars only snapshot: sharpening would ring against the black background
     //bool apply_cas = cas_sharpness != 0.0f && gCASProgram.isComplete() && gCASLegacyGammaProgram.isComplete();
     //tonemap(&mRT->screen, apply_cas ? &mRT->deferredLight : &mPostPingMap, !apply_cas);
     bool apply_cas = !mAvatarsOnly && cas_sharpness != 0.0f && gCASProgram.isComplete() && gCASLegacyGammaProgram.isComplete();
-    apply_cas = apply_cas && !FSDynamicResolution::upscalerReplacesCAS(&pipe.mRT->screen); // <FS:Trish/> NIS present sharpens instead
-    // <FS:Trish> FSRenderCASAfterAA: sharpen after anti-aliasing (below), so CAS doesn't harden the
+    apply_cas = apply_cas && !FSDynamicResolution::upscalerReplacesCAS(&pipe.mRT->screen); // NIS present sharpens instead
+    // FSRenderCASAfterAA: sharpen after anti-aliasing (below), so CAS doesn't harden the
     // stair steps the anti-aliasing then has to fight; the tone mapper writes the post buffer itself
     static LLCachedControl<bool> cas_after_aa(gSavedSettings, "FSRenderCASAfterAA", false);
     // FSRenderVignetteInTonemap: only where the tone mapper writes the display encoded image and
@@ -254,9 +280,7 @@ void FSPostChain::toneMap()
     mCASLate = apply_cas && (cas_after_aa || fs_vignette_wanted);
     apply_cas = apply_cas && !mCASLate;
     sFSTonemapVignette = fs_vignette_wanted && !apply_cas;
-    // </FS:Trish>
     pipe.tonemap(mToneMapSource, apply_cas ? &pipe.mRT->deferredLight : &pipe.mPostPingMap, !apply_cas);
-    // </FS:Trish>
 
     if (apply_cas)
     {
@@ -268,26 +292,24 @@ void FSPostChain::toneMap()
 void FSPostChain::glowAndDepthOfField()
 {
     LLPipeline& pipe = mPipe;
-    // <FS:Trish> Avatars only snapshot: no glow
+    // Avatars only snapshot: no glow
     //generateGlow(&mPostPingMap);
     if (!mAvatarsOnly)
     {
         pipe.generateGlow(&pipe.mPostPingMap);
     }
-    // </FS:Trish>
 
     mSource = &pipe.mPostPingMap;
     mTarget = &pipe.mPostPongMap;
 
-    // <FS:Trish> With glow off this was a full screen copy adding a cleared buffer
+    // With glow off this was a full screen copy adding a cleared buffer
     //combineGlow(sourceBuffer, targetBuffer);
     //std::swap(sourceBuffer, targetBuffer);
-    if (LLPipeline::sRenderGlow && !mAvatarsOnly) // <FS:Trish/> Avatars only snapshot: no glow
+    if (LLPipeline::sRenderGlow && !mAvatarsOnly) // Avatars only snapshot: no glow
     {
         pipe.combineGlow(mSource, mTarget);
         std::swap(mSource, mTarget);
     }
-    // </FS:Trish>
 
     gGLViewport[0] = gViewerWindow->getWorldViewRectRaw().mLeft;
     gGLViewport[1] = gViewerWindow->getWorldViewRectRaw().mBottom;
@@ -298,7 +320,7 @@ void FSPostChain::glowAndDepthOfField()
     if((LLPipeline::RenderDepthOfFieldInEditMode || !LLToolMgr::getInstance()->inBuildMode()) &&
         LLPipeline::RenderDepthOfField &&
         !gCubeSnapshot &&
-        !mAvatarsOnly) // <FS:Trish/> Avatars only snapshot
+        !mAvatarsOnly) // Avatars only snapshot
     {
         pipe.renderDoF(mSource, mTarget);
         std::swap(mSource, mTarget);
@@ -308,15 +330,14 @@ void FSPostChain::glowAndDepthOfField()
 void FSPostChain::antiAlias()
 {
     LLPipeline& pipe = mPipe;
-    FSVRS::buildRateImage(mSource, &pipe.mRT->deferredScreen); // <FS:Trish/> Variable rate shading: next frame's rates
+    FSVRS::buildRateImage(mSource, &pipe.mRT->deferredScreen); // Variable rate shading: next frame's rates
 
-    // <FS:Trish> Avatars only snapshot: anti-aliasing would blend the edges with the black background
+    // Avatars only snapshot: anti-aliasing would blend the edges with the black background
     // if (RenderFSAAType == 1)
     if (mAvatarsOnly || mTAADone || FSFSR::frameActive()) // FSRenderTAA: anti-aliased already; FSRenderFSR: anti-aliases itself
     {
     }
     else if (LLPipeline::RenderFSAAType == 1)
-    // </FS:Trish>
     {
         pipe.applyFXAA(mSource, mTarget);
         std::swap(mSource, mTarget);
@@ -328,7 +349,7 @@ void FSPostChain::antiAlias()
         std::swap(mSource, mTarget);
     }
 
-    // <FS:Trish> FSRenderCASAfterAA: sharpen the anti-aliased image
+    // FSRenderCASAfterAA: sharpen the anti-aliased image
     if (mCASLate)
     {
         sFSCASLate = true;
@@ -336,7 +357,6 @@ void FSPostChain::antiAlias()
         sFSCASLate = false;
         std::swap(mSource, mTarget);
     }
-    // </FS:Trish>
 }
 
 void FSPostChain::finishingEffects()
@@ -344,20 +364,19 @@ void FSPostChain::finishingEffects()
     LLPipeline& pipe = mPipe;
     // <FS:Beq> Restore shader post proc for Vignette
     LLRenderTarget* auxActiveBuffer = mSource;
-    // <FS:Trish> Use whichever ping/pong buffer isn't the source, it depends on glow and DoF
+    // Use whichever ping/pong buffer isn't the source, it depends on glow and DoF
     //LLRenderTarget* auxTargetBuffer = RenderFSAAType ? &mRT->screen : &mPostPingMap;
     LLRenderTarget* auxTargetBuffer = LLPipeline::RenderFSAAType ? &pipe.mRT->screen : (mSource == &pipe.mPostPingMap ? &pipe.mPostPongMap : &pipe.mPostPingMap);
-    // </FS:Trish>
     // render-architecture: a frame point replaced the chain's image with one of its own (FSR's window sized upscale):
     // the finishing effects go on in the pair it gave, at its size
     if (mTarget && mSource != &pipe.mRT->screen && mSource != &pipe.mPostPingMap && mSource != &pipe.mPostPongMap)
     {
         auxTargetBuffer = mTarget;
     }
-    // <FS:Trish> FSRenderMergePostPasses: the vignette in the lens effects pass, when nothing runs between them
+    // FSRenderMergePostPasses: the vignette in the lens effects pass, when nothing runs between them
     sFSFoldVignette = !mAvatarsOnly && fs_merge_post_passes() && LLPipeline::RenderVignette.mV[0] > 0.f &&
                       !RlvActions::hasBehaviour(RLV_BHVR_SETSPHERE) &&
-                      !sFSTonemapVignette; // <FS:Trish/> FSRenderVignetteInTonemap: done already
+                      !sFSTonemapVignette; // FSRenderVignetteInTonemap: done already
     if (sFSFoldVignette)
     {
         // The lens effects pass stores its image in its target, the vignette pass reads it back and stores its own
@@ -370,16 +389,14 @@ void FSPostChain::finishingEffects()
         sFSVignetteQuantize[0] = levels(auxTargetBuffer);
         sFSVignetteQuantize[1] = sFSVignetteQuantize[0] > 0.f ? 0.f : levels(auxActiveBuffer); // it writes to the target itself
     }
-    bool fs_vignette_done = sFSTonemapVignette; // <FS:Trish/> FSRenderVignetteInTonemap
-    // </FS:Trish>
-    // <FS:Trish> Lens effects, on the anti-aliased image so the aberration and grain stay crisp
+    bool fs_vignette_done = sFSTonemapVignette; // FSRenderVignetteInTonemap
+    // Lens effects, on the anti-aliased image so the aberration and grain stay crisp
     if (!mAvatarsOnly && pipe.renderLensEffects(auxActiveBuffer, auxTargetBuffer))
     {
         std::swap(auxActiveBuffer, auxTargetBuffer);
         fs_vignette_done = fs_vignette_done || sFSFoldVignette; // FSRenderMergePostPasses (or FSRenderVignetteInTonemap)
     }
     sFSFoldVignette = false; // FSRenderMergePostPasses
-    // </FS:Trish>
 // [RLVa:KB] - @setsphere
     if (RlvActions::hasBehaviour(RLV_BHVR_SETSPHERE))
     {
@@ -391,19 +408,17 @@ void FSPostChain::finishingEffects()
     }
 // [/RLVa:KB]
 
-    // <FS:Trish> Avatars only snapshot: a vignette would darken the avatars toward the corners
+    // Avatars only snapshot: a vignette would darken the avatars toward the corners
     //if (renderVignette(auxActiveBuffer, auxTargetBuffer))
     if (!mAvatarsOnly && !fs_vignette_done && pipe.renderVignette(auxActiveBuffer, auxTargetBuffer)) // FSRenderMergePostPasses: unless the lens effects did it
-    // </FS:Trish>
     {
         std::swap(auxActiveBuffer, auxTargetBuffer);
     };
     // </FS:Beq>
     // <FS:Beq> new shader for snapshot frame helper
-    // <FS:Trish> Avatars only snapshot
+    // Avatars only snapshot
     //if (renderSnapshotFrame(auxActiveBuffer, auxTargetBuffer))
     if (!mAvatarsOnly && pipe.renderSnapshotFrame(auxActiveBuffer, auxTargetBuffer))
-    // </FS:Trish>
     {
         std::swap(auxActiveBuffer, auxTargetBuffer);
     };
@@ -450,7 +465,8 @@ void FSPostChain::visualize()
         }
     }
 
-    gFSPointLightShadows.drawDebugAtlas(mSource, pipe.mScreenTriangleVB); // <FS:Trish/> FSRenderLocalLightShadowDebug 2 and up
+    gFSPointLightShadows.drawDebugAtlas(mSource, pipe.mScreenTriangleVB); // FSRenderLocalLightShadowDebug 2 and up
+    FSShelterMap::instance().drawDebug(mSource, pipe.mScreenTriangleVB); // Weather: FSWeatherShelterDebug
 }
 
 void FSPostChain::present()
@@ -459,10 +475,10 @@ void FSPostChain::present()
     // Present the screen target.
     LL_PROFILE_GPU_ZONE("present"); // FSRenderGPUTimings: the last full screen pass, timed on its own
 
-    // <FS:Trish> Avatars only snapshot: no dither noise, the colour has to line up with the matte
+    // Avatars only snapshot: no dither noise, the colour has to line up with the matte
     //gDeferredPostNoDoFNoiseProgram.bind(); // Add noise as part of final render to screen pass to avoid damaging other post effects
-    //LLGLSLShader& present_shader = avatars_only ? gDeferredPostNoDoFProgram : gDeferredPostNoDoFNoiseProgram; // <FS:Trish/> Dynamic resolution
-    //LLGLSLShader& present_shader = avatars_only ? gDeferredPostNoDoFProgram : FSDynamicResolution::presentShader(gDeferredPostNoDoFNoiseProgram, sourceBuffer); // <FS:Trish/> Dynamic resolution: sharpened upscale
+    //LLGLSLShader& present_shader = avatars_only ? gDeferredPostNoDoFProgram : gDeferredPostNoDoFNoiseProgram; // Dynamic resolution
+    //LLGLSLShader& present_shader = avatars_only ? gDeferredPostNoDoFProgram : FSDynamicResolution::presentShader(gDeferredPostNoDoFNoiseProgram, sourceBuffer); // Dynamic resolution: sharpened upscale
     // Debanding dither: an 8 bit post chain was dithered when it was written, so the present
     // copies it unchanged; a 16 bit float one is dithered here, in place of the stock noise.
     // The dynamic resolution upscale resamples, so it always dithers.
@@ -471,17 +487,15 @@ void FSPostChain::present()
     LLGLSLShader& present_noise = (fs_deband_enabled() && fs_post_chain_8bit() && !FSFSR::frameActive()) ? gDeferredPostNoDoFProgram : gDeferredPostNoDoFNoiseProgram;
     LLGLSLShader& present_shader = mAvatarsOnly ? gDeferredPostNoDoFProgram : FSDynamicResolution::presentShader(present_noise, mSource);
     present_shader.bind(); // Add noise as part of final render to screen pass to avoid damaging other post effects
-    FSDynamicResolution::setupPresent(present_shader); // <FS:Trish/> Dynamic resolution
+    FSDynamicResolution::setupPresent(present_shader); // Dynamic resolution
     fs_set_deband(present_shader, true);
-    // </FS:Trish>
 
     // Whatever is last in the above post processing chain should _always_ be rendered directly here.  If not, expect problems.
     present_shader.bindTexture(LLShaderMgr::DEFERRED_DIFFUSE, mSource);
-    // <FS:Trish> FSNameTagIgnoreAlpha: the depth before alpha, taken this frame, for the UI over the world
+    // FSNameTagIgnoreAlpha: the depth before alpha, taken this frame, for the UI over the world
     // (with the opaque cores of alpha drawn in: fstagdepth.h)
     LLRenderTarget* fs_tag_depth = mAvatarsOnly ? nullptr : FSTagDepth::forUI(pipe);
     present_shader.bindTexture(LLShaderMgr::DEFERRED_DEPTH, fs_tag_depth ? fs_tag_depth : &pipe.mRT->deferredScreen, true);
-    // </FS:Trish>
 
     present_shader.uniform2f(LLShaderMgr::DEFERRED_SCREEN_RES, (GLfloat)mSource->getWidth(), (GLfloat)mSource->getHeight());
 
@@ -504,7 +518,7 @@ void FSPostChain::overlays()
 
     if (pipe.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_PHYSICS_SHAPES))
     {
-        FSTAA::PresentedDepthScope fs_taa_depth; // <FS:Trish/> FSRenderTAA: tested against the conservative depth
+        FSTAA::PresentedDepthScope fs_taa_depth; // FSRenderTAA: tested against the conservative depth
         pipe.renderPhysicsDisplay();
     }
 

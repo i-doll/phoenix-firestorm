@@ -119,7 +119,11 @@ public:
     bool quitRequested() { return mQuitRequested; }
     bool logoutRequestSent() { return mLogoutRequestSent; }
     bool isSecondInstance() { return mSecondInstance; }
-    void writeDebugInfo(bool isStatic=true);
+    // <FS:Trish> FSPerfDiskThread: fs_async writes the file on the disk thread (when it's on), for the
+    // routine rewrites (entering a region); crash and error paths keep writing it here
+    //void writeDebugInfo(bool isStatic=true);
+    void writeDebugInfo(bool isStatic=true, bool fs_async=false);
+    // </FS:Trish>
 
     void setServerReleaseNotesURL(const std::string& url) { mServerReleaseNotesURL = url; }
     LLSD getViewerInfo() const;

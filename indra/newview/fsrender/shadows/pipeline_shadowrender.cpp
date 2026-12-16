@@ -78,7 +78,10 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         LLRenderPass::PASS_NORMSPEC_EMISSIVE
     };
 
-    LLGLEnable cull(GL_CULL_FACE);
+    // <FS:Trish> Weather: the shelter map sees the underside of nothing, a roof is a roof from either side
+    //LLGLEnable cull(GL_CULL_FACE);
+    LLGLEnable cull(sShelterRender ? 0 : GL_CULL_FACE);
+    // </FS:Trish>
 
     //enable depth clamping if available
     LLGLEnable clamp_depth(depth_clamp ? GL_DEPTH_CLAMP : 0);
@@ -140,6 +143,12 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     for (int j = 0; j < 2; ++j) // 0 -- static, 1 -- rigged
     {
         bool rigged = j == 1;
+        // <FS:Trish> Weather: the shelter map culls everything rigged (LLSpatialBridge::setVisible)
+        if (rigged && sShelterRender)
+        {
+            continue;
+        }
+        // </FS:Trish>
         gDeferredShadowProgram.bind(rigged);
 
         gGL.diffuseColor4f(1, 1, 1, 1);
@@ -239,7 +248,13 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         U32 target_width = LLRenderTarget::sCurResX;
         // <FS:Trish> FSPerfGPUDrivenShadowAlpha: the non-rigged alpha tested casters below that can come out of
         // a vertex arena with bindless textures are collected, and drawn as multi-draws after the GLTF ones
-        const bool gdd_alpha = fs_alpha_casters && fsGDDShadowAlphaBegin(false); // <ID/> only the cascades with unrigged ones
+        // Weather: not in the shelter map, its programs don't have the shelter's alpha rule
+        //const bool gdd_alpha = fsGDDShadowAlphaBegin(false);
+        const bool gdd_alpha = fs_alpha_casters && !sShelterRender && fsGDDShadowAlphaBegin(false); // <ID/> only the cascades with unrigged ones
+        // </FS:Trish>
+        // <FS:Trish> Weather: in the shelter map these alpha tested casters are porous, their top in its colour and no
+        // depth (FSShelterMap::porous); the blended ones below stay solid
+        FSShelterMap::instance().porous(sShelterRender);
         // </FS:Trish>
 
         for (int i = 0; i < 2; ++i)
@@ -249,6 +264,12 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
             {
                 continue;
             }
+            // <FS:Trish> Weather: nothing rigged in the shelter map
+            if (rigged && sShelterRender)
+            {
+                continue;
+            }
+            // </FS:Trish>
 
             if (!fsShadowSinglePassRecord(FS_SHADOW_SP_ALPHA_MASK, rigged)) // <FS:Trish/> FSPerfShadowSinglePass
             {
@@ -271,12 +292,16 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
             }
 
             // <FS:Trish> With coloured shadows they tint this cascade instead of blocking light
-            if (render_alpha_blend_shadows && mColoredShadowCascade < 0 && mFSSpotColoredSlot < 0)
+            //if (render_alpha_blend_shadows && mColoredShadowCascade < 0 && mFSSpotColoredSlot < 0)
+            // Weather: the shelter map takes them whatever the setting (filtered in renderAlphaObjects)
+            if (sShelterRender || (render_alpha_blend_shadows && mColoredShadowCascade < 0 && mFSSpotColoredSlot < 0))
             // </FS:Trish>
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha blend");
                 LL_PROFILE_GPU_ZONE("shadow alpha blend");
+                FSShelterMap::instance().porous(false); // <FS:Trish/> Weather: solid in the shelter map
                 renderAlphaObjects(rigged);
+                FSShelterMap::instance().porous(sShelterRender); // <FS:Trish/>
             }
 
             if (!fsShadowSinglePassRecord(FS_SHADOW_SP_FULLBRIGHT_MASK, rigged)) // <FS:Trish/> FSPerfShadowSinglePass
@@ -364,6 +389,12 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 continue;
             }
             // </FS:Trish>
+            // <FS:Trish> Weather: nothing rigged in the shelter map
+            if (rigged && sShelterRender)
+            {
+                continue;
+            }
+            // </FS:Trish>
             gDeferredShadowGLTFAlphaMaskProgram.bind(rigged);
             LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
             LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
@@ -398,6 +429,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
             fsGDDShadowAlphaFlush(target_width);
         }
         // </FS:Trish>
+        FSShelterMap::instance().porous(false); // <FS:Trish/> Weather
     }
 
     // <FS:Trish> coloured shadows: translucent casters of this sun cascade
@@ -423,6 +455,17 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     sUseOcclusion = saved_occlusion;
     LLPipeline::sShadowRender = false;
 }
+
+// <FS:Trish> FSPerfShadowStaticCacheGLTF: the static opaque GLTF casters are part of the far cascades' static cache
+namespace
+{
+    bool fs_shadow_cache_gltf()
+    {
+        static LLCachedControl<bool> gltf(gSavedSettings, "FSPerfShadowStaticCacheGLTF", true);
+        return gltf;
+    }
+}
+// </FS:Trish>
 
 // <FS:Trish> FSPerfShadowMergedBatches
 // The untextured opaque shadow batches are drawn by the depth only gDeferredShadowProgram, which takes
@@ -494,13 +537,15 @@ bool LLPipeline::fsRenderShadowOpaqueBatches(const U32* types, U32 type_count)
 // The opaque GLTF casters of a shadow pass that doesn't record them (projectors, or the sun without
 // FSPerfShadowSinglePass), through the same merged and GPU-driven path as the legacy opaque casters:
 // they take the same depth only program. Double sided materials go in a second list drawn without
-// face culling. Every batch is drawn: the static caster cache doesn't hold GLTF.
+// face culling. FSPerfShadowStaticCacheGLTF: in a cached far cascade the static ones are drawn with the
+// cache's static casters (mFSShadowCasterFilter FS_SHADOW_STATIC) and left out of the dynamic draw.
 bool LLPipeline::fsRenderShadowGLTFOpaque()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
     static LLCachedControl<bool> merged_batches(gSavedSettings, "FSPerfShadowMergedBatches", false);
     const bool gpu_driven = fsGDDShadowEnabled(false);
-    if (!merged_batches && !gpu_driven)
+    const U32 filter = fs_shadow_cache_gltf() ? mFSShadowCasterFilter : (U32)FS_SHADOW_ALL;
+    if (!merged_batches && !gpu_driven && filter == FS_SHADOW_ALL)
     {
         return false;
     }
@@ -515,7 +560,9 @@ bool LLPipeline::fsRenderShadowGLTFOpaque()
     {
         LLDrawInfo* params = *i;
         LLCullResult::increment_iterator(i, end);
-        if (params && params->mCount && params->mVertexBuffer.notNull())
+        if (params && params->mCount && params->mVertexBuffer.notNull() &&
+            (filter == FS_SHADOW_ALL || fsIsStaticShadowBatch(params) == (filter == FS_SHADOW_STATIC)) &&
+            (filter != FS_SHADOW_STATIC || fsShadowBatchInStrip(params)))
         {
             const bool two_sided = params->mGLTFMaterial.notNull() && params->mGLTFMaterial->mDoubleSided;
             (two_sided ? double_sided : single_sided).push_back(params);
@@ -695,8 +742,9 @@ void LLPipeline::fsCountShadowDraws(U32 batches, U32 draws)
 // The far sun cascades (2 and 3) keep the depth of their static casters in a target of their own. Static
 // means an opaque, non-rigged volume batch drawn with its region's render matrix (a drawable that isn't
 // active, so it sits in the region octree in agent space) and terrain. Everything else, avatars, rigged
-// and animesh, active (moving or recently moved) objects, alpha masked and alpha blended surfaces, GLTF,
-// trees and grass, is dynamic and drawn every update as before.
+// and animesh, active (moving or recently moved) objects, alpha masked and alpha blended surfaces, the GLTF
+// scene manager's objects, trees and grass, is dynamic and drawn every update as before. Opaque GLTF material
+// batches count as static by the same test (FSPerfShadowStaticCacheGLTF; with it off, they are dynamic).
 // The cached depth is reused while all of these hold:
 //  - FSRenderShadowTexelSnap is on: without it the cascade projection follows every camera move and turn,
 //    so it never matches and the cache is not used at all,
@@ -1404,6 +1452,30 @@ void LLPipeline::fsShadowCacheRenderStatic(LLCamera& shadow_cam, const U32* type
             }
         }
     }
+    // FSPerfShadowStaticCacheGLTF: the static opaque GLTF casters too; a double sided one hashes apart, since a
+    // material switching it changes the depth without moving a vertex
+    const bool gltf_static = fs_shadow_cache_gltf();
+    for (LLCullResult::drawinfo_iterator i = beginRenderMap(LLRenderPass::PASS_GLTF_PBR), end = endRenderMap(LLRenderPass::PASS_GLTF_PBR);
+         keep && gltf_static && i != end; ++i)
+    {
+        const LLDrawInfo* params = *i;
+        if (params && params->mCount && params->mVertexBuffer.notNull() && fsIsStaticShadowBatch(params))
+        {
+            const U64 two_sided = (params->mGLTFMaterial.notNull() && params->mGLTFMaterial->mDoubleSided) ? 0x5bd1e995ULL : 0ULL;
+            if (stable)
+            {
+                hash += mix((U64)(uintptr_t)params->mModelMatrix ^ two_sided ^ 0x2545f4914f6cdd1dULL) * (U64)params->mCount;
+            }
+            else
+            {
+                hash += mix((U64)(uintptr_t)params ^ mix((U64)(uintptr_t)params->mVertexBuffer.get()) ^
+                            mix(((U64)params->mOffset << 32) | params->mCount) ^ mix(two_sided) ^
+                            mix(((U64)params->mStart << 16) | params->mEnd) ^ mix((U64)(uintptr_t)params->mModelMatrix));
+                ++items;
+            }
+            indices += params->mCount;
+        }
+    }
     if (keep && hasRenderType(LLDrawPool::POOL_TERRAIN))
     {
         for (LLDrawPool* poolp : mPools)
@@ -1480,6 +1552,10 @@ void LLPipeline::fsShadowCacheRenderStatic(LLCamera& shadow_cam, const U32* type
         if (!fsRenderShadowOpaqueBatches(types, type_count))
         {
             cache.mValid = false;
+        }
+        if (gltf_static)
+        {
+            fsRenderShadowGLTFOpaque(); // FSPerfShadowStaticCacheGLTF: the static ones, in the rectangle
         }
         gGL.getTexUnit(0)->enable(LLTexUnit::TT_TEXTURE);
         renderGeomShadow(shadow_cam); // terrain only under FS_SHADOW_STATIC
@@ -1617,6 +1693,10 @@ void LLPipeline::fsShadowCacheRenderStatic(LLCamera& shadow_cam, const U32* type
         if (!fsRenderShadowOpaqueBatches(types, type_count))
         {   // can't happen with the filter set, but keep the cache honest if it does
             cache.mValid = false;
+        }
+        if (gltf_static)
+        {
+            fsRenderShadowGLTFOpaque(); // FSPerfShadowStaticCacheGLTF: the static ones
         }
         gGL.getTexUnit(0)->enable(LLTexUnit::TT_TEXTURE);
 

@@ -40,13 +40,18 @@ uniform sampler2D fs_rx_prev;   // last frame's alpha contribution (fs_rx_contri
 uniform ivec2 fs_rx_size;
 uniform float fs_rx_scale;
 uniform float fs_rx_still;      // 1: the camera didn't move since last frame and fs_rx_prev is valid
-uniform float fs_rx_history;    // <FS:Trish/> 1: fs_rx_prev is last frame's (the camera may have moved): reprojected by the motion vectors
+uniform float fs_rx_history;    // 1: fs_rx_prev is last frame's (the camera may have moved): reprojected by the motion vectors
 uniform sampler2D fs_rx_motion; // the motion vectors (RG16F, UV), when fs_rx_use_motion
 uniform float fs_rx_use_motion;
 uniform sampler2D fs_rx_hair;   // FSMotionVectors::riggedAlphaMask, when fs_rx_use_hair
 uniform float fs_rx_use_hair;
-uniform sampler2D fs_rx_media;  // <FS:Trish/> where media plays (fsfsr.cpp build_media_mask), when fs_rx_media_reactive > 0
+uniform sampler2D fs_rx_media;  // where media plays (fsfsr.cpp build_media_mask), when fs_rx_media_reactive > 0
 uniform float fs_rx_media_reactive;
+uniform sampler2D fs_rx_pre_weather; // the scene before the falling rain or snow (fsfsr.cpp capturePreWeather)
+uniform float fs_rx_use_weather;
+// How strongly the falling weather counts: a faint rain streak changes its pixels by a few percent, which left it
+// in FSR's history, where it faded, smeared and lagged
+#define FS_RX_WEATHER_GAIN 8.0
 
 vec3 tonemap(vec3 c)
 {
@@ -70,7 +75,7 @@ void main()
         contrib = 0.0;
     }
     imageStore(fs_rx_contrib_out, p, vec4(contrib));
-    // <FS:Trish> Only as far as the contribution changed since last frame, where last frame's is found: a pane of glass
+    // Only as far as the contribution changed since last frame, where last frame's is found: a pane of glass
     // or still water that stays put is part of the picture FSR can accumulate, and marking it let the raw jittered
     // scene behind it through every frame. Particles, moving alpha and animated water still change it.
     // Not only while the camera stands still: every blended draw writes its own motion now (fsmotionobjects.cpp), so
@@ -124,8 +129,12 @@ void main()
         }
         if (prev >= 0.0)
         {
-            float beyond = max(max(lo - prev, prev - hi), 0.0);
-            r = min(contrib, beyond * 4.0);
+            // A rise is capped by this frame's contribution, a fall by last frame's: smoke or a moving pane that
+            // just left the pixel has none now, and taking the smaller of that and the change left the pixel it
+            // vacated unmarked, where FSR's history still held it
+            float rise = max(lo - prev, 0.0);
+            float fall = max(prev - hi, 0.0);
+            r = max(min(contrib, rise * 4.0), min(prev, fall * 4.0));
         }
         // Where the motion differs across the pixel's neighbours (the outline of something moving otherwise than what
         // is behind it: an avatar turning, its blended hair, a leaf against the sky while walking): fully reactive as
@@ -145,7 +154,7 @@ void main()
                 vec2 mv = texelFetch(fs_rx_motion, q, 0).rg * vec2(fs_rx_size);
                 spread = max(spread, length(mv - centre_mv));
             }
-            r = max(r, contrib * smoothstep(0.5, 2.0, spread));
+            r = max(r, max(contrib, prev) * smoothstep(0.5, 2.0, spread)); // last frame's too: what moved away
         }
     }
     r *= fs_rx_scale;
@@ -159,11 +168,16 @@ void main()
         float cover = texelFetch(fs_rx_hair, p, 0).r;
         r = min(r, mix(1.0, 0.15, smoothstep(0.5, 0.9, cover)));
     }
-    // <FS:Trish> Media playing on a prim: its picture changes without moving, which the history can't follow
+    // Media playing on a prim: its picture changes without moving, which the history can't follow
     if (fs_rx_media_reactive > 0.0)
     {
         r = max(r, texelFetch(fs_rx_media, p, 0).r * fs_rx_media_reactive);
     }
-    // </FS:Trish>
+    // Falling rain and snow: each drop is somewhere else every frame, which no history follows
+    if (fs_rx_use_weather > 0.5)
+    {
+        vec3 dw = abs(tonemap(texelFetch(fs_rx_pre_weather, p, 0).rgb) - b);
+        r = max(r, max(max(dw.r, dw.g), dw.b) * FS_RX_WEATHER_GAIN);
+    }
     imageStore(fs_rx_out, p, vec4(clamp(r, 0.0, 0.9)));
 }

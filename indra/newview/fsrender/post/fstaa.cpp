@@ -566,7 +566,7 @@ namespace FSTAA
             sHistoryValid = false;
             return false;
         }
-        // <FS:Trish> The cycle box (fsTAAResolveF.glsl): a second attachment on both, made again with them
+        // The cycle box (fsTAAResolveF.glsl): a second attachment on both, made again with them
         for (LLRenderTarget* h : sHistory)
         {
             if (h->getNumTextures() < 2)
@@ -579,7 +579,6 @@ namespace FSTAA
                 reset = true;
             }
         }
-        // </FS:Trish>
         sWidth = width;
         sHeight = height;
 
@@ -667,7 +666,7 @@ namespace FSTAA
                 shader.uniform1i(sMotionMap, unit);     // a 2D texture all the same; unread
             }
             shader.uniform1f(sUseMotion, use_motion ? 1.f : 0.f);
-            // <FS:Trish> last frame's cycle box, on the unit after the motion vectors'
+            // last frame's cycle box, on the unit after the motion vectors'
             static LLStaticHashedString s_cycle("fs_taa_cycle");
             static LLStaticHashedString s_cycle_valid("fs_taa_cycle_valid");
             const S32 cycle_unit = unit + 2;
@@ -691,7 +690,6 @@ namespace FSTAA
                 shader.uniform1i(s_hair, hair_unit);
             }
             shader.uniform1f(s_use_hair, hair_ok ? 1.f : 0.f);
-            // </FS:Trish>
 
             shader.uniform2f(LLShaderMgr::DEFERRED_SCREEN_RES, (F32)width, (F32)height);
             shader.uniform2f(sJitter, sJitterX * 0.5f * (F32)width, sJitterY * 0.5f * (F32)height);
@@ -727,11 +725,11 @@ namespace FSTAA
             }
             if (cycle_ok)
             {
-                gGL.getTexUnit(cycle_unit)->unbind(LLTexUnit::TT_TEXTURE); // <FS:Trish/>
+                gGL.getTexUnit(cycle_unit)->unbind(LLTexUnit::TT_TEXTURE);
             }
             if (hair_ok)
             {
-                gGL.getTexUnit(hair_unit)->unbind(LLTexUnit::TT_TEXTURE); // <FS:Trish/>
+                gGL.getTexUnit(hair_unit)->unbind(LLTexUnit::TT_TEXTURE);
             }
             if (unit_ok)
             {
@@ -976,12 +974,11 @@ namespace FSTAA
             unit0->unbind(LLTexUnit::TT_TEXTURE);
         }
 
-        // <FS:Trish> FSRenderTAA, FSRenderFSR: with replace, the conservative depth in place of the present's, which
+        // FSRenderTAA, FSRenderFSR: with replace, the conservative depth in place of the present's, which
         // is the jittered scene's: written only where nearer, the jittered depth stayed wherever it was nearer than
         // the stable one, so the parcel lines and outlines still tested against it and flickered with the jitter.
         //write_depth(sPresentedDepth->getDepth(), GL_LEQUAL);
         write_depth(sPresentedDepth->getDepth(), replace ? GL_ALWAYS : GL_LEQUAL);
-        // </FS:Trish>
         mOn = true;
     }
 

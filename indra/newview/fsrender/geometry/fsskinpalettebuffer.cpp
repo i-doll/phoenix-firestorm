@@ -28,8 +28,11 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "fsrender/geometry/fsskinpalettebuffer.h"
+#include "fsrender/core/fsgpu.h"
 #include "fsrender/geometry/fsskinonce.h"   // FSRenderSkinOnceGPUDriven
 #include "fsrender/gpudriven/fsgddcommon.h" // FSGDDDrawCommand
+
+#include "fsavatarweather.h"
 
 #include "llframetimer.h"
 #include "llglslshader.h"
@@ -38,6 +41,7 @@
 #include "llspatialpartition.h"
 #include "llviewercontrol.h"
 #include "llvoavatar.h"
+#include "pipeline.h"
 #include "v3math.h"
 
 #include <unordered_map>
@@ -53,7 +57,9 @@ namespace
     constexpr U32 INITIAL_BYTES = 1024 * 1024;
 
     bool sBuilt = false;
-    GLuint sBuffer = 0;
+    // bound as a uniform block range, and read as storage through glName (the GPU-driven passes, skin once)
+    FSGPUBuffer sBuffer;
+    constexpr U32 BUFFER_USAGE = FSGPU::BUFFER_UNIFORM | FSGPU::BUFFER_STORAGE | FSGPU::BUFFER_UPLOAD | FSGPU::BUFFER_COPY_DST;
     U32 sCapacity = 0;
     U32 sUsed = 0;
     U32 sFrame = U32_MAX;
@@ -85,16 +91,20 @@ namespace
     };
     std::unordered_map<CopyKey, U32, CopyKeyHash> sCopyOffsets;
 
-    // Gives the buffer new storage of sCapacity bytes; ranges already drawn with keep the old one
-    void orphan()
+    // Gives the buffer new storage of sCapacity bytes; ranges already drawn with keep the old one. False only when
+    // there was no buffer and none could be made.
+    bool orphan()
     {
-        glBindBuffer(GL_UNIFORM_BUFFER, sBuffer);
-        glBufferData(GL_UNIFORM_BUFFER, sCapacity, nullptr, GL_STREAM_DRAW);
+        if (!sBuffer.allocate(sCapacity, BUFFER_USAGE, nullptr, GL_STREAM_DRAW))
+        {
+            return false;
+        }
         sUsed = 0;
         sOffsets.clear();
         sCopyOffsets.clear();
         sBoundOffset = U32_MAX;
         ++sGeneration;
+        return true;
     }
 
     // The first write of a frame starts new storage (and now and then a smaller one)
@@ -122,7 +132,7 @@ namespace
 
     bool ensureBuffer()
     {
-        if (sBuffer)
+        if (sBuffer.isAllocated())
         {
             return true;
         }
@@ -134,13 +144,12 @@ namespace
             sAlign = ((U32)llclamp(align, 16, 1024) + 15) & ~15u;
             sBlockBytes = HEADER_BYTES + MATRIX_BYTES * LLSkinningUtil::getMaxJointCount();
         }
-        glGenBuffers(1, &sBuffer);
-        if (!sBuffer)
+        sCapacity = INITIAL_BYTES;
+        if (!orphan())
         {
+            sCapacity = 0;
             return false;
         }
-        sCapacity = INITIAL_BYTES;
-        orphan();
         return true;
     }
 }
@@ -174,8 +183,7 @@ U32 FSSkinPaletteBuffer::copyOffsetOf(const FSSkinOnce::GDDCopy& copy, U32 seria
     header[5] = copy.mCapacity;
     header[6] = copy.mWhich;
     header[7] = 0;
-    glBindBuffer(GL_UNIFORM_BUFFER, sBuffer);
-    glBufferSubData(GL_UNIFORM_BUFFER, offset, COPY_HEADER_BYTES, header);
+    sBuffer.upload(offset, COPY_HEADER_BYTES, header);
     sUsed = offset + COPY_HEADER_BYTES;
     sCopyOffsets[key] = offset;
     return offset;
@@ -236,8 +244,7 @@ U32 FSSkinPaletteBuffer::offsetOf(U32 serial, const F32* matrices, U32 count, co
     sScratch[3] = (F32)count;
     memcpy(sScratch.data() + 4, matrices, MATRIX_BYTES * count);
 
-    glBindBuffer(GL_UNIFORM_BUFFER, sBuffer);
-    glBufferSubData(GL_UNIFORM_BUFFER, offset, bytes, sScratch.data());
+    sBuffer.upload(offset, bytes, sScratch.data());
     sUsed = offset + bytes;
     if (serial != 0)
     {
@@ -255,7 +262,7 @@ void FSSkinPaletteBuffer::bind(U32 serial, const F32* matrices, U32 count, const
     }
     if (offset != sBoundOffset)
     {
-        glBindBufferRange(GL_UNIFORM_BUFFER, LLGLSLShader::UB_FS_SKIN_PALETTE, sBuffer, offset, sBlockBytes);
+        glBindBufferRange(GL_UNIFORM_BUFFER, LLGLSLShader::UB_FS_SKIN_PALETTE, sBuffer.name(), offset, sBlockBytes);
         sBoundOffset = offset;
     }
 }
@@ -267,7 +274,7 @@ U32 FSSkinPaletteBuffer::generation()
 
 U32 FSSkinPaletteBuffer::glName()
 {
-    return sBuffer;
+    return sBuffer.name();
 }
 
 bool FSSkinPaletteBuffer::drawable(LLDrawInfo& params)
@@ -322,11 +329,13 @@ bool FSSkinPaletteBuffer::place(const std::vector<LLDrawInfo*>& drawn, const std
         for (size_t i = 0; i < palettes.size(); ++i)
         {
             const LLVOAvatar::MatrixPaletteCache& mpc = *palettes[i];
-            // the count the stock upload passes (fs_upload_palette); a batch reading its copy, the copy's header
+            // the count the stock upload passes (fs_upload_palette, fsdrawpool.cpp); a batch reading its copy, the copy's header
             const U32 offset = i < drawn_count && copied[i]
                                    ? copyOffsetOf(copies[i], mpc.mFSBuildSerial, mpc.mSkinOrigin)
                                    : offsetOf(mpc.mFSBuildSerial, mpc.mGLMp.data(), (U32)mpc.mMatrixPalette.size(), mpc.mSkinOrigin);
-            if (offset == U32_MAX)
+            // above 2^24 vec4s the offset would run into the weather slot's bits (never near: 256 MB of palettes)
+            llassert(offset == U32_MAX || offset / 16 <= FS_GDD_PALETTE_OFFSET_MASK);
+            if (offset == U32_MAX || offset / 16 > FS_GDD_PALETTE_OFFSET_MASK)
             {
                 return false;
             }
@@ -338,19 +347,28 @@ bool FSSkinPaletteBuffer::place(const std::vector<LLDrawInfo*>& drawn, const std
         if (start == sGeneration)
         {
             generation = start;
-            return sBuffer != 0;
+            return sBuffer.isAllocated();
         }
     }
     return false;
 }
 
+U32 fsGDDWeatherSlotBits(const LLDrawInfo& params)
+{
+    const S32 slot = params.mFSWeatherAvatar ? FSAvatarWeather::instance().slot(params.mFSWeatherAvatar.get()) : 0;
+    const U32 face = slot != 0 && params.mFSWeatherFace ? FS_GDD_WEATHER_FACE_BIT : 0;
+    return (((U32)slot & FS_GDD_WEATHER_SLOT_MASK) << FS_GDD_WEATHER_SLOT_SHIFT) | face;
+}
+
+U64 fsGDDWeatherCacheSalt()
+{
+    const U64 generation = FSAvatarWeather::instance().slotGeneration();
+    return (generation * 0x9E3779B97F4A7C15ull) ^ (LLPipeline::sImpostorRender ? 0xD1B54A32D192ED03ull : 0);
+}
+
 void FSSkinPaletteBuffer::release()
 {
-    if (sBuffer)
-    {
-        glDeleteBuffers(1, &sBuffer);
-        sBuffer = 0;
-    }
+    sBuffer.release();
     sCapacity = 0;
     sUsed = 0;
     sFrame = U32_MAX;

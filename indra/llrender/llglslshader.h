@@ -169,12 +169,6 @@ public:
 
     static GLuint sCurBoundShader;
     static LLGLSLShader* sCurBoundShaderPtr;
-    // <FS:Trish> While set, enableTexture leaves the active texture unit alone when the unit
-    // already has the requested texture type: the LLTexUnit bind that follows makes the unit
-    // active itself if it binds anything. Only for code whose follow-up GL work all goes through
-    // LLTexUnit (bindDeferredShaderFast), never for raw GL calls on "the active unit".
-    static bool sFSLazyTextureEnable;
-    // </FS:Trish>
     static S32 sIndexedTextureChannels;
 
     static U32 sMaxGLTFMaterials;
@@ -201,11 +195,6 @@ public:
     bool readProfileQuery(bool for_runtime = false, bool force_read = false);
 
     bool createShader();
-    // <FS:Trish> Parallel shader compile (LLShaderMgr::fsRunBatched): createShader() inside a
-    // batch submits the compile and link and returns; fsResolveShader() finishes the program
-    // once the driver is done.
-    bool fsResolveShader();
-    // </FS:Trish>
     bool attachFragmentObject(std::string object);
     bool attachVertexObject(std::string object);
     void attachObject(GLuint object);
@@ -302,11 +291,6 @@ public:
     U32 mLightHash;
 
     GLuint mProgramObject;
-    // <FS:Trish> Build serial (LLVOAvatar::MatrixPaletteCache::mFSBuildSerial) of the skinning palette
-    // last uploaded to this program by LLRenderPass::uploadMatrixPalette, 0 = unknown. Shadow passes
-    // and cascades used to upload the same palette again for every pass.
-    U32 mFSPaletteSerial = 0;
-    // </FS:Trish>
 #if LL_RELEASE_WITH_DEBUG_INFO
     struct attr_name
     {
@@ -342,25 +326,6 @@ public:
         std::vector<Entry> mEntries;
     };
     uniform_value_map_t mValue; //last known value of each uniform location
-    // </FS:Trish>
-    // <FS:Trish> Last value of each single 3x3 or 4x4 matrix uniform (uniformMatrix3fv/4fv): model and texture
-    // matrices are set for every draw, mostly to what the program already holds
-    struct FSMatrixValue
-    {
-        F32 mV[16];
-        U8 mSize = 0;   // floats held, 0: not known
-    };
-    std::vector<FSMatrixValue> mFSMatValue;
-    bool fsMatrixUnchanged(GLint location, U32 count, GLboolean transpose, const GLfloat* v, U8 size);
-    // Last values of each small uniform array (count 2 and more) set by the uniform*v calls, by location
-    struct FSArrayValue
-    {
-        U32 mCount = 0;     // elements held, 0: not known
-        U8 mType = 0;       // the call's type tag
-        std::vector<U32> mWords;
-    };
-    std::vector<FSArrayValue> mFSArrayValue;
-    bool fsArrayUnchanged(GLint location, U32 count, U8 type, U8 words, const void* v);
     // </FS:Trish>
     std::vector<GLint> mTexture;
     S32 mTotalUniformSize;
@@ -418,34 +383,18 @@ public:
     // hacky flag used for optimization in LLDrawPoolAlpha
     bool mCanBindFast = false;
 
-    // <FS:Trish> LLDrawPoolAlpha prepares its programs at their first bind in a pass: the pass number
-    // this program waits for that in (0: none). Defines checked on hot paths, set from mDefines by
-    // createShader. sFSHeightFog: sGlobalDefines has FS_HEIGHT_FOG (set where they are).
-    U32 mFSAlphaPrepPass = 0;
-    bool mFSSpecularAA = false;
-    bool mFSSkinLighting = false;
-    U32 mFSSkinSerial = 0;      // the set of skin lighting values it holds (fs_bind_skin_lighting), 0: none
-    static bool sFSHeightFog;
-    // </FS:Trish>
-
 #if LL_PROFILER_ENABLE_RENDER_DOC
     void setLabel(const char* label);
 #endif
 
 private:
     void unloadInternal();
-    // <FS:Trish> Parallel shader compile
-    bool fsSubmitShader();
-    bool fsCreateShaderSync();
-    bool fsFinishCreateShader(bool success);
-    bool mFSPending = false;    // linked inside a batch, not resolved yet
-    bool mFSLinked = false;     // link already submitted and checked; mapAttributes must not relink
-    // </FS:Trish>
     // This must be static because finishProfile() is called at least once
     // within a __try block. If we default its stats parameter to a temporary
     // json::value, that temporary must be destroyed when the stack is
     // unwound, which __try forbids.
     static boost::json::value sDefaultStats;
+    #include "fsglslshadermembers.h" // <FS:Trish/> the fork's LLGLSLShader members, inside the class
 };
 
 //UI shader (declared here so llui_libtest will link properly)

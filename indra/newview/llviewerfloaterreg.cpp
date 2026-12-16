@@ -216,6 +216,7 @@
 #include "fsfloaterdiscord.h"
 #include "fsfloaterexport.h"
 #include "fsfloaterfinduses.h" // <FS:Trish/>
+#include "fsfloaterweather.h" // <FS:Trish/> Weather
 #include "fsfloaterblocklist.h"
 #include "fsfloaterbuildcheckpoints.h" // <FS:Trish/>
 #include "fsfloatergroup.h"
@@ -681,6 +682,7 @@ void LLViewerFloaterReg::registerFloaters()
     LLFloaterReg::add("fs_group_titles", "floater_fs_group_titles.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterGroupTitles>);
     LLFloaterReg::add("fs_export", "floater_fs_export.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterObjectExport>);
     LLFloaterReg::add("fs_find_uses", "floater_fs_find_uses.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterFindUses>); // <FS:Trish/>
+    LLFloaterReg::add("fs_weather", "floater_fs_weather.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterWeather>); // <FS:Trish/> Weather
     LLFloaterReg::add("fs_heavy_nearby", "floater_fs_heavy_nearby.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterHeavyNearby>); // <FS:Trish/>
     LLFloaterReg::add("fs_import", "floater_fs_import.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterImport>);
     LLFloaterReg::add("fs_linkset_cost", "floater_fs_linkset_cost.xml", (LLFloaterBuildFunc)&LLFloaterReg::build<FSFloaterLinksetCost>); // <FS:Trish/>

@@ -42,6 +42,7 @@
 #include "llviewerregion.h"
 #include "llworld.h"
 #include "llvoavatar.h"
+#include "fsweather.h" // <FS:Trish/> Weather: storms push flexible prims harder
 
 static const F32 SEC_PER_FLEXI_FRAME = 1.f / 60.f; // 60 flexi updates per second
 /*static*/ F32 LLVolumeImplFlexible::sUpdateFactor = 1.0f;
@@ -531,7 +532,10 @@ void LLVolumeImplFlexible::doFlexibleUpdate()
         //------------------------------------------------------------------------------------------
         if (mAttributes->getWindSensitivity() > 0.001f)
         {
-            mSection[i].mPosition += gAgent.getRegion()->mWind.getVelocity( mSection[i].mPosition ) * wind_factor;
+            // <FS:Trish> Weather: storms push flexible prims harder; the region's wind alone with the weather off
+            //mSection[i].mPosition += gAgent.getRegion()->mWind.getVelocity( mSection[i].mPosition ) * wind_factor;
+            mSection[i].mPosition += fs_weather_flexi_wind(gAgent.getRegion()->mWind.getVelocity( mSection[i].mPosition )) * wind_factor;
+            // </FS:Trish>
         }
 
         //------------------------------------------------------------------------------------------

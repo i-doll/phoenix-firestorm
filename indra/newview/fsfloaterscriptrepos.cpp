@@ -42,6 +42,7 @@
 #include "llexperiencecache.h"
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"
+#include "rlvactions.h"
 #include "roles_constants.h"
 
 using namespace FSScriptRepos;
@@ -2011,6 +2012,13 @@ void FSFloaterScriptRepos::applyRegionCoro(LLHandle<LLFloater> handle)
 
         // The script as it is now: changed since the check means the user did not see this swap
         LLViewerObject* object = gObjectList.findObject(row.object_id);
+        if (object && RlvActions::isRlvEnabled() && !RlvActions::canEdit(object))
+        {
+            // RLVa @edit / @editobj: not changed
+            ++failed;
+            floater->addResult(floater->getString("action_failed"), what, "", "RLVa");
+            continue;
+        }
         LLInventoryObject::object_list_t inventory;
         const bool listed = object && FSRegionLuaScripts::fetchPrimInventory(object, pump, inventory);
         if (!(floater = self(handle)))

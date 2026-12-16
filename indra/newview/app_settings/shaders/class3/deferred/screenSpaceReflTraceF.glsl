@@ -42,6 +42,26 @@ float unpackRoughness(vec2 p);
 
 float tapScreenSpaceReflection(int totalSamples, vec2 tc, vec3 viewPos, vec3 n, inout vec4 collectedColor, sampler2D source, float glossiness);
 
+// <FS:Trish> Weather: the weather pass's layer (fsWeatherLayerF.glsl, attached while FS_WEATHER)
+#ifdef FS_WEATHER
+// the same struct as in fsWeatherLayerF.glsl, member for member (shader files share no headers): change them together
+struct FSWeatherTexel
+{
+    float cover;
+    float puddle;
+    float wet;
+    float crest;
+    vec3 n;
+    vec3 color;
+    float rough;
+};
+bool fs_wx_fetch(vec2 tc, out FSWeatherTexel t);
+void fs_wx_rain(FSWeatherTexel t, inout vec3 base, inout float rough, inout float metal);
+void fs_wx_cover(FSWeatherTexel t, inout vec3 base, inout float rough, inout float metal);
+void fs_wx_normal(FSWeatherTexel t, inout vec3 n);
+#endif
+// </FS:Trish>
+
 void main()
 {
     vec2 tc = vary_fragcoord.xy;
@@ -72,6 +92,46 @@ void main()
         glossiness = 1.0;   // GCP: Blinn-Phong env reflections ignore roughness (sharp, like the probes and mirrors)
     else
         glossiness = gb.specular.a;
+    // </FS:Trish>
+
+    // <FS:Trish> Weather: puddles and wet ground reflect what the lighting pass will light: the weather pass's layer
+    // (fsWeatherLayerF.glsl, drawn before this trace: FSSnowPass::renderBeforeSSR) changes the roughness and turns the
+    // normal (a puddle is a near mirror, its rings tilting it) as the sun pass changes them, so the trace runs along
+    // the puddle's own mirror direction and reaches puddles on rough ground, which it skipped before. The same single
+    // ray, no jitter. fs_wx_on 0 (no layer, dry and bare): nothing changes.
+#ifdef FS_WEATHER
+    FSWeatherTexel fs_wx;
+    if (fs_wx_fetch(tc, fs_wx))
+    {
+        vec3 fs_base = vec3(0.5); // unused: the trace needs the roughness and the normal only
+        if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_PBR))
+        {
+            float fs_rough = 1.0 - glossiness;
+            float fs_metal = gb.specular.b;
+            fs_wx_rain(fs_wx, fs_base, fs_rough, fs_metal);
+            fs_wx_cover(fs_wx, fs_base, fs_rough, fs_metal);
+            glossiness = 1.0 - fs_rough;
+        }
+        else
+        {
+            // as the sun pass's legacy branch: the gloss the rain adds makes the surface env shiny (a mirror trace),
+            // and a whole cover leaves the snow's own roughness
+            float fs_gloss = clamp(gb.specular.a, 0.0, 1.0);
+            float fs_rough = 1.0 - fs_gloss;
+            float fs_metal = 0.0;
+            fs_wx_rain(fs_wx, fs_base, fs_rough, fs_metal);
+            if (1.0 - fs_rough > fs_gloss)
+            {
+                glossiness = 1.0;
+            }
+            if (fs_wx.cover >= 1.0)
+            {
+                glossiness = 1.0 - fs_wx.rough;
+            }
+        }
+        fs_wx_normal(fs_wx, gb.normal);
+    }
+#endif
     // </FS:Trish>
 
     vec4 ssrColor = vec4(0.0);

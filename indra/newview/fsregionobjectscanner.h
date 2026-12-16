@@ -19,7 +19,7 @@
 
 class LLMessageSystem;
 
-// <FS:Trish> While open, the interest list is in 360 mode so the viewer learns about every object in the region, not
+// While open, the interest list is in 360 mode so the viewer learns about every object in the region, not
 // only those in draw distance. Object properties are asked for in throttled batches through ObjectSelect/Deselect
 // (never for objects the user has selected), unresolved ones are retried, objects streaming in later are added, and a
 // region change starts over.
@@ -124,6 +124,5 @@ private:
     static std::set<FSRegionObjectScanner*> sScanners;
     static S32 s360Users;
 };
-// </FS:Trish>
 
 #endif // FS_REGIONOBJECTSCANNER_H

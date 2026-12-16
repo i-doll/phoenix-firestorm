@@ -74,6 +74,10 @@ namespace LLError
     LL_COMMON_API ELevel getDefaultLevel();
     LL_COMMON_API void setAlwaysFlush(bool flush);
     LL_COMMON_API bool getAlwaysFlush();
+    // <FS:Trish> FSPerfDiskThread: info and debug lines go to the log file from a writer thread; warnings and
+    // errors are still written in place
+    LL_COMMON_API void setFSAsyncFileLog(bool async);
+    // </FS:Trish>
     LL_COMMON_API void setEnabledLogTypesMask(U32 mask);
     LL_COMMON_API U32 getEnabledLogTypesMask();
     LL_COMMON_API void setFunctionLevel(const std::string& function_name, LLError::ELevel);

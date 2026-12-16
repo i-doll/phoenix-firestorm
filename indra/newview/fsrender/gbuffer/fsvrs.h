@@ -55,6 +55,12 @@ public:
     // display(), around the main camera's renderGeomDeferred().
     static void beginGBuffer(bool for_snapshot);
     static void endGBuffer();
+    // <FS:Trish> Weather: inside the G-buffer pass, around a draw that must be shaded at full rate (deep snow: its
+    // per pixel discards would be taken at a coarse block's centre, outside the triangle, and leave dashed holes along
+    // its edges). True when coarse shading was on and is now off; resumeGBuffer() then turns it back on.
+    static bool pauseGBuffer();
+    static void resumeGBuffer();
+    // </FS:Trish>
 
     // renderFinalize(), after depth of field: builds next frame's shading rate image.
     static void buildRateImage(LLRenderTarget* color, LLRenderTarget* depth);

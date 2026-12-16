@@ -28,11 +28,10 @@
 // colour and, in alpha, the pixel's linear view depth, which the next frame's disocclusion test
 // reads back.
 
-// <FS:Trish> Two outputs: the resolved colour (the history) and the cycle box below
+// Two outputs: the resolved colour (the history) and the cycle box below
 //out vec4 frag_color;
 out vec4 frag_data[2];
 #define frag_color frag_data[0]
-// </FS:Trish>
 
 uniform sampler2D diffuseRect;      // this frame's HDR scene, rasterised with the jitter
 uniform sampler2D depthMap;         // its depth
@@ -46,19 +45,18 @@ uniform vec2 fs_taa_jitter;         // this frame's jitter, in pixels
 uniform mat4 fs_taa_inv_proj;       // this frame's NDC, as rasterised -> view space
 uniform mat4 fs_taa_reproject;      // this frame's view space -> last frame's clip space
 uniform float fs_taa_blend;         // weight of this frame where the history is good
-uniform float fs_taa_still;         // <FS:Trish/> FSRenderTAAStillWeight: that weight's fraction where the camera is still
+uniform float fs_taa_still;         // FSRenderTAAStillWeight: that weight's fraction where the camera is still
 uniform float fs_taa_reactive;      // weight of this frame where blended alpha or water was drawn
 uniform float fs_taa_reset;         // 1: no history
 uniform vec2 fs_taa_pre_alpha;      // x: sceneMap holds this frame, y: sceneDepth does
 uniform vec4 fs_taa_debug;          // x: FSRenderTAADebug view (0 off), y: this frame's jitter phase (0 to 7)
 uniform sampler2D fs_taa_motion;    // FSRenderMotionVectors (fsmotionvectors.h): previous UV - current UV, unjittered
 uniform float fs_taa_use_motion;    // 1: fs_taa_motion is this frame's, at this resolution
-// <FS:Trish> The cycle box: each pixel's luma range over the jitter's whole cycle while still (rg: min, max), last frame's
+// The cycle box: each pixel's luma range over the jitter's whole cycle while still (rg: min, max), last frame's
 uniform sampler2D fs_taa_cycle;
 uniform sampler2D fs_taa_hair;      // FSMotionVectors::riggedAlphaMask, when fs_taa_use_hair
 uniform float fs_taa_use_hair;
 uniform float fs_taa_cycle_valid;   // 1: fs_taa_cycle is last frame's, at this resolution
-// </FS:Trish>
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -240,7 +238,7 @@ void main()
             }
         }
     }
-    frag_data[1] = vec4(box_min.x, box_max.x, 0.0, 1.0);   // <FS:Trish/> the cycle box, replaced below where still
+    frag_data[1] = vec4(box_min.x, box_max.x, 0.0, 1.0);   // the cycle box, replaced below where still
 
     // Linear depth of this pixel, kept with the result for the next frame
     vec3 centre_view = viewPosition(centre, centre_depth);
@@ -298,7 +296,7 @@ void main()
     float speed = length(velocity * screen_res);
     float still = 1.0 - smoothstep(0.1, 0.5, speed);
 
-    // <FS:Trish> The cycle box. Thin and distant detail (fence rails, branches, rock edges far away) is under a pixel:
+    // The cycle box. Thin and distant detail (fence rails, branches, rock edges far away) is under a pixel:
     // some of the jitter's positions put none of the 9 samples on it. Against that frame's box alone the history,
     // which holds the detail, lay outside it, so it was clipped away and counted as a change, and the pixel took
     // this frame raw: the jitter itself showed, worst in the distance. Where still, the luma range over the whole
@@ -318,7 +316,6 @@ void main()
         // kept only where fully still: a slow drift (still between 0 and 1) would pile its neighbours' ranges up
         frag_data[1] = vec4(still >= 0.999 ? cycle : cur_range, 0.0, 1.0);
     }
-    // </FS:Trish>
 
     // This pixel from this frame's samples, each weighed by its distance from the pixel's centre
     // where the jitter really put it (Gaussian fit of Blackman-Harris). Where still, a narrow one
@@ -440,7 +437,7 @@ void main()
             reactive = 1.0;     // something wrote depth over the opaque scene: water, rigged alpha
             depth_reactive = true;
         }
-        // <FS:Trish> Where still, against the cycle box for both: the variance box, which jittered distant detail leaves
+        // Where still, against the cycle box for both: the variance box, which jittered distant detail leaves
         // all the time, let the raw frame through behind every pane and water surface
         //reactive *= mix(1.0, depth_reactive ? changed_var : changed, still);
         reactive *= mix(1.0, changed, still);
@@ -451,16 +448,14 @@ void main()
         {
             reactive = min(reactive, mix(1.0, 0.15, smoothstep(0.5, 0.9, texelFetch(fs_taa_hair, pix, 0).r)));
         }
-        // </FS:Trish>
 
         // Where still, a quarter of this frame's weight: an exponential average of the jitter's 8
         // positions keeps a ripple with the 8 frame cycle. On a hard edge, with the filter above,
         // that ripple is 4.3% of the edge's contrast at 0.05 and 2.1% at 0.025.
-        // <FS:Trish> FSRenderTAAStillWeight: the fraction (0.25 as before); the ripple shrinks with it, at the cost of
+        // FSRenderTAAStillWeight: the fraction (0.25 as before); the ripple shrinks with it, at the cost of
         // slower settling after a change while still (a light switched on)
         //float base = mix(fs_taa_blend, max(fs_taa_blend * 0.25, min(fs_taa_blend, 0.015)), still);
         float base = mix(fs_taa_blend, max(fs_taa_blend * fs_taa_still, min(fs_taa_blend, 0.004)), still);
-        // </FS:Trish>
         alpha = base + 0.15 * clamp(speed / 40.0, 0.0, 1.0);
         alpha = max(alpha, 0.5 * moved);
         alpha = max(alpha, reactive * fs_taa_reactive);

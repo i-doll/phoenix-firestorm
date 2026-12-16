@@ -32,6 +32,7 @@
 #include "llviewerinventory.h"
 #include "llviewerobject.h"
 #include "llviewerobjectlist.h"
+#include "rlvactions.h"
 #include "llviewerregion.h"
 #include "llviewerassetupload.h"
 #include "llviewercontrol.h"
@@ -137,14 +138,13 @@ namespace
             LLSDMap("asset_id", asset_id)("status", status));
     }
 
-    // <FS:Trish> Each request waits on a mail drop of its own: on one shared by every wait, a reply that came after
+    // Each request waits on a mail drop of its own: on one shared by every wait, a reply that came after
     // its wait timed out stayed queued and woke the next wait at once (an empty inventory taken as fetched, the wrong
     // item taken as the one just added)
     std::string ownPumpName(const char* prefix)
     {
         return std::string(prefix) + LLUUID::generateNewID().asString();
     }
-    // </FS:Trish>
 
     bool fetchScriptAsset(LLViewerObject* object, LLViewerInventoryItem* item)
     {
@@ -410,7 +410,7 @@ bool FSMassObjectEdit::postBuild()
     mOccurrenceList->sortByColumn("name", true);
     mProgressBar->setValue(0.0);
 
-    // <FS:Trish> The region scan reports back through these
+    // The region scan reports back through these
     mScanner.onReady = [this]() { refreshObjects(); };
     mScanner.onObjectReceived = [this](const LLUUID& id)
     {
@@ -421,7 +421,6 @@ bool FSMassObjectEdit::postBuild()
     mScanner.onStatus = [this](const std::string& status) { setStatus(status); };
     mScanner.onStateChanged = [this]() { updateButtons(); };
     mScanner.isReconcilePaused = [this]() { return mBusy; }; // no late-object pass while prims change
-    // </FS:Trish>
 
     updateButtons();
     return LLFloater::postBuild();
@@ -445,7 +444,7 @@ void FSMassObjectEdit::draw()
 
 void FSMassObjectEdit::onOpen(const LLSD&)
 {
-    // <FS:Trish> 360 interest list, waiting for it and region changes: FSRegionObjectScanner
+    // 360 interest list, waiting for it and region changes: FSRegionObjectScanner
     mScanner.open();
     updateButtons();
 }
@@ -549,7 +548,7 @@ void FSMassObjectEdit::refreshObjects()
     mTargetRebuildClearing = mTargetList->getItemCount() > 0;
     mTargetRebuildPending = true;
 
-    // <FS:Trish> FSRegionObjectScanner sends the property requests and calls finishObjectScan()
+    // FSRegionObjectScanner sends the property requests and calls finishObjectScan()
     gIdleCallbacks.addFunction(onIdle, this);
     mScanner.refresh();
     updateButtons();
@@ -931,7 +930,7 @@ void FSMassObjectEdit::useSelectedSource()
 
 void FSMassObjectEdit::fetchSourceInventoryCoro(LLUUID source_id, U32 generation)
 {
-    // <FS:Trish> The window can close during the wait (closing destroys it): nothing of it is touched after
+    // The window can close during the wait (closing destroys it): nothing of it is touched after
     //LLUUID pump_id = LLUUID::generateNewID();
     //LLEventMailDrop pump("MassObjectSource-" + pump_id.asString(), true);
     LLHandle<LLFloater> handle = getHandle();
@@ -945,7 +944,6 @@ void FSMassObjectEdit::fetchSourceInventoryCoro(LLUUID source_id, U32 generation
         return;
     }
     if (!fetched)
-    // </FS:Trish>
     {
         setStatus("Could not retrieve source inventory.");
         return;
@@ -1040,7 +1038,7 @@ void FSMassObjectEdit::scanTargetContentsCoro(uuid_vec_t targets, bool refresh_e
         mOccurrenceLabel->setText(LLStringExplicit("Objects containing the selected content"));
     }
 
-    // <FS:Trish> Worker pool and retries: FSRegionObjectScanner::fetchContents. Its callbacks use this window, which
+    // Worker pool and retries: FSRegionObjectScanner::fetchContents. Its callbacks use this window, which
     // closing destroys: the scan stops with it (cancelled is checked before every callback)
     LLHandle<LLFloater> handle = getHandle();
     const FSRegionObjectScanner::ContentsResult result = FSRegionObjectScanner::fetchContents(targets,
@@ -1091,7 +1089,6 @@ void FSMassObjectEdit::scanTargetContentsCoro(uuid_vec_t targets, bool refresh_e
     mTargetScanFailed = result.failed;
     mTargetScanSucceeded = result.succeeded;
     const S32 retries_used = result.retries_used;
-    // </FS:Trish>
 
     refreshTargetContentsList();
     mProgressBar->setValue(100.0);
@@ -1520,7 +1517,7 @@ void FSMassObjectEdit::beginOperation(Operation operation)
     for (const LLUUID& id : targets) payload["targets"].append(id);
     for (const LLUUID& id : source_items) payload["source_items"].append(id);
     for (const std::string& key : delete_keys) payload["delete_keys"].append(key);
-    // <FS:Trish> The dialog can outlive the window
+    // The dialog can outlive the window
     //LLNotificationsUtil::add("ConfirmMassObjectEdit", args, payload,
     //    boost::bind(&FSMassObjectEdit::confirmOperation, this, _1, _2));
     LLNotificationsUtil::add("ConfirmMassObjectEdit", args, payload,
@@ -1529,7 +1526,6 @@ void FSMassObjectEdit::beginOperation(Operation operation)
             FSMassObjectEdit* self = handle.get();
             return self ? self->confirmOperation(notification, response) : false;
         });
-    // </FS:Trish>
 }
 
 bool FSMassObjectEdit::confirmOperation(const LLSD& notification, const LLSD& response)
@@ -1556,7 +1552,7 @@ bool FSMassObjectEdit::confirmOperation(const LLSD& notification, const LLSD& re
 void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
     uuid_vec_t source_item_ids, std::vector<std::string> delete_keys)
 {
-    // <FS:Trish> Every wait below can outlast the window (closing destroys it) and the prims: the window is checked
+    // Every wait below can outlast the window (closing destroys it) and the prims: the window is checked
     // after each and the run stops with it, the temporary inventory copies still removed; the prims are held and
     // checked. Each request has its own mail drop (see ownPumpName).
     //LLUUID pump_id = LLUUID::generateNewID();
@@ -1564,12 +1560,10 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
     //LLViewerObject* source_object = gObjectList.findObject(mSourceObjectID);
     LLHandle<LLFloater> handle = getHandle();
     LLPointer<LLViewerObject> source_object = gObjectList.findObject(mSourceObjectID);
-    // </FS:Trish>
     std::map<LLUUID, LLPointer<LLViewerInventoryItem>> agent_items;
     uuid_vec_t temporary_items;
     S32 changes = 0;
     S32 failures = 0;
-    // <FS:Trish>
     auto remove_temporary_items = [&temporary_items]()
     {
         for (const LLUUID& id : temporary_items)
@@ -1578,7 +1572,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
         }
         temporary_items.clear();
     };
-    // </FS:Trish>
 
     if (operation != Operation::DELETE_ITEMS)
     {
@@ -1591,7 +1584,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                 ++failures;
                 continue;
             }
-            // <FS:Trish>
             //LLPointer<LLViewerInventoryItem> item = copyTaskItemToAgent(source_object, found->second);
             LLPointer<LLViewerInventoryItem> source_item = found->second; // mSourceItems may change meanwhile
             LLPointer<LLViewerInventoryItem> item = (source_object && !source_object->isDead()) ?
@@ -1605,25 +1597,25 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                 remove_temporary_items();
                 return;
             }
-            // </FS:Trish>
             if (!item)
             {
                 ++failures;
                 continue;
             }
             agent_items[source_id] = item;
-            //temporary_items.push_back(item->getUUID()); // <FS:Trish/> above
+            //temporary_items.push_back(item->getUUID()); // above
         }
     }
 
     for (const LLUUID& target_id : targets)
     {
-        // <FS:Trish> The prim is held, and what is needed of its entry copied: mObjects can change during the waits
+        // The prim is held, and what is needed of its entry copied: mObjects can change during the waits
         //LLViewerObject* target = gObjectList.findObject(target_id);
         LLPointer<LLViewerObject> target = gObjectList.findObject(target_id);
         auto object_info = mObjects.find(target_id);
         if (!target || object_info == mObjects.end() || !gAgent.allowOperation(
-            PERM_MODIFY, object_info->second.permissions, GP_OBJECT_MANIPULATE))
+            PERM_MODIFY, object_info->second.permissions, GP_OBJECT_MANIPULATE) ||
+            (RlvActions::isRlvEnabled() && !RlvActions::canEdit(target)))   // RLVa @edit / @editobj
         {
             ++failures;
             continue;
@@ -1656,7 +1648,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
             continue;
         }
         if (!fetched)
-        // </FS:Trish>
         {
             ++failures;
             continue;
@@ -1698,7 +1689,7 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
 
             const bool replace = operation == Operation::REPLACE && !matches.empty();
             //const bool own_object = object_info->second.owner_id == gAgent.getID();
-            const bool own_object = target_owner_id == gAgent.getID(); // <FS:Trish/>
+            const bool own_object = target_owner_id == gAgent.getID();
             LLInventoryObject::object_list_t before_add = inventory;
             LLPointer<LLViewerInventoryItem> item_to_add = new LLViewerInventoryItem(agent_item.get());
             if (replace && !own_object)
@@ -1709,14 +1700,12 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                 {
                     before_add.clear();
                     //if (fetchInventory(target, pump, before_add, true))
-                    const bool refetched = fetchInventory(target, before_add, true); // <FS:Trish/>
-                    // <FS:Trish>
+                    const bool refetched = fetchInventory(target, before_add, true);
                     if (interrupted())
                     {
                         break;
                     }
                     if (refetched)
-                    // </FS:Trish>
                     {
                         removal_confirmed = true;
                         for (const LLPointer<LLInventoryObject>& object : before_add)
@@ -1730,7 +1719,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                     }
                     if (!removal_confirmed) llcoro::suspendUntilTimeout(0.25f);
                 }
-                // <FS:Trish>
                 if (closed)
                 {
                     return;
@@ -1740,7 +1728,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                     ++failures;
                     break;
                 }
-                // </FS:Trish>
                 if (!removal_confirmed)
                 {
                     ++failures;
@@ -1767,20 +1754,17 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
             for (S32 attempt = 0; attempt < 10 && !added; ++attempt)
             {
                 //if (fetchInventory(target, pump, after_add, true))
-                const bool refetched = fetchInventory(target, after_add, true); // <FS:Trish/>
-                // <FS:Trish>
+                const bool refetched = fetchInventory(target, after_add, true);
                 if (interrupted())
                 {
                     break;
                 }
                 if (refetched)
-                // </FS:Trish>
                 {
                     added = findNewItem(before_add, after_add, item_to_add->getType());
                 }
                 if (!added) llcoro::suspendUntilTimeout(0.25f);
             }
-            // <FS:Trish>
             if (closed)
             {
                 return;
@@ -1790,7 +1774,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                 ++failures;
                 break;
             }
-            // </FS:Trish>
             if (!added)
             {
                 ++failures;
@@ -1800,7 +1783,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
             if (added->getType() == LLAssetType::AT_LSL_TEXT)
             {
                 LLSD compile_result;
-                // <FS:Trish>
                 //bool compiled = fetchScriptAsset(target, added, pump) &&
                 //    compileScript(target, added, "lsl-luau",
                 //        pump, compile_result);
@@ -1842,14 +1824,13 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                         break;
                     }
                 }
-                // </FS:Trish>
                 if (!compiled)
                 {
                     target->removeInventory(added->getUUID());
                     ++failures;
                     FSCommon::report_to_nearby_chat(std::string(
                         "Warning: mass edit script compilation failed for object \"") +
-                        target_name + "\", script \"" + agent_item->getName() + // <FS:Trish/> was object_info->second.name
+                        target_name + "\", script \"" + agent_item->getName() + // was object_info->second.name
                         "\" using both LSL-Luau and Lua." +
                         (replace && !own_object ? " The original had already been removed." : ""));
                     continue;
@@ -1871,7 +1852,6 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
             ++changes;
             inventory = after_add;
             llcoro::suspend();
-            // <FS:Trish>
             if (interrupted())
             {
                 if (closed)
@@ -1880,17 +1860,14 @@ void FSMassObjectEdit::operationCoro(Operation operation, uuid_vec_t targets,
                 }
                 break;
             }
-            // </FS:Trish>
         }
     }
 
-    // <FS:Trish>
     //for (const LLUUID& id : temporary_items)
     //{
     //    remove_inventory_item(id, nullptr, true);
     //}
     remove_temporary_items();
-    // </FS:Trish>
     mBusy = false;
     setStatus(llformat("Mass object edit complete: %d changes, %d failures.", changes, failures));
     updateButtons();

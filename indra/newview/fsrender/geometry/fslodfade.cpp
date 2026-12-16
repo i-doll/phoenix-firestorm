@@ -249,7 +249,7 @@ void FSLODFade::capture(LLDrawable* drawable)
 
 void FSLODFade::commit(LLDrawable* drawable, bool changed)
 {
-    Scope scope; // <FS:Trish/> entries let go after the list changes (released)
+    Scope scope; // entries let go after the list changes (released)
     Kept& k = scratch();
     if (changed && !k.mInfos.empty() && k.mDrawable.get() == drawable)
     {
@@ -280,7 +280,7 @@ void FSLODFade::onClearDrawMap(LLSpatialGroup* group)
     {
         return;
     }
-    Scope scope; // <FS:Trish/> entries let go after the list changes (released)
+    Scope scope; // entries let go after the list changes (released)
     const F32 now = (F32)gFrameTimeSeconds;
     std::vector<Kept>& out = fading();
     for (size_t i = 0; i < list.size();)
@@ -360,7 +360,7 @@ void FSLODFade::pushFadingOut(LLCullResult* cull)
         return;
     }
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
-    Scope scope; // <FS:Trish/> entries let go after the loop (released)
+    Scope scope; // entries let go after the loop (released)
 
     const F32 now = (F32)gFrameTimeSeconds;
     const F32 length = duration();
@@ -405,7 +405,7 @@ void FSLODFade::pushFadingOut(LLCullResult* cull)
 
 void FSLODFade::clear()
 {
-    Scope scope; // <FS:Trish/> entries let go after both lists are empty (released)
+    Scope scope; // entries let go after both lists are empty (released)
     for (std::vector<Kept>* list : { &pending(), &fading() })
     {
         for (Kept& k : *list)

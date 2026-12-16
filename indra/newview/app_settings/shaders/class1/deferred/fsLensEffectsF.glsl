@@ -138,7 +138,7 @@ vec3 lensFlare(vec2 tc)
 
     // A faint ring around the centre of the frame, on the side facing the sun
     float ring_d = length((tc - 0.5) * vec2(aspect, 1.0));
-    float ring = smoothstep(0.02, 0.0, abs(ring_d - 0.42));
+    float ring = 1.0 - smoothstep(0.0, 0.02, abs(ring_d - 0.42)); // smoothstep with edge0 > edge1 is undefined in GLSL
     float facing = max(dot(normalize((tc - 0.5) * vec2(aspect, 1.0) + 1e-5), normalize(-axis * vec2(aspect, 1.0) + 1e-5)), 0.0);
     flare += vec3(0.7, 0.85, 1.0) * ring * facing * (0.04 * flare_ghosts);
 

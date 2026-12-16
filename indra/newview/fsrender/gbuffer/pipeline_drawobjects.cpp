@@ -100,6 +100,7 @@ void LLPipeline::renderAlphaObjects(bool rigged)
     // mSimplePool->pushBatch rebinds texture units and would clobber the material
     LLFetchedGLTFMaterial* lastMatGLTF = nullptr;
     LLViewerTexture* lastTexGLTF = nullptr;
+    static LLStaticHashedString fs_shelter_min_alpha("fs_shelter_min_alpha"); // <FS:Trish/> Weather
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
 
@@ -114,6 +115,21 @@ void LLPipeline::renderAlphaObjects(bool rigged)
             // the objects we're interested in in this pass.
             continue;
         }
+
+        // <FS:Trish> Weather: fullbright and glowing blended surfaces don't keep rain off; the faint ones
+        // are left to the shaders (fs_shelter_min_alpha), alpha being per vertex and texel.
+        // shortcut: glow is per batch (mFSGlowFree), so clear glass batched with a glowing face lets rain
+        // through too; test the emissive vertex attribute in the shader if that shows in world.
+        if (sShelterRender)
+        {
+            const bool glows = !pparams->mFSGlowFree ||
+                               (pparams->mGLTFMaterial && pparams->mGLTFMaterial->mEmissiveColor != LLColor3::black);
+            if (!fsweather::shelterCountsBlended(1.f, pparams->mFullbright, glows ? 1.f : 0.f))
+            {
+                continue;
+            }
+        }
+        // </FS:Trish>
 
         if (rigged)
         {
@@ -154,13 +170,29 @@ void LLPipeline::renderAlphaObjects(bool rigged)
                 gDeferredShadowAlphaMaskProgram.bind(rigged);
                 LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
                 LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
-                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
+                // <FS:Trish> Weather: in the shelter map a blended face counts from its alpha after the tint
+                // (fs_shelter_min_alpha), not from the texture's alpha
+                //LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
+                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(sShelterRender ? 0.f : ALPHA_BLEND_CUTOFF);
+                if (sShelterRender)
+                {
+                    LLGLSLShader::sCurBoundShaderPtr->uniform1f(fs_shelter_min_alpha, fsweather::SHELTER_MIN_ALPHA);
+                }
+                // </FS:Trish>
                 lastMatGLTF = nullptr; // pushBatch clobbers texture units
                 lastTexGLTF = nullptr;
                 mSimplePool->pushBatch(*pparams, true, true);
             }
         }
     }
+
+    // <FS:Trish> Weather: the program also draws the shelter map's alpha masked faces, which keep their cutoff
+    if (sShelterRender && gDeferredShadowAlphaMaskProgram.isComplete())
+    {
+        gDeferredShadowAlphaMaskProgram.bind();
+        gDeferredShadowAlphaMaskProgram.uniform1f(fs_shelter_min_alpha, fsweather::SHELTER_NO_STIPPLE);
+    }
+    // </FS:Trish>
 
     gGL.loadMatrix(gGLModelView);
     gGLLastMatrix = NULL;

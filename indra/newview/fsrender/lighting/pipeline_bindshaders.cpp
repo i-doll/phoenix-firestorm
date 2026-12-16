@@ -34,6 +34,9 @@
 #include "fsrender/core/fsframedata.h"
 #include "idvolumetricclouds.h" // <ID:VolumetricClouds/>
 #include "fsrender/post/fsfsr.h" // FSRenderGTAOFromSSGI: whether FSR averages the walk's noise
+#include "fsrender/environment/fspuddleripples.h" // <FS:Trish/> Weather: puddle trails
+#include "fsrender/lighting/fssnowpass.h" // <FS:Trish/> Weather: lying snow
+#include "fsrender/core/fsrenderlifecycle.h" // <FS:Trish/> FSRenderSkinSSS: the prep target's release
 
 // ---- pipeline.cpp lines 12916-14117 (from LLPipeline::bindBrdfLut) ----
 
@@ -742,6 +745,399 @@ void fs_bind_wet_shore(LLGLSLShader& shader)
 }
 // </FS:Trish>
 
+// <FS:Trish> Weather: lying snow, the detail textures (skins/default/textures/world, fs_snow_textures.txt),
+// loaded when snow lies, let go once it is gone (as the snow memory is) and in LLPipeline::cleanup()
+static LLPointer<LLViewerFetchedTexture> sFSSnowColor;
+static LLPointer<LLViewerFetchedTexture> sFSSnowNormal;
+
+void fs_release_snow_textures()
+{
+    sFSSnowColor = nullptr;
+    sFSSnowNormal = nullptr;
+}
+// </FS:Trish>
+
+// <FS:Trish> Weather: the roof map's unit in a soften program, past its own samplers and the units bound after them:
+// the merged clustered lights' two, and FSRenderLightCaustics' (fslightcaustics.cpp, two past the program's own)
+S32 fs_weather_first_unit(LLGLSLShader& soften, bool clustered)
+{
+    static LLStaticHashedString s_light_caustics("fs_light_caustics");
+    if (soften.getUniformLocation(s_light_caustics) >= 0)
+    {
+        return soften.mActiveTextureChannels + 3;
+    }
+    return soften.mActiveTextureChannels + (clustered ? 2 : 0);
+}
+// </FS:Trish>
+
+// <FS:Trish> The regions around the camera, each with its own water height, nearest first: up to 16, as
+// agent space rects (x, y min and x, y max) and water heights, into the given uniforms (Weather: the
+// lying snow's, and deep snow's node pass, fsdeepsnow.cpp; the caustics keep their own world wrapped list)
+void fs_bind_region_waters(LLGLSLShader& shader, const LLStaticHashedString& s_count,
+                                  const LLStaticHashedString& s_rect, const LLStaticHashedString& s_water)
+{
+    constexpr S32 MAX_REGIONS = 16;
+    struct RegionWater
+    {
+        F32 mDist;
+        LLVector4 mRect;
+        F32 mWater;
+    };
+    // Worked out once per frame and camera (the soften tiles, the weather pass and the deep snow all ask), into lists
+    // kept between frames: main thread only, as every GL bind
+    static std::vector<RegionWater> regions;
+    static LLVector4 rects[MAX_REGIONS];
+    static F32 water[MAX_REGIONS] = {};
+    static S32 count = 0;
+    static U32 s_frame = U32_MAX;
+    static LLVector3 s_camera;
+    const LLVector3 camera = LLViewerCamera::getInstance()->getOrigin();
+    const U32 frame = LLFrameTimer::getFrameCount();
+    if (frame != s_frame || camera != s_camera)
+    {
+        s_frame = frame;
+        s_camera = camera;
+        regions.clear();
+        for (LLViewerRegion* region : LLWorld::getInstance()->getRegionList())
+        {
+            if (!region)
+            {
+                continue;
+            }
+            const LLVector3 origin = region->getOriginAgent();
+            const F32 width = region->getWidth();
+            const F32 dx = llmax(llmax(origin.mV[VX] - camera.mV[VX], camera.mV[VX] - (origin.mV[VX] + width)), 0.f);
+            const F32 dy = llmax(llmax(origin.mV[VY] - camera.mV[VY], camera.mV[VY] - (origin.mV[VY] + width)), 0.f);
+            regions.push_back({ dx * dx + dy * dy,
+                                LLVector4(origin.mV[VX], origin.mV[VY], origin.mV[VX] + width, origin.mV[VY] + width),
+                                region->getWaterHeight() });
+        }
+        std::sort(regions.begin(), regions.end(), [](const RegionWater& a, const RegionWater& b) { return a.mDist < b.mDist; });
+        count = llmin((S32)regions.size(), MAX_REGIONS);
+        for (S32 i = 0; i < count; ++i)
+        {
+            rects[i] = regions[i].mRect;
+            water[i] = regions[i].mWater;
+        }
+    }
+    shader.uniform1i(s_count, count);
+    if (count > 0)
+    {
+        shader.uniform4fv(s_rect, count, rects[0].mV);
+        shader.uniform1fv(s_water, count, water);
+    }
+}
+// </FS:Trish>
+
+// <FS:Trish> Weather: lying snow. Whether the soften program, with the roof map on shelter_unit (-1: past its own
+// samplers), has the units after it for the snow: fs_snow_units_needed for the cover, 4 with the trail map
+bool fs_snow_has_units(const LLGLSLShader& shader, S32 shelter_unit, S32 units)
+{
+    const S32 last = (shelter_unit < 0 ? shader.mActiveTextureChannels : shelter_unit) + units;
+    return last < llmin(gGLManager.mNumTextureImageUnits, (S32)LL_NUM_TEXTURE_LAYERS);
+}
+
+// The units after the roof map a lighting program takes for the snow: 2 for a program that reads the weather pass's
+// layer (fs_wx_layer_c and fs_wx_layer_m, the sun pass), 3 for one that reads the snow's maps itself. Asking 3 of a
+// layer reader turned the ground layer off on drivers with one unit to spare.
+S32 fs_snow_units_needed(LLGLSLShader& shader)
+{
+    static LLStaticHashedString s_layer_m("fs_wx_layer_m");
+    return shader.getUniformLocation(s_layer_m) >= 0 ? 2 : 3;
+}
+// </FS:Trish>
+
+// <FS:Trish> Weather: rain on the ground (fsSnowPassF.glsl fs_pass_rain), in the main view and in
+// reflection probe captures alike. While the ground is wet: the levels, the inverse view and the
+// roof map (on shelter_unit, or past the program's own samplers for -1). Otherwise, or with no
+// texture unit left or no roof map drawn yet, both levels are 0 and the shader reads nothing; fs_shelter_map then names the
+// depth map's unit, a 2D sampler of the program, so it never shares a unit with a sampler of
+// another type (it would default to unit 0, and a stale unit may hold the clustered light buffers).
+// snow_units: every soften program drawn this frame has the snow's units (fs_snow_has_units), so the
+// snow is on or off for the whole view, never per tile; trail_units: the same for the trail map's fourth unit.
+// Weather: the weather pass (fssnowpass.cpp, fsSnowPassF.glsl) takes the levels and the snow's maps and works
+// the rain and the cover out; the sun pass takes the pass's layer in their place (on the first two of the snow's units,
+// fs_wx_layer_c and fs_wx_layer_m) with the roof map for the flash and the light bounced off the snow. For the pass,
+// returns whether it has anything to draw (snow, wet ground or puddles); otherwise whether the snow is on.
+bool fs_bind_rain_ground(LLGLSLShader& shader, S32 shelter_unit, bool snow_units, bool trail_units)
+{
+    static LLStaticHashedString s_wet("fs_rain_wet");
+    static LLStaticHashedString s_puddle("fs_rain_puddle");
+    static LLStaticHashedString s_inv_view("fs_rain_inv_view");
+    static LLStaticHashedString s_map("fs_shelter_map");
+    static LLStaticHashedString s_amount("fs_rain_amount");
+    static LLStaticHashedString s_offset("fs_rain_offset");
+    static LLStaticHashedString s_time("fs_time");
+
+    static LLStaticHashedString s_snow_on("fs_snow_on");
+    // Weather: the sun pass reads the weather pass's layer, not the levels (fsWeatherLayerF.glsl)
+    static LLStaticHashedString s_layer_m("fs_wx_layer_m");
+    const bool weather_pass = &shader == &gFSSnowPassProgram;
+    const bool layer_reader = !weather_pass && shader.getUniformLocation(s_layer_m) >= 0;
+    if (shader.getUniformLocation(s_wet) < 0 && shader.getUniformLocation(s_snow_on) < 0 && !weather_pass && !layer_reader)
+    {
+        return false; // the sky tiles' build has no surfaces to wet
+    }
+
+    const FSWeather& weather = FSWeather::instance();
+    F32 wet = 0.f;
+    F32 puddle = 0.f;
+    F32 amount = 0.f;
+    if (weather.groundActive() && weather.wetGround())
+    {
+        wet = weather.wetLevel();
+        puddle = weather.puddles() ? weather.puddleLevel() : 0.f;
+        amount = weather.active() ? weather.ringAmount() : 0.f; // Weather: each kind's rings (none for snow or dust, faint for drizzle)
+    }
+    // Weather: dust dims the sunlight, blue most (softenLightF.glsl fs_weather_sun_dim; 0 otherwise)
+    {
+        static LLStaticHashedString s_sun_dim("fs_weather_sun_dim");
+        const F32 dim = (weather.showing() && weather.dust()) ? llclamp(weather.amount(), 0.f, 1.f) : 0.f;
+        shader.uniform3f(s_sun_dim, 0.3f * dim, 0.4f * dim, 0.55f * dim);
+    }
+    // Weather: lying snow (fsSnowPassF.glsl), while it lies and its memory is drawn.
+    // Its three maps take the units right after the roof map's: the memory, then the colour and the normal.
+    static LLStaticHashedString s_snow_color("fs_snow_color");
+    static LLStaticHashedString s_snow_normal("fs_snow_normal");
+    static LLStaticHashedString s_snow_mem("fs_snow_mem");
+    static LLStaticHashedString s_snow_water("fs_snow_water_z");
+    const S32 snow_unit = (shelter_unit < 0 ? shader.mActiveTextureChannels : shelter_unit) + 1;
+    LLViewerRegion* region = gAgent.getRegion();
+    bool snow = weather.snowLying() && weather.lyingSnow() && FSSnowMemory::instance().current() && region;
+    if (snow && !snow_units)
+    {
+        LL_WARNS_ONCE("FSWeather") << "No texture units left in a lit program (soften or a local light) for the lying snow" << LL_ENDL;
+        snow = false;
+    }
+    static bool s_snow_missing = false; // a texture file is missing: not looked for again
+    if (!(weather.snowLying() && weather.lyingSnow()))
+    {
+        sFSSnowColor = nullptr; // no snow: loaded again when it lies
+        sFSSnowNormal = nullptr;
+    }
+    if (snow && !sFSSnowColor && !s_snow_missing)
+    {
+        sFSSnowColor = LLViewerTextureManager::getFetchedTextureFromFile("world/fs_snow_color_rough.png", FTT_LOCAL_FILE, MIPMAP_YES, LLViewerFetchedTexture::BOOST_UI);
+        sFSSnowNormal = LLViewerTextureManager::getFetchedTextureFromFile("world/fs_snow_normal_height.png", FTT_LOCAL_FILE, MIPMAP_YES, LLViewerFetchedTexture::BOOST_UI);
+        // a missing file comes back as the default image
+        if (!sFSSnowColor || !sFSSnowNormal || sFSSnowColor->getID() == IMG_DEFAULT || sFSSnowNormal->getID() == IMG_DEFAULT)
+        {
+            LL_WARNS_ONCE("FSWeather") << "The lying snow's textures are missing (skins/default/textures/world/fs_snow_*.png): no snow cover" << LL_ENDL;
+            sFSSnowColor = nullptr;
+            sFSSnowNormal = nullptr;
+            s_snow_missing = true;
+        }
+    }
+    snow = snow && sFSSnowColor && sFSSnowNormal && sFSSnowColor->hasGLTexture() && sFSSnowNormal->hasGLTexture(); // bare while they load
+    // No roof map yet (first frames, or released on context loss or a shader reload): dry, not "beyond
+    // the map", which would wet every floor under a roof
+    FSShelterMap& shelter = FSShelterMap::instance();
+    // Weather: thunder, the flash's roof test (softenLightF.glsl) needs the map too, wet ground or not; the rain's
+    // levels stay 0 then, so its code stays off
+    const bool flash = weather.active() && FSThunder::instanceExists() && FSThunder::instance().flash() > 0.f;
+    if ((wet > 0.f || puddle > 0.f || snow || flash) && shelter.target() && shelter.bindUniforms(shader, shelter_unit))
+    {
+        const glm::mat4 inv_view = glm::inverse(get_current_modelview());
+        shader.uniformMatrix4fv(s_inv_view, 1, GL_FALSE, glm::value_ptr(inv_view));
+
+        // Puddles are world fixed: agent space moves with the agent's region, so the region's global
+        // origin is added, wrapped where the noise and ring lattices repeat (softenLightF.glsl); the
+        // ring clock wraps after 600 s, which every ring cell's period divides (fsSnowPassF.glsl fs_ring_layer). Both
+        // kept in F64 until wrapped.
+        constexpr F64 FS_RAIN_CLOCK = 600.0;    // seconds
+        const LLVector2 offset = weather.rainOffset(); // the footsteps read the same
+        shader.uniform2f(s_offset, offset.mV[VX], offset.mV[VY]);
+        shader.uniform1f(s_time, (F32)fmod(LLFrameTimer::getElapsedSeconds().value(), FS_RAIN_CLOCK));
+    }
+    else
+    {
+        wet = 0.f;
+        puddle = 0.f;
+        amount = 0.f;
+        snow = false; // Weather: lying snow, no map, no snow
+        static LLStaticHashedString s_range("fs_shelter_range");
+        shader.uniform2f(s_range, 0.f, 0.f); // Weather: thunder, no map: the flash's roof test reads none
+        const S32 depth_unit = shader.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
+        if (depth_unit >= 0)
+        {
+            shader.uniform1i(s_map, depth_unit);
+        }
+    }
+    shader.uniform1f(s_wet, wet);
+    shader.uniform1f(s_puddle, puddle);
+    shader.uniform1f(s_amount, amount);
+    // Weather: ice on puddles (fsSnowPassF.glsl fs_puddle_frozen), how far they have frozen over; 0 with no puddles or
+    // FSWeatherPuddleIce off. Ideas from i-doll's weather work (https://github.com/i-doll/phoenix-firestorm, feat/weather).
+    static LLStaticHashedString s_ice("fs_rain_ice");
+    shader.uniform1f(s_ice, (puddle > 0.f && weather.puddleIce()) ? llclamp(weather.iceLevel(), 0.f, 1.f) : 0.f);
+
+    // Weather: lying snow. Off, its samplers name the depth map's unit, as the roof map's does.
+    // The sun pass reads the weather pass's layer, drawn for this lighting pass whenever the ground is wet or covered
+    // (fs_wx_on 0 otherwise); the pass reads the maps.
+    bool layer = false;
+    if (layer_reader)
+    {
+        layer = snow_units && FSSnowPass::instance().bindLayer(shader, snow_unit);
+        if (fsweathersnap::recording() && !gCubeSnapshot && gPipeline.mRT == &gPipeline.mMainRT)
+        {
+            fsweathersnap::note(fsweathersnap::SUN_READ, layer ? "layer bound" : snow_units ? "no layer drawn for this pass"
+                                                                 : "no texture units left for the layer", layer);
+        }
+        snow = snow && layer;
+        if (!layer)
+        {
+            const S32 depth_unit = shader.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
+            FSSnowPass::unbindLayer(shader, depth_unit >= 0 ? depth_unit : 0);
+        }
+    }
+    if (snow && !layer_reader)
+    {
+        FSSnowMemory::instance().bindUniforms(shader, snow_unit);
+        shader.uniform1i(s_snow_color, snow_unit + 1);
+        gGL.getTexUnit(snow_unit + 1)->bind(sFSSnowColor.get()); // wrapped and mipmapped, the image's defaults
+        shader.uniform1i(s_snow_normal, snow_unit + 2);
+        gGL.getTexUnit(snow_unit + 2)->bind(sFSSnowNormal.get());
+        gGL.getTexUnit(0)->activate();
+        shader.uniform1f(s_snow_water, region->getWaterHeight()); // agent z is region z; outside every listed region
+        static LLStaticHashedString s_snow_region_count("fs_snow_region_count");
+        static LLStaticHashedString s_snow_region_rect("fs_snow_region_rect");
+        static LLStaticHashedString s_snow_region_water("fs_snow_region_water");
+        fs_bind_region_waters(shader, s_snow_region_count, s_snow_region_rect, s_snow_region_water);
+    }
+    else
+    {
+        const S32 depth_unit = shader.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
+        if (depth_unit >= 0)
+        {
+            shader.uniform1i(s_snow_mem, depth_unit);
+            shader.uniform1i(s_snow_color, depth_unit);
+            shader.uniform1i(s_snow_normal, depth_unit);
+        }
+    }
+    // Weather: snow trails (fs_snow_layer's relief), on the unit after the snow's maps; not in probe captures.
+    // Off (fs_trail_rect.w 0), the map names the depth map's unit and nothing is bound.
+    if (snow && !layer_reader && trail_units && !gCubeSnapshot)
+    {
+        FSSnowTrails::instance().bindUniforms(shader, snow_unit + 3);
+    }
+    else
+    {
+        static LLStaticHashedString s_trail_map("fs_trail_map");
+        static LLStaticHashedString s_trail_rect("fs_trail_rect");
+        const S32 depth_unit = shader.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
+        if (depth_unit >= 0)
+        {
+            shader.uniform1i(s_trail_map, depth_unit);
+        }
+        shader.uniform4f(s_trail_rect, 0.f, 0.f, 1.f, 0.f);
+    }
+    // Weather: puddle trails (fs_pass_rain's ripples), on the trail map's unit, free whenever snow is off; not in
+    // probe captures. Off (fs_puddle_ripple_rect.w 0), the map names the depth map's unit and nothing is bound.
+    static LLStaticHashedString s_ripple_map("fs_puddle_ripple_map");
+    if (shader.getUniformLocation(s_ripple_map) >= 0) // a local light pass has no ripples
+    {
+        if (!snow && trail_units && !gCubeSnapshot && puddle > 0.f)
+        {
+            FSPuddleRipples::bind(shader, snow_unit + 3);
+            gGL.getTexUnit(0)->activate();
+        }
+        else
+        {
+            static LLStaticHashedString s_ripple_rect("fs_puddle_ripple_rect");
+            const S32 depth_unit = shader.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
+            if (depth_unit >= 0)
+            {
+                shader.uniform1i(s_ripple_map, depth_unit);
+            }
+            shader.uniform4f(s_ripple_rect, 0.f, 0.f, 0.f, 0.f);
+        }
+    }
+    // Weather: deep snow (fs_snow_layer's full cover on the layer's pixels), when its layer is in this G-buffer;
+    // never in probe captures, which do not draw it. The sun pass keeps it too: fs_snow_surface's ground normal
+    // beside the layer (fs_deep_side) is the rain's and the flash's.
+    if (snow && !gCubeSnapshot && FSDeepSnow::instanceExists())
+    {
+        FSDeepSnow::instance().bindUniforms(shader); // fs_deep_rect.w 0 unless drawn this frame
+    }
+    else
+    {
+        static LLStaticHashedString s_deep_rect("fs_deep_rect");
+        shader.uniform4f(s_deep_rect, 0.f, 0.f, 1.f, 0.f);
+    }
+    shader.uniform1f(s_snow_on, snow ? 1.f : 0.f);
+    // Weather: in reflection probe captures the cover without its detail (fsSnowCoverF.glsl fs_snow_layer), for the
+    // snow pass. Mirrors (hero probe and planar) are cube snapshots too, but draw into mHeroProbeRT and are looked at
+    // directly, so they keep the detail.
+    static LLStaticHashedString s_snow_cheap("fs_snow_cheap");
+    shader.uniform1f(s_snow_cheap, (gCubeSnapshot && gPipeline.mRT != &gPipeline.mHeroProbeRT) ? 1.f : 0.f);
+    // Weather: light bounced off the lying snow in the sun pass (softenLightF.glsl fs_snow_bounce_light): the cover's
+    // share and albedo around the camera, 0 with no snow (nothing read); up in eye space for its facing
+    if (layer_reader)
+    {
+        static LLStaticHashedString s_bounce("fs_snow_bounce");
+        static LLStaticHashedString s_up("fs_wx_up");
+        const F32 bounce = snow ? fsweather::snowBounce(weather.snowLevel(), weather.sand()) : 0.f;
+        shader.uniform1f(s_bounce, bounce);
+        if (bounce > 0.f)
+        {
+            const glm::vec3 up = glm::normalize(glm::mat3(get_current_modelview()) * glm::vec3(0.f, 0.f, 1.f));
+            shader.uniform3f(s_up, up.x, up.y, up.z);
+        }
+    }
+    // Weather: the far roof map (fsDeepSnowUtilF.glsl) is read by the weather pass alone, which binds it after this
+    // (fssnowpass.cpp); here every program that links it gets none, its sampler on the depth map's unit
+    FSShelterMap::instance().bindFarUniforms(shader, -1, shader.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH));
+    if (weather_pass)
+    {
+        return snow || wet > 0.f || puddle > 0.f;
+    }
+    return snow;
+}
+// </FS:Trish>
+
+// <FS:Trish> Weather: thunder. The lightning flash on the lighting (soften), sky and cloud programs: fs_flash xyz the
+// direction toward the strike's glow (eye space, or the sky's own space, y up, for the sky and clouds), w its strength;
+// fs_flash_h the sine of the cloud base's height. w is 0 outside the main view (reflection probe captures and cube
+// snapshots, water reflections, shadows, impostors, HUDs) and for the environment map program: a flash lasts far less
+// than a probe keeps what it captured.
+void fs_bind_flash(LLGLSLShader& shader, bool eye_space)
+{
+    static LLStaticHashedString s_flash("fs_flash");
+    static LLStaticHashedString s_flash_color("fs_flash_color");
+    static LLStaticHashedString s_flash_h("fs_flash_h");
+    F32 w = 0.f;
+    LLVector3 dir(0.f, 0.f, 1.f);
+    F32 h = 0.f;
+    if (FSWeather::instanceExists() && FSWeather::instance().active() && FSThunder::instanceExists() && &shader != &gEnvironmentMapProgram &&
+        !LLPipeline::sReflectionRender && !LLPipeline::sShadowRender && !LLPipeline::sImpostorRender && !LLPipeline::sRenderingHUDs)
+    {
+        const FSThunder& thunder = FSThunder::instance();
+        w = thunder.flash();
+        dir = thunder.flashDir();
+        h = thunder.flashHeight();
+    }
+    if (eye_space)
+    {
+        const glm::vec3 d = glm::mat3(get_current_modelview()) * glm::vec3(dir.mV[VX], dir.mV[VY], dir.mV[VZ]);
+        dir.set(d.x, d.y, d.z);
+    }
+    else
+    {
+        dir.set(dir.mV[VY], dir.mV[VZ], dir.mV[VX]); // agent (z up) to the sky's (y up), as LLEnvironment::toLightNorm
+    }
+    shader.uniform4f(s_flash, dir.mV[VX], dir.mV[VY], dir.mV[VZ], w);
+    shader.uniform3f(s_flash_color, 0.8f, 0.85f, 1.f);
+    shader.uniform1f(s_flash_h, h);
+}
+// </FS:Trish>
+
+// <FS:Trish> Weather: the rain and the lying snow in a local light pass: the weather pass's layer on units past the
+// program's own, after bindDeferredShader (FSSnowPass::bindLight; fs_wx_on 0 while the ground is dry and bare)
+void fs_bind_light_snow(LLGLSLShader& shader)
+{
+    FSSnowPass::instance().bindLight(shader);
+}
+// </FS:Trish>
 // <FS:Trish> Whether renderDeferredLighting blurs the light map after the sun pass (the same test)
 bool fs_light_map_blurred()
 {
@@ -890,6 +1286,15 @@ void fs_unbind_sun_shadow_extras(LLGLSLShader& shader)
 // tiled: the sun light pass of this light pass classified the screen's tiles (FSPerfTiledSoftenLight),
 // so both passes are drawn over the tiles with an avatar surface only (FSTiledSoften::skinProgram):
 // the shader writes nothing that is read elsewhere and reads the scratch at skin pixels only.
+// The prep pass (pass 2) first writes each skin pixel's clamped irradiance and skin weight into sSkinPrep, once:
+// every tap of both blur passes read them from there instead of working them out again from three g-buffer
+// attachments and the screen (about 14 taps a pixel a pass, 5 fetches and the skin weight maths each).
+namespace
+{
+    LLRenderTarget* sSkinPrep = nullptr;    // RGBA16F, the screen's size: rgb clamped irradiance, a skin weight
+    FSRenderLifecycle::Registration sSkinPrepLife("FSSkinPrep", nullptr, []() { fsDeleteTarget(sSkinPrep); });
+}
+
 void fs_render_skin_sss(LLRenderTarget* screen, bool tiled)
 {
     static LLCachedControl<bool> enabled(gSavedSettings, "FSRenderSkinSSS", false);
@@ -905,6 +1310,10 @@ void fs_render_skin_sss(LLRenderTarget* screen, bool tiled)
     // The flag needs the 16 bit normal attachment; the 2 bit alpha of the non-HDR one drops it
     if (!enabled || gCubeSnapshot || !gFSSkinSSSProgram.isComplete() || !LLRender::sGBufferNormHDR || radius <= 0.f)
     {
+        if (!enabled && sSkinPrep)
+        {
+            fsDeleteTarget(sSkinPrep);  // its memory back while the setting is off
+        }
         return;
     }
 
@@ -945,6 +1354,12 @@ void fs_render_skin_sss(LLRenderTarget* screen, bool tiled)
 
     LLGLDepthTest depth(GL_FALSE, GL_FALSE);
     LLGLDisable cull(GL_CULL_FACE);
+
+    // The prep target is made or resized before any input is bound: making a target binds its new texture, and that
+    // replaced one of the inputs bound below (the weather pass had the same, fssnowpass.cpp)
+    const bool prep = scatter &&
+                      fsEnsureTarget(sSkinPrep, screen->getWidth(), screen->getHeight(), GL_RGBA16F) != FSTargetResult::Failed &&
+                      sSkinPrep->isComplete();
 
     // FSPerfTiledSoftenLight: the build over the avatar tiles when the screen was classified
     LLGLSLShader* fs_tile_shader = tiled ? FSTiledSoften::skinProgram(*screen) : nullptr;
@@ -994,6 +1409,33 @@ void fs_render_skin_sss(LLRenderTarget* screen, bool tiled)
         shader.uniform4fv(LLShaderMgr::DEFERRED_SHADOW_CLIP, 1, gPipeline.mSunClipPlanes.mV);
         shader.uniform3fv(LLShaderMgr::DEFERRED_SUN_DIR, 1, gPipeline.mTransformedSunDir.mV);
         shader.uniform3fv(LLShaderMgr::DEFERRED_MOON_DIR, 1, gPipeline.mTransformedMoonDir.mV);
+    }
+
+    // Prep: screen and g-buffer -> sSkinPrep, cleared first, so a tap outside the avatar tiles reads no skin as it
+    // read no avatar surface before. Without the target the taps work it out themselves, as before.
+    static LLStaticHashedString s_prep_on("fs_skin_prep_on");
+    shader.uniform1i(s_prep_on, 0);
+    if (prep)
+    {
+        LLGLDisable blend(GL_BLEND);
+        sSkinPrep->bindTarget();
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        sSkinPrep->clear(GL_COLOR_BUFFER_BIT);
+        shader.bindTexture(LLShaderMgr::ALTERNATE_DIFFUSE_MAP, screen, false, LLTexUnit::TFO_POINT);
+        shader.uniform1i(s_pass, 2);
+        if (fs_tile_shader)
+        {
+            FSTiledSoften::drawSkin(); // the avatar tiles hold every avatar pixel
+        }
+        else
+        {
+            gPipeline.mScreenTriangleVB->setBuffer();
+            gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+        }
+        sSkinPrep->flush();
+        // the blur passes read it point sampled, on the emissive sampler (the skin program has no other use for it)
+        shader.bindTexture(LLShaderMgr::DEFERRED_EMISSIVE, sSkinPrep, false, LLTexUnit::TFO_POINT);
+        shader.uniform1i(s_prep_on, 1);
     }
 
     // Horizontal: screen -> scratch, every pixel written (not needed for translucency alone)
@@ -1113,6 +1555,10 @@ void fs_bind_gtao_half(LLGLSLShader& sun_shader, LLRenderTarget* gtao_half, U32 
     if (gtao_half)
     {
         sun_shader.bindTexture(LLShaderMgr::OCCLUSION_MAP, gtao_half, false, LLTexUnit::TFO_POINT, index);
+        // where in its 2x2 block each texel's AO was taken: the block's middle for the GTAO pass (one of its four
+        // pixels, alternating), the block's first pixel for the indirect walk's
+        static LLStaticHashedString s_phase("fs_gtao_up_phase");
+        sun_shader.uniform1f(s_phase, index == 2 ? 0.5f : 1.f);
     }
     else if (sun_shader.getTextureChannel(LLShaderMgr::OCCLUSION_MAP) > -1)
     {
@@ -1214,7 +1660,16 @@ LLRenderTarget* fs_render_indirect(LLRenderTarget* screen)
 
     static LLCachedControl<F32> radius(gSavedSettings, "FSRenderSSGIRadius", 2.f);
     const U32 frame = LLFrameTimer::getFrameCount();
-    history = history && gPipeline.mFSIndirectHistoryFrame != 0 && gPipeline.mFSIndirectHistoryFrame + 1 == frame;
+    // <FS:Trish> Not across a teleport, region crossing, camera cut or resize (FSFrameData), nor into or out of a
+    // snapshot: last frame's picture is of somewhere else, and pixels without a history take the extra slices
+    //history = history && gPipeline.mFSIndirectHistoryFrame != 0 && gPipeline.mFSIndirectHistoryFrame + 1 == frame;
+    const FSFrameData& fs_fd = FSFrameData::get();
+    history = history && gPipeline.mFSIndirectHistoryFrame != 0 && gPipeline.mFSIndirectHistoryFrame + 1 == frame &&
+              fs_fd.mActive && fs_fd.mHistoryValid;
+    // Last frame's projection for every look-up into last frame (zoom changes it), this frame's for the points
+    // themselves; the same unjittered matrix as get_current_projection (FSFrameData::captureCamera)
+    const glm::mat4 fs_prev_proj = fs_fd.mActive && fs_fd.mHasPrevCamera ? fs_fd.mPrevCamera.mProj : get_current_projection();
+    // </FS:Trish>
 
     LLGLDisable blend(GL_BLEND);
     LLGLDepthTest depth(GL_FALSE, GL_FALSE);
@@ -1257,7 +1712,11 @@ LLRenderTarget* fs_render_indirect(LLRenderTarget* screen)
         // through the projection times inv_modelview_delta (gGLInverseDeltaModelView), taken once here.
         // mat4 only (GLM_FORCE_DEFAULT_ALIGNED_GENTYPES).
         static LLStaticHashedString s_ind_prev_clip("fs_ind_prev_clip");
-        const glm::mat4 prev_clip = get_current_projection() * gGLInverseDeltaModelView;
+        //const glm::mat4 prev_clip = get_current_projection() * gGLInverseDeltaModelView;
+        // with last frame's jitter (0 when it had none): the scene map and the history were drawn with it, and their
+        // texels are looked up where it put each point
+        const glm::mat4 fs_prev_jitter = glm::translate(glm::mat4(1.f), glm::vec3(fs_fd.mPrevJitterX, fs_fd.mPrevJitterY, 0.f));
+        const glm::mat4 prev_clip = fs_prev_jitter * fs_prev_proj * gGLInverseDeltaModelView;
         shader.uniformMatrix4fv(s_ind_prev_clip, 1, GL_FALSE, glm::value_ptr(prev_clip));
         // </FS:Trish>
         // <FS:Trish> FSRenderSSGIDisocclusionSlices: last frame's blended result, on the unit past the program's own, so
@@ -1278,6 +1737,11 @@ LLRenderTarget* fs_render_indirect(LLRenderTarget* screen)
         // a history there is but no unit to read it from is not a disocclusion: no boost, rather than every pixel's
         const bool fs_hist_unbindable = history && !fs_hist_bound;
         shader.uniform1i(s_boost, fs_hist_unbindable ? 2 : llclamp((S32)boost_slices, 2, 8));
+        // the bounce's colour only from last frame's picture of this place (fsIndSenderSeen checks each sample)
+        static LLStaticHashedString s_scene_valid("fs_ind_scene_valid");
+        const bool fs_scene_valid = fs_fd.mActive && fs_fd.mHistoryValid && gPipeline.mFSSceneMapFrame != 0 &&
+                                    gPipeline.mFSSceneMapFrame + 1 == frame;
+        shader.uniform1i(s_scene_valid, fs_scene_valid ? 1 : 0);
         // </FS:Trish>
         gPipeline.mScreenTriangleVB->setBuffer();
         gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
@@ -1311,7 +1775,14 @@ LLRenderTarget* fs_render_indirect(LLRenderTarget* screen)
         // </FS:Trish>
         shader.uniformMatrix4fv(s_inv_proj, 1, GL_FALSE, glm::value_ptr(glm::inverse(proj)));
         shader.uniformMatrix4fv(s_to_prev, 1, GL_FALSE, glm::value_ptr(gGLInverseDeltaModelView));
-        shader.uniformMatrix4fv(s_proj, 1, GL_FALSE, glm::value_ptr(proj));
+        // <FS:Trish> last frame's projection (zoom)
+        //shader.uniformMatrix4fv(s_proj, 1, GL_FALSE, glm::value_ptr(proj));
+        shader.uniformMatrix4fv(s_proj, 1, GL_FALSE, glm::value_ptr(fs_prev_proj));
+        // </FS:Trish>
+        // <FS:Trish> the full-resolution pixel each texel was taken from, for its point and its motion vector
+        static LLStaticHashedString s_temporal_full_res("fs_ind_full_res");
+        shader.uniform2f(s_temporal_full_res, (GLfloat)full_x, (GLfloat)full_y);
+        // </FS:Trish>
         // <FS:Trish> the cap of the history's weight; each texel's own comes from how long it held still (up to 16 frames)
         //shader.uniform1f(s_history, history ? 0.9f : 0.f);
         shader.uniform1f(s_history, history ? 0.94f : 0.f);

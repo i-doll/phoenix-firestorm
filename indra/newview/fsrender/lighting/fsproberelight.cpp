@@ -1115,16 +1115,18 @@ bool FSProbeRelight::restoreGBuffer(LLRenderTarget& gbuffer)
     sCameraKey = camera_key();
     sSceneKey = scene_key(sProbe, sSceneStable);
     sSceneKeyReady = true;
-    ++sWindowFaces;
 
     Slot* slot = find_slot(sProbe);
     const Face* stored = slot ? &slot->mFaces[sFace] : nullptr;
     if (!stored || !stored->mValid)
     {
+        // nothing stored for this face yet (a probe's first capture, or storage just started again after a pause):
+        // not a miss the hit rate counts, or every window after a pause failed by construction and the pause doubled
         ++sMissNone;
         ++sFull;
         return false;
     }
+    ++sWindowFaces;
     if (stored->mCameraKey != sCameraKey)
     {
         ++sMissCamera;
@@ -1302,7 +1304,9 @@ void FSProbeRelight::frameUpdate()
     }
 
     // FSPerfProbeRelightMinHitRate: storage that hardly ever gets used is freed, and storing pauses for a while
-    if (sWindowStart < 0.f || gFrameTimeSeconds < sWindowStart)
+    // While paused, and when the clock went back, the window starts over, so the first window after a pause measures
+    // storage in use, not the pause
+    if (sWindowStart < 0.f || gFrameTimeSeconds < sWindowStart || paused())
     {
         sWindowStart = gFrameTimeSeconds;
         sWindowFaces = sWindowRelit = 0;

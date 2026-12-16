@@ -93,6 +93,21 @@ void mirrorClip(vec3 pos);
 vec4 encodeNormal(vec3 n, float env, float gbuffer_flag);
 vec4 encodeNormalGeo(vec3 n, vec3 geometric_normal, float gbuffer_flag);
 vec4 packORM(vec3 orm);
+// <FS:Trish> Weather: snow and wetness on avatars (fsAvatarWeatherF.glsl)
+#ifdef FS_AVATAR_WEATHER
+#if defined(FS_GDD) || defined(FS_GDD_MATERIAL) || defined(FS_GDD_LEGACY)
+flat in int fs_av_slot_v; // GPU-driven draws: the draw record's slot, passed on by the vertex shader
+#define fs_av_slot fs_av_slot_v
+#else
+uniform int fs_av_slot; // the avatar's slot, LLRenderPass::fsApplyAvatarWeather
+#endif
+in vec2 fs_av_uv;
+bool fs_avatar_weather_skin();
+float fs_avatar_weather_flag(float flag, float cover);
+void fs_avatar_weather(inout vec3 base, inout float rough, inout float metal, inout vec3 emissive, inout vec3 n, vec3 pos, vec2 uv, int slot, bool skin, out float cover);
+void fs_avatar_weather_derivs(vec3 pos, vec2 uv);
+#endif
+// </FS:Trish>
 float filterSpecularRoughness(float perceptualRoughness, vec3 n);
 #ifdef FS_SPECULAR_AA
 float fsSpecularAARoughness(float perceptualRoughness, vec3 n, vec3 mapNormal);
@@ -169,7 +184,15 @@ float fsNormalMapAO(vec2 uv, vec3 n)
     vec2 dx = dFdx(uv) * size;
     vec2 dy = dFdy(uv) * size;
     float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
-    lod = clamp(lod, 0.0, max(log2(min(size.x, size.y)) - 4.0, 0.0));
+    // Past that cap the taps read a finer mip than the pixel covers and shimmered on distant or narrow surfaces:
+    // faded out over the next mip, and not taken at all past it
+    float lod_max = max(log2(min(size.x, size.y)) - 4.0, 0.0);
+    float fs_fade = 1.0 - clamp(lod - lod_max, 0.0, 1.0);
+    if (fs_fade <= 0.0)
+    {
+        return 1.0;
+    }
+    lod = clamp(lod, 0.0, lod_max);
     vec2 texel = exp2(lod) / size;
     // the pixel's own slope from the same mip as its neighbours' (the caller's tap may be anisotropic, finer)
     if (lod > 0.0)
@@ -178,7 +201,7 @@ float fsNormalMapAO(vec2 uv, vec3 n)
     }
     vec2 slope = -n.xy / max(n.z, 0.2);
     float vis = 0.5 * (fsNormalMapAOVisibility(uv, slope, texel, 3.0, lod) + fsNormalMapAOVisibility(uv, slope, texel, 10.0, lod));
-    return mix(1.0, vis, min(fs_normal_map_ao, 1.0));
+    return mix(1.0, vis, min(fs_normal_map_ao, 1.0) * fs_fade);
 }
 // </FS:Trish>
 
@@ -188,6 +211,14 @@ void fsFadeIn(); // fsFadeInF.glsl
 
 void main()
 {
+    // <FS:Trish> Weather: the avatar snow's derivatives, before any clip, fade-in or alpha discard
+#ifdef FS_AVATAR_WEATHER
+    if (fs_av_slot > 0)
+    {
+        fs_avatar_weather_derivs(vary_position, fs_av_uv);
+    }
+#endif
+    // </FS:Trish>
 #ifdef FS_FADE_IN
     fsFadeIn();
 #endif
@@ -278,12 +309,22 @@ void main()
         discard;
     }
 
+    // <FS:Trish> Weather: snow and wetness on avatars
+    float fs_av_flag = FS_MASK_FLAG(GBUFFER_FLAG_HAS_PBR, minimum_alpha > 0.0);
+#ifdef FS_AVATAR_WEATHER
+    float fs_av_cover;
+    fs_avatar_weather(col, spec.g, spec.b, emissive, tnorm, vary_position, fs_av_uv, fs_av_slot, fs_avatar_weather_skin(), fs_av_cover);
+    fs_av_flag = fs_avatar_weather_flag(fs_av_flag, fs_av_cover);
+#endif
+    // </FS:Trish>
+
     frag_data[0] = max(vec4(col, 0.0), vec4(0));                                                   // Diffuse
     frag_data[1] = packORM(max(spec.rgb, vec3(0)));  // Occlusion, Roughness (green+alpha), Metal
     // Geometric normal in place of environment intensity: PBR never reads the latter, and
     // the deferred passes have no other way to know where the surface actually faces once a
     // normal map has moved tnorm.
-    frag_data[2] = encodeNormalGeo(tnorm, normalize(vary_normal) * (gl_FrontFacing ? 1.0 : -1.0), FS_MASK_FLAG(GBUFFER_FLAG_HAS_PBR, minimum_alpha > 0.0));
+    //frag_data[2] = encodeNormalGeo(tnorm, normalize(vary_normal) * (gl_FrontFacing ? 1.0 : -1.0), FS_MASK_FLAG(GBUFFER_FLAG_HAS_PBR, minimum_alpha > 0.0));
+    frag_data[2] = encodeNormalGeo(tnorm, normalize(vary_normal) * (gl_FrontFacing ? 1.0 : -1.0), fs_av_flag); // <FS:Trish/> Weather
 
 #if defined(HAS_EMISSIVE)
     frag_data[3] = max(vec4(emissive,0), vec4(0));                                                // PBR sRGB Emissive

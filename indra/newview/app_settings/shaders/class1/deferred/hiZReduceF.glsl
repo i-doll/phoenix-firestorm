@@ -50,31 +50,34 @@ void main()
     float d2 = texelFetch(depthMap, min(srcCoord + ivec2(0, 1), srcSize - 1), srcLevel).r;
     float d3 = texelFetch(depthMap, min(srcCoord + ivec2(1, 1), srcSize - 1), srcLevel).r;
 
-    // <FS:Trish> FSRenderReverseZ: min below became HIZ_NEAREST
+    //float depth = min(min(d0, d1), min(d2, d3));
+    // <FS:Trish/> FSRenderReverseZ: min became HIZ_NEAREST
     float depth = HIZ_NEAREST(HIZ_NEAREST(d0, d1), HIZ_NEAREST(d2, d3));
 
     // When the source has an odd dimension, the last dest texel's 2x2 block
     // doesn't cover the final row/column. Sample the extra texels so the
     // Hi-Z guarantee (min of all covered texels) is maintained.
-    // <FS:Trish> Only the last column and row reach the extra texels: every other texel's taps were redundant
-    // (clamped onto the next block over, which also made the pyramid more conservative than it needed to be)
+    // <FS:Trish> Every texel takes the extra column and row when the source is odd, as before: the pyramid is read in
+    // normalized coordinates, where each of an odd source's halves overlaps the next texel's first column (5 texels
+    // to 2: 0-2 and 2-4), as fsSinglePassDownsampleC.glsl covers it. Taking them on the last texel only let a ray
+    // step past a thin thing standing in that shared column.
     //if ((srcSize.x & 1) == 1)
-    bool fs_last_col = (srcSize.x & 1) == 1 && destCoord.x == srcSize.x / 2 - 1;
-    bool fs_last_row = (srcSize.y & 1) == 1 && destCoord.y == srcSize.y / 2 - 1;
+    bool fs_odd_x = (srcSize.x & 1) == 1;
+    bool fs_odd_y = (srcSize.y & 1) == 1;
     // </FS:Trish>
-    if (fs_last_col)
+    if (fs_odd_x)
     {
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(2, 0), srcSize - 1), srcLevel).r);
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(2, 1), srcSize - 1), srcLevel).r);
     }
     //if ((srcSize.y & 1) == 1)
-    if (fs_last_row) // <FS:Trish/>
+    if (fs_odd_y) // <FS:Trish/>
     {
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(0, 2), srcSize - 1), srcLevel).r);
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(1, 2), srcSize - 1), srcLevel).r);
     }
     //if ((srcSize.x & 1) == 1 && (srcSize.y & 1) == 1)
-    if (fs_last_col && fs_last_row) // <FS:Trish/>
+    if (fs_odd_x && fs_odd_y) // <FS:Trish/>
     {
         depth = HIZ_NEAREST(depth, texelFetch(depthMap, min(srcCoord + ivec2(2, 2), srcSize - 1), srcLevel).r);
     }

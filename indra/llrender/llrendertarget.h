@@ -120,13 +120,6 @@ public:
     //share depth buffer with provided render target
     void shareDepthBuffer(LLRenderTarget& target);
 
-    // <FS:Trish> GCP: screen-space reflections
-    //blit depth from source render target into this target's depth buffer
-    //supports different resolutions (nearest-filter downsample/upsample)
-    //this target must have its own depth buffer allocated
-    void blitDepthFrom(LLRenderTarget& source);
-    // </FS:Trish>
-
     //free any allocated resources
     //safe to call redundantly
     // asserts that this target is not currently bound or present in the RT stack
@@ -159,31 +152,6 @@ public:
     U32 getNumTextures() const;
 
     U32 getDepth(void) const { return mDepth; }
-    U32 getFSDepthFormat() const { return mFSDepthFormat; } // <FS:Trish/> mDepth's internal format, 0 without one
-    // <FS:Trish> Colour attachment index's internal format as allocated (unsized GL_RGBA as given), 0 without one
-    U32 getFSInternalFormat(U32 index) const { return index < mInternalFormat.size() ? mInternalFormat[index] : 0; }
-    // </FS:Trish>
-    // <FS:Trish> GCP: screen-space reflections
-    U32 getMipLevels() const { return mMipLevels; }
-    // <FS:Trish> Whether flush() regenerates the colour mips (TMG_AUTO), for a target whose mips are filled another way
-    // on some frames. The mip storage is only made by a generation, so it must have run once for this allocation.
-    void setGenerateMipMaps(LLTexUnit::eTextureMipGeneration mode) { mGenerateMipMaps = mode; }
-    // </FS:Trish>
-
-    // Rebind FBO depth attachment at a specific mip level and set viewport.
-    // Used for Hi-Z pyramid generation. Caller must call resetDepthMipLevel() when done.
-    void bindDepthMipLevel(S32 level);
-
-    // Restore FBO depth attachment to mip level 0 and full viewport.
-    void resetDepthMipLevel();
-
-    // Rebind FBO color attachment at a specific mip level and set viewport.
-    // Used for per-mip SSR filter. Caller must call resetColorMipLevel() when done.
-    void bindColorMipLevel(S32 level, U32 attachment = 0);
-
-    // Restore FBO color attachment to mip level 0 and full viewport.
-    void resetColorMipLevel(U32 attachment = 0);
-    // </FS:Trish>
 
     void bindTexture(U32 index, S32 channel, LLTexUnit::eTextureFilterOptions filter_options = LLTexUnit::TFO_BILINEAR);
 
@@ -194,14 +162,6 @@ public:
     // If an LLRenderTarget was bound when bindTarget was called, binds that RenderTarget for rendering (maintains RT stack)
     // asserts  that this target is currently bound
     void flush();
-
-    // <FS:Trish> copyContents and copyContentsToFramebuffer (fe85b9f7a70)
-    void copyContents(LLRenderTarget& source, S32 srcX0, S32 srcY0, S32 srcX1, S32 srcY1, S32 dstX0, S32 dstY0, S32 dstX1, S32 dstY1,
-                      U32 mask, U32 filter);
-
-    static void copyContentsToFramebuffer(LLRenderTarget& source, S32 srcX0, S32 srcY0, S32 srcX1, S32 srcY1, S32 dstX0, S32 dstY0,
-                                          S32 dstX1, S32 dstY1, U32 mask, U32 filter);
-    // </FS:Trish>
 
     //Returns TRUE if target is ready to be rendered into.
     //That is, if the target has been allocated with at least
@@ -215,10 +175,6 @@ public:
 
     // *HACK
     void swapFBORefs(LLRenderTarget& other);
-    // <FS:Trish> The same with the depth texture too, for two unbound targets allocated alike (size, formats, mip
-    // levels). False, and nothing swapped, when they differ or either is bound.
-    bool fsSwapWithDepth(LLRenderTarget& other);
-    // </FS:Trish>
 
     static LLRenderTarget* sBoundTarget;
 
@@ -231,20 +187,12 @@ protected:
     LLRenderTarget* mPreviousRT = nullptr;
 
     U32 mDepth;
-    U32 mFSDepthFormat = 0; // <FS:Trish/> FSRenderReverseZ: mDepth's internal format (float or 24 bit)
-    // <FS:Trish> FSRenderThread: set on the render thread when the check of this allocation, made
-    // there after the fact, finds it failed; isComplete() is then false and allocate() makes it
-    // again. Shared with the queued check, so the check may run after the target is gone. Replaced
-    // with each allocation (release() drops it), so a late check can't mark a newer one.
-    std::shared_ptr<std::atomic<bool>> mFSAllocFailed;
-    const std::shared_ptr<std::atomic<bool>>& fsAllocFlag();
-    bool fsAllocFailed() const { return mFSAllocFailed && mFSAllocFailed->load(std::memory_order_acquire); }
-    // </FS:Trish>
     bool mUseDepth;
     LLTexUnit::eTextureMipGeneration mGenerateMipMaps;
     U32 mMipLevels;
 
     LLTexUnit::eTextureType mUsage;
+    #include "fsrendertargetmembers.h" // <FS:Trish/> the fork's LLRenderTarget members, inside the class
 };
 
 #endif

@@ -53,6 +53,10 @@ public:
         CAMERA_SUN_SHADOW3,
         CAMERA_SPOT_SHADOW0,
         CAMERA_SPOT_SHADOW1,
+        // <FS:Trish> Weather: the overhead shelter map. Before the water cameras, so the groups it
+        // sees count as visible to some camera (mAnyVisible) and stay loaded.
+        CAMERA_SHELTER,
+        // </FS:Trish>
         CAMERA_WATER0,
         CAMERA_WATER1,
         NUM_CAMERAS

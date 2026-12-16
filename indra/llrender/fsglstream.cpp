@@ -2653,7 +2653,7 @@ namespace
         }
     FSGL_END
 
-    // <FS:Trish> Recorded instead of synchronous: FSRenderAlphaVBOIT uploads its depth warp with glTexSubImage1D, and
+    // Recorded instead of synchronous: FSRenderAlphaVBOIT uploads its depth warp with glTexSubImage1D, and
     // FSRenderWaterPPR and FSRenderScreenSpaceShadows clear their images with glClearTex(Sub)Image, every frame. Each
     // made the main thread wait for the render thread to catch up, several times a frame.
     FSGL_BEGIN(glTexSubImage1D)
@@ -2775,7 +2775,6 @@ namespace
             FSGL_BLOB(glClearNamedBufferSubData, 6)::record(bytes, buffer, ifmt, offset, size, fmt, type, data);
         }
     FSGL_END
-    // </FS:Trish>
 
     FSGL_BEGIN(glCompressedTexImage2D)
         static void APIENTRY call(GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint border, GLsizei size, const void* data)
@@ -5111,7 +5110,7 @@ namespace FSGLStream
 
 #endif // LL_WINDOWS
 
-// <FS:Trish> FSRenderMaxFramesQueued (both platforms). Without a limit the render thread (or the main thread
+// FSRenderMaxFramesQueued (both platforms). Without a limit the render thread (or the main thread
 // without one) hands the driver a new frame as fast as it can make them, and only the driver's own queue, a
 // few frames deep, holds it back. Uncapped at a couple of hundred frames a second that queue stays full: input
 // lags by those frames, and the desktop compositor waits behind them, so the whole computer stutters. A fence
@@ -5157,4 +5156,3 @@ void FSGLStream::limitQueuedFrames(U32 max_queued)
         sFSFrameFences[wait_slot] = nullptr;
     }
 }
-// </FS:Trish>

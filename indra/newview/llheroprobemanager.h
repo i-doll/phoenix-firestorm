@@ -146,6 +146,7 @@ private:
 
     // <FS:Trish> FSPerfHeroProbeSkipHiddenFaces: cube faces that look entirely behind the mirror plane
     U32 getHiddenFaceMask() const;
+    U32 fsUpdateHiddenFaces(S32& rate); // the mask of faces renderProbes may skip this frame
     U32 mHiddenFaceMask = 0;
     const LLVOVolume* mHiddenFaceHero = nullptr;
     const LLCubeMapArray* mHiddenFaceTexture = nullptr;
