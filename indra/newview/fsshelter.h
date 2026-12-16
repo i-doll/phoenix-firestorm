@@ -92,18 +92,22 @@ class LLVertexBuffer;
 // does. No lee map.
 // Its shader side (fs_shelter_far_*) is in fsDeepSnowUtilF.glsl: the weather pass and the deep snow read it beyond the
 // near map, fading out over its last stretch.
+// <ID> Outside FSShelterMap: GCC can't use a nested struct's member initializers in a default argument of its enclosing class
+struct FSShelterMapParams
+{
+    F32 size_m = 80.f;   // side of the square, centred on the camera
+    F32 above_m = 60.f;  // the map's top, above the camera
+    F32 below_m = 60.f;  // its bottom, below the camera
+    U32 resolution = 512;
+};
+// </ID>
+
 class FSShelterMap : public LLSingleton<FSShelterMap>
 {
     LLSINGLETON_EMPTY_CTOR(FSShelterMap);
 
 public:
-    struct Params
-    {
-        F32 size_m = 80.f;   // side of the square, centred on the camera
-        F32 above_m = 60.f;  // the map's top, above the camera
-        F32 below_m = 60.f;  // its bottom, below the camera
-        U32 resolution = 512;
-    };
+    using Params = FSShelterMapParams; // <ID/>
 
     // Reference counted: drawn while anyone wants it. The last user's params apply. The target is
     // allocated when next drawn and released with the last user.
