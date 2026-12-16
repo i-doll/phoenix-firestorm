@@ -61,7 +61,7 @@ public:
     // A foot of `avatar` landed at foot_agent (agent space): plays a snow, puddle or wet step there and returns true,
     // or returns false when the weather has none for it, so the caller plays the normal step. Within 30 m of the
     // camera only. log_always: say the surface (and why not) even when it's the normal step.
-    bool step(LLVOAvatar* avatar, const LLVector3& foot_agent, bool log_always = false);
+    bool step(LLVOAvatar* avatar, const LLVector3& foot_agent, F32 rlv_gain = 1.f, bool log_always = false); // <ID/> rlv_gain: RLVa sound taper
 
 private:
     enum EFiles { FILES_UNCHECKED, FILES_PREPARING, FILES_READY };

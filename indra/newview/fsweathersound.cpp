@@ -512,7 +512,7 @@ void FSWeatherSound::playClap(const FSThunder::Clap& clap, const LLVector3d& ear
                                << LL_ENDL;
 }
 
-bool FSWeatherSound::step(LLVOAvatar* avatar, const LLVector3& foot_agent, bool log_always)
+bool FSWeatherSound::step(LLVOAvatar* avatar, const LLVector3& foot_agent, F32 rlv_gain, bool log_always) // <ID/> rlv_gain
 {
     static LLCachedControl<bool> sound_on(gSavedSettings, "FSWeatherSound", true);
     const FSWeather& weather = FSWeather::instance();
@@ -591,7 +591,7 @@ bool FSWeatherSound::step(LLVOAvatar* avatar, const LLVector3& foot_agent, bool 
             mFiles = FILES_UNCHECKED;
             return false;
         }
-        gain = kind.gain * (0.85f + 0.3f * ll_frand());
+        gain = kind.gain * (0.85f + 0.3f * ll_frand()) * rlv_gain; // <ID/> RLVa sound taper
         // Own steps at the ear: at the foot the camera's 3-30 m and the 1 m reference distance left 1-8% of the gain
         const LLVector3d at = avatar->isSelf() ? ear : foot_global;
         heard_m = (F32)dist_vec(at, ear);

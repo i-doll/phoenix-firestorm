@@ -5464,7 +5464,7 @@ void LLVOAvatar::updateFootstepSounds()
             {
                 // <FS:Trish> Weather: a snow, puddle or wet step instead, when the weather has one here
                 //gAudiop->triggerSound(step_sound_id, getID(), STEP_VOLUME, LLAudioEngine::AUDIO_TYPE_AMBIENT, foot_pos_global);
-                if (!FSWeatherSound::instance().step(this, foot_pos_agent))
+                if (!FSWeatherSound::instance().step(this, foot_pos_agent, rlv_gain)) // <ID/> RLVa sound taper
                 {
                     gAudiop->triggerSound(step_sound_id, getID(), STEP_VOLUME * rlv_gain, LLAudioEngine::AUDIO_TYPE_AMBIENT, foot_pos_global); // <ID/> RLVa sound taper
                 }
