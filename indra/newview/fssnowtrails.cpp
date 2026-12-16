@@ -29,6 +29,7 @@
 
 #include "fssnowtrails.h"
 
+#include "fsavatarweather.h" // <ID/> fs_weather_ray_hit
 #include "fsshelter.h"
 #include "fssnowmemory.h"
 #include "fsweather.h"
@@ -73,9 +74,11 @@ namespace
     constexpr F32 POSE_GAP_S = 0.5f;      // longer without a pose: the feet start over, root strides take over
     constexpr int MAX_OBJECT_PRINTS = 64; // per frame, all objects together
     constexpr F32 RIDDEN_MOVING = 0.05f;  // m/s: a sat-on linkset at rest presses nothing
-    constexpr F32 SEAT_FOOT_STEP_M = 0.08f;   // a seated avatar's foot: a print every this much it is carried
-    constexpr int MAX_SEAT_FOOT_PRINTS = 4;   // per foot and frame
-    constexpr F32 SEAT_FOOT_JUMP_M = 1.5f;    // carried further in a frame: a jump, not filled
+    // <ID> a seated avatar's ground: cast this often, from this far above the foot, this far down
+    constexpr F32 SEAT_GROUND_EVERY_S = 0.25f;
+    constexpr F32 SEAT_GROUND_ABOVE_M = 0.5f;
+    constexpr F32 SEAT_GROUND_REACH_M = 4.f;
+    // </ID>
     constexpr int MAX_OBJECT_FILL = 4;        // prints filling one prim's path in a frame
     constexpr F32 OBJECT_JUMP_M = 2.f;        // a prim moved further in a frame: a jump, not filled
     constexpr F32 UPKEEP_S = 1.f;
@@ -576,7 +579,7 @@ void FSSnowTrails::update(F32 dt)
 
         // Animation detail skips a pose now and then: the feet keep their trackers over short gaps
         const bool recently_posed = now - track.mLastPosed <= POSE_GAP_S;
-        if (sitting || (posed && !recently_posed))
+        if (sitting != track.mWasSitting || (posed && !recently_posed)) // <ID/> sitting down or standing up starts over
         {
             for (Foot& foot : track.mFeet)
             {
@@ -588,6 +591,7 @@ void FSSnowTrails::update(F32 dt)
         {
             track.mStride = fsweather::StrideTracker();
         }
+        track.mWasSitting = sitting; // <ID/>
 
         if (!posed)
         {
@@ -613,88 +617,80 @@ void FSSnowTrails::update(F32 dt)
         track.mLastPosedFrame = frame;
 
         // Feet: a press when a foot sets down, and along a foot dragged while down
-        if (!sitting)
+        // <ID> Seated too (a sled, a horse, a cart pulled on foot): a foot within SEATED_FOOT_REACH of the ground under it
+        // steps like a standing one. The ground is the land or the object surface below (a street, a floor), cast down
+        // every SEAT_GROUND_EVERY_S past the avatar's own attachments.
+        auto seat_ground = [&](const LLVector3& at) -> F32
         {
-            for (int f = 0; f < 2; ++f)
+            if (now - track.mSeatGroundAt >= SEAT_GROUND_EVERY_S || now < track.mSeatGroundAt)
             {
-                if (!feet[f])
+                track.mSeatGroundAt = now;
+                const LLVector3 from = at + LLVector3(0.f, 0.f, SEAT_GROUND_ABOVE_M);
+                F32 ground = -F32_MAX;
+                if (LLWorld::getInstance()->getRegionFromPosAgent(from))
                 {
-                    continue;
+                    const F32 land = LLWorld::getInstance()->resolveLandHeightAgent(from);
+                    if (land <= from.mV[VZ])
+                    {
+                        ground = land;
+                    }
                 }
-                LLVector3 centre, axes[3];
-                volume_axes(*feet[f], centre, axes);
-                const Shape s = shape_from_axes(centre, axes, false);
-                const LLVector3 point(centre.mV[VX], centre.mV[VY], s.mUnderside);
-                Foot& foot = track.mFeet[f];
-                if (foot.mTracker.advance(point, now) != fsweather::PRESS)
+                F32 hit = 0.f;
+                if (fs_weather_ray_hit(from, from - LLVector3(0.f, 0.f, SEAT_GROUND_REACH_M), &hit, avatar))
                 {
-                    continue;
+                    ground = llmax(ground, from.mV[VZ] - hit);
                 }
-                // A press on the posed frame after the last one is a drag: fill the gap a slow frame left
-                const F32 dist = sqrtf(dist_vec_squared2D(point, foot.mLastPrint));
-                const int steps = foot.mLastPrintFrame != 0 && foot.mLastPrintFrame == prev_posed_frame
-                                      ? fsweather::printDragSteps(dist, DRAG_STEP_M, MAX_DRAG_PRINTS)
-                                      : 1;
-                // where the avatar stands, not where its skeleton's foot floats: the server's foot plane under the foot
-                // (fs_avatar_ground); without one the estimate, which the foot itself must reach (fsweather::footPrintUnderside)
-                F32 underside = 0.f;
-                if (!foot_plane_at(avatar, point, underside))
-                {
-                    underside = fsweather::footPrintUnderside(point.mV[VZ], avatar->getPositionAgent().mV[VZ] - avatar->getPelvisToFoot());
-                }
-                for (int k = 1; k <= steps && !flying; ++k)
-                {
-                    const LLVector3 p = steps == 1 ? point : lerp(foot.mLastPrint, point, (F32)k / (F32)steps);
-                    add_print(p, heading, sole_half_len, sole_ratio, underside, fsweather::PRINT_ALLOW_FOOT);
-                }
-                foot.mLastPrint = point;
-                foot.mLastPrintFrame = frame;
+                track.mSeatGround = ground;
             }
-            for (Foot& foot : track.mFeet)
-            {
-                foot.mSeatHas = false;
-            }
-        }
-        else
+            return track.mSeatGround;
+        };
+        // </ID>
+        for (int f = 0; f < 2; ++f)
         {
-            // Seated (a sled, a horse, a vehicle): a foot near the land under it presses where it is and along where it
-            // is carried, every SEAT_FOOT_STEP_M; the trail map's surface test decides whether it reaches the snow. A
-            // foot high over the land (a seat up in the air, a deck) does not, nor one carried off in a jump (a seat
-            // change, a teleport). Ideas from i-doll's weather work (https://github.com/i-doll/phoenix-firestorm,
-            // feat/weather), done our own way.
-            for (int f = 0; f < 2; ++f)
+            if (!feet[f])
             {
-                Foot& foot = track.mFeet[f];
-                if (!feet[f])
-                {
-                    foot.mSeatHas = false;
-                    continue;
-                }
-                LLVector3 centre, axes[3];
-                volume_axes(*feet[f], centre, axes);
-                const Shape s = shape_from_axes(centre, axes, false);
-                const LLVector3 point(centre.mV[VX], centre.mV[VY], s.mUnderside);
-                if (!fsweather::seatedFootPresses(s.mUnderside, LLWorld::getInstance()->resolveLandHeightAgent(point)))
-                {
-                    foot.mSeatHas = false;
-                    continue;
-                }
-                const F32 dist = foot.mSeatHas ? (point - foot.mSeatLast).length() : 0.f;
-                if (foot.mSeatHas && dist < SEAT_FOOT_STEP_M)
-                {
-                    continue;
-                }
-                const int steps = foot.mSeatHas && dist <= SEAT_FOOT_JUMP_M
-                                      ? fsweather::printDragSteps(dist, SEAT_FOOT_STEP_M, MAX_SEAT_FOOT_PRINTS)
-                                      : 1;
-                for (int k = 1; k <= steps; ++k)
-                {
-                    const LLVector3 p = steps == 1 ? point : lerp(foot.mSeatLast, point, (F32)k / (F32)steps);
-                    add_print(p, heading, sole_half_len, sole_ratio, p.mV[VZ], fsweather::PRINT_ALLOW_FOOT);
-                }
-                foot.mSeatLast = point;
-                foot.mSeatHas = true;
+                continue;
             }
+            LLVector3 centre, axes[3];
+            volume_axes(*feet[f], centre, axes);
+            const Shape s = shape_from_axes(centre, axes, false);
+            const LLVector3 point(centre.mV[VX], centre.mV[VY], s.mUnderside);
+            Foot& foot = track.mFeet[f];
+            // <ID>
+            F32 underside = 0.f;
+            if (sitting)
+            {
+                underside = seat_ground(point);
+                if (!fsweather::seatedFootPresses(s.mUnderside, underside))
+                {
+                    foot.mTracker.reset();
+                    foot.mLastPrintFrame = 0;
+                    continue;
+                }
+            }
+            // </ID>
+            if (foot.mTracker.advance(point, now) != fsweather::PRESS)
+            {
+                continue;
+            }
+            // A press on the posed frame after the last one is a drag: fill the gap a slow frame left
+            const F32 dist = sqrtf(dist_vec_squared2D(point, foot.mLastPrint));
+            const int steps = foot.mLastPrintFrame != 0 && foot.mLastPrintFrame == prev_posed_frame
+                                  ? fsweather::printDragSteps(dist, DRAG_STEP_M, MAX_DRAG_PRINTS)
+                                  : 1;
+            // where the avatar stands, not where its skeleton's foot floats: the server's foot plane under the foot
+            // (fs_avatar_ground); without one the estimate, which the foot itself must reach (fsweather::footPrintUnderside)
+            if (!sitting && !foot_plane_at(avatar, point, underside)) // <ID/> seated: the ground found above
+            {
+                underside = fsweather::footPrintUnderside(point.mV[VZ], avatar->getPositionAgent().mV[VZ] - avatar->getPelvisToFoot());
+            }
+            for (int k = 1; k <= steps && !flying; ++k)
+            {
+                const LLVector3 p = steps == 1 ? point : lerp(foot.mLastPrint, point, (F32)k / (F32)steps);
+                add_print(p, heading, sole_half_len, sole_ratio, underside, fsweather::PRINT_ALLOW_FOOT);
+            }
+            foot.mLastPrint = point;
+            foot.mLastPrintFrame = frame;
         }
 
         // Body: volumes near the avatar's lowest one press every BODY_STEP_M of their movement

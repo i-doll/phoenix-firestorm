@@ -119,9 +119,6 @@ private:
         fsweather::FootTracker mTracker;
         LLVector3 mLastPrint;
         U32 mLastPrintFrame = 0; // LLFrameTimer frame of the last print, 0 for none
-        // seated: where the foot last pressed (agent space), and whether it has since the avatar sat
-        LLVector3 mSeatLast;
-        bool mSeatHas = false;
     };
     struct AvatarTrack
     {
@@ -136,6 +133,11 @@ private:
         S32 mNumVolumes = -1;
         S32 mFootIndex[2] = { -1, -1 };           // left, right; -1 none
         std::vector<std::pair<S32, bool>> mBody;  // the BODY_VOLUMES: volume index, a lower leg
+        // <ID> seated feet: the ground under them (agent z, -F32_MAX none) and when it was cast
+        bool mWasSitting = false;
+        F32 mSeatGround = -F32_MAX;
+        F32 mSeatGroundAt = -1e9f;
+        // </ID>
     };
     struct ObjectTrack
     {
