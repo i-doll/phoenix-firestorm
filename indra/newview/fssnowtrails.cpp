@@ -40,7 +40,9 @@
 #include "llglheaders.h"
 #include "llglslshader.h"
 #include "llglstates.h"
+#include "llgltfmaterial.h" // <ID/>
 #include "llrender.h"
+#include "lltextureentry.h" // <ID/>
 #include "llviewercamera.h"
 #include "llviewercontrol.h"
 #include "llviewerobjectlist.h"
@@ -172,6 +174,32 @@ namespace
         }
         centre = LLVector3(m.mMatrix[3]);
     }
+
+    // <ID> A prim with every face fully transparent (a vehicle's physics or bounding prim) leaves no print and isn't the
+    // linkset's lowest point
+    constexpr F32 INVISIBLE_ALPHA = 0.02f;
+    bool invisible(const LLViewerObject& prim)
+    {
+        const U8 faces = prim.getNumTEs();
+        for (U8 i = 0; i < faces; ++i)
+        {
+            const LLTextureEntry* te = prim.getTE(i);
+            if (!te)
+            {
+                continue;
+            }
+            const LLGLTFMaterial* gltf = te->getGLTFRenderMaterial();
+            const F32 alpha = !gltf ? te->getColor().mV[VALPHA]
+                              : gltf->mAlphaMode != LLGLTFMaterial::ALPHA_MODE_OPAQUE ? gltf->mBaseColor.mV[VALPHA]
+                                                                                      : 1.f;
+            if (alpha >= INVISIBLE_ALPHA)
+            {
+                return false;
+            }
+        }
+        return faces > 0;
+    }
+    // </ID>
 
     F32 heading_of(const LLQuaternion& rot)
     {
@@ -738,7 +766,8 @@ void FSSnowTrails::update(F32 dt)
         auto consider = [&](LLViewerObject* prim)
         {
             const LLVector3& scale = prim->getScale();
-            if (!fsweather::objectPresses(speed, physical, ridden, 0.5f * llmax(scale.mV[VX], scale.mV[VY], scale.mV[VZ])))
+            if (!fsweather::objectPresses(speed, physical, ridden, 0.5f * llmax(scale.mV[VX], scale.mV[VY], scale.mV[VZ])) ||
+                invisible(*prim)) // <ID/>
             {
                 return;
             }
