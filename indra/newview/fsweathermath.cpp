@@ -1536,7 +1536,7 @@ namespace fsweather
         if (words == "fillsnow") return WeatherAction::FillSnow;
         if (words == "fillpuddles") return WeatherAction::FillPuddles;
         if (words == "clearpuddles") return WeatherAction::ClearPuddles;
-        return WeatherAction::None;
+        return WeatherAction::NoAction;
     }
 
     CommandParse parseWeatherCommand(const std::string& text, ScriptWeather& out)

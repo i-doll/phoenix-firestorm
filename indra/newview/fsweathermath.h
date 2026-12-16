@@ -602,8 +602,8 @@ namespace fsweather
     // The words parseWeatherCommand reads back to the same weather, without the "weather:" prefix (@getweather)
     std::string formatWeatherCommand(const ScriptWeather& w);
     // Ground actions (@setweather:clearsnow=force and the others): done at once, they do not change the weather.
-    // words: the option, lower case, spaces trimmed (FSWeatherScript::force); None for anything else.
-    enum class WeatherAction { None, ClearSnow, FillSnow, FillPuddles, ClearPuddles };
+    // words: the option, lower case, spaces trimmed (FSWeatherScript::force); NoAction for anything else.
+    enum class WeatherAction { NoAction, ClearSnow, FillSnow, FillPuddles, ClearPuddles };
     WeatherAction parseWeatherAction(const std::string& words);
     // </FS:Trish>
     // <FS:Trish> Weather: gates

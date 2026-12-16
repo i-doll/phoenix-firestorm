@@ -2602,10 +2602,10 @@ namespace tut
         ensure("fillsnow", parseWeatherAction("fillsnow") == WeatherAction::FillSnow);
         ensure("fillpuddles", parseWeatherAction("fillpuddles") == WeatherAction::FillPuddles);
         ensure("clearpuddles", parseWeatherAction("clearpuddles") == WeatherAction::ClearPuddles);
-        ensure("clear is not one", parseWeatherAction("clear") == WeatherAction::None);
-        ensure("weather words are not", parseWeatherAction("snow 60") == WeatherAction::None);
-        ensure("no extra words", parseWeatherAction("clearsnow now") == WeatherAction::None);
-        ensure("empty", parseWeatherAction("") == WeatherAction::None);
+        ensure("clear is not one", parseWeatherAction("clear") == WeatherAction::NoAction);
+        ensure("weather words are not", parseWeatherAction("snow 60") == WeatherAction::NoAction);
+        ensure("no extra words", parseWeatherAction("clearsnow now") == WeatherAction::NoAction);
+        ensure("empty", parseWeatherAction("") == WeatherAction::NoAction);
         // an action is no weather command, so it never replaces the weather @getweather reports
         ScriptWeather w;
         ensure("not a weather", parseWeatherCommand("weather: clearsnow", w) != CommandParse::Valid);

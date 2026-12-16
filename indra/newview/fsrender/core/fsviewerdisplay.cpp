@@ -333,8 +333,8 @@ void FSViewerDisplay::renderObjectBeacons()
 // FSRenderShaderReloadBanner: a notice on screen while the shaders reload
 namespace
 {
-    enum class ReloadBanner { None, Waiting, Due, Done };
-    ReloadBanner sReloadBanner = ReloadBanner::None;
+    enum class ReloadBanner { Idle, Waiting, Due, Done };
+    ReloadBanner sReloadBanner = ReloadBanner::Idle;
     U32 sReloadBannerDueFrame = 0;      // the frame the reload became due
     U32 sReloadBannerDrawnFrame = 0;    // the last frame that drew the "reloading" notice
     F32 sReloadBannerSeconds = 0.f;     // how long the last reload took
@@ -356,7 +356,7 @@ bool FSViewerDisplay::shaderReloadReady()
 {
     if (!reload_banner_on())
     {
-        sReloadBanner = ReloadBanner::None;
+        sReloadBanner = ReloadBanner::Idle;
         return true;
     }
     if (sReloadBanner != ReloadBanner::Due)
@@ -381,14 +381,14 @@ void FSViewerDisplay::shaderReloadWaiting()
 
 void FSViewerDisplay::shaderReloadCancelled()
 {
-    sReloadBanner = ReloadBanner::None;
+    sReloadBanner = ReloadBanner::Idle;
 }
 
 void FSViewerDisplay::shaderReloadDone(F32 seconds)
 {
     if (!reload_banner_on())
     {
-        sReloadBanner = ReloadBanner::None;
+        sReloadBanner = ReloadBanner::Idle;
         return;
     }
     sReloadBanner = ReloadBanner::Done;
@@ -398,7 +398,7 @@ void FSViewerDisplay::shaderReloadDone(F32 seconds)
 
 void FSViewerDisplay::renderShaderReloadBanner()
 {
-    if (sReloadBanner == ReloadBanner::None)
+    if (sReloadBanner == ReloadBanner::Idle)
     {
         return;
     }
@@ -418,7 +418,7 @@ void FSViewerDisplay::renderShaderReloadBanner()
         const F32 age = sReloadBannerDoneTimer.getElapsedTimeF32();
         if (age >= RELOAD_BANNER_DONE_SECONDS)
         {
-            sReloadBanner = ReloadBanner::None;
+            sReloadBanner = ReloadBanner::Idle;
             return;
         }
         alpha = llclamp((RELOAD_BANNER_DONE_SECONDS - age) / RELOAD_BANNER_FADE_SECONDS, 0.f, 1.f);

@@ -61,7 +61,7 @@ FSWeatherScript::Result FSWeatherScript::force(const std::string& option, const 
     }
     // Ground actions: done at once on the lying cover or the wet ground; the weather (and @getweather's reply) stays
     const fsweather::WeatherAction action = fsweather::parseWeatherAction(words);
-    if (action != fsweather::WeatherAction::None)
+    if (action != fsweather::WeatherAction::NoAction)
     {
         FSWeather& weather = FSWeather::instance();
         switch (action)
